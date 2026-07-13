@@ -36,6 +36,13 @@
       "when": 1783841488864,
       "tag": "0004_lethal_synch",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1783923426826,
+      "tag": "0005_nebulous_meteorite",
+      "breakpoints": true
     }
   ]
 }

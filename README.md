@@ -80,7 +80,7 @@ OPENROUTER_API_KEY=你的_OpenRouter_API_Key
 OPENROUTER_MODEL=openai/gpt-5.6-luna-pro
 ```
 
-AI 通过 OpenRouter 的 `/api/v1/chat/completions` 和 Structured Outputs 工作。它只接收你输入的自然语言，以及匹配记录所需的 Trade ID、Ticker、分类和状态。每次先显示结构化预览，只有确认后才写入本地数据库；模型可以随时通过 `OPENROUTER_MODEL` 更换。
+AI 通过 OpenRouter 的 `/api/v1/chat/completions` 和 Structured Outputs 工作。它只接收你输入的自然语言，以及匹配记录所需的 Trade ID、Ticker、分类和状态。普通 AI 记录会先显示结构化预览；交易复盘则把自然语言预填为受控选项，仍需你确认保存。模型可以随时通过 `OPENROUTER_MODEL` 更换。
 
 示例：
 
@@ -92,12 +92,13 @@ AI 通过 OpenRouter 的 `/api/v1/chat/completions` 和 Structured Outputs 工�
 
 - 总览：净值、现金、持仓、盈亏、佣金、资产配置、策略表现，可选择显示哪些卡片。
 - 绩效：仅按已平仓完整交易计算净盈亏、胜率、Profit Factor、期望值、最大回撤、盈亏比和平均回报；支持时间、策略、Ticker、USD/HKD 筛选，并提供累计盈亏、月度盈亏、策略归因和明细表。
+- 复盘：仓位归零后自动进入待复盘；用退出原因、执行质量、情绪、错误和优点预设快速记录，也可用 OpenRouter 一句话预填。Dashboard 会区分正常亏损与违规亏损，并统计重复错误。
 - 交易记录：默认按完整持仓周期显示，可切换查看逐笔 Fill；内置不写入账户的分批交易示例，并支持手工合并和拆分。
 - 持仓：当前数量、含费成本、同步价格、未实现盈亏；策略用预设按钮分类。
 - AI 记录：自然语言生成分类、备注、Journal 或价格更新预览。
 - 数据与设置：连接状态、JSON 备份恢复、CSV 导出和同步历史。
 
-交易计划和长复盘表单已从主流程移除。同步进来的记录默认归为“未分类”，需要时点一次预设或交给 AI 整理。
+交易计划和长复盘表单已从主流程移除，只保留一分钟可完成的轻量复盘。同步进来的记录默认归为“未分类”，需要时点一次预设或交给 AI 整理。
 
 ## 数据位置
 
@@ -114,7 +115,7 @@ npm test
 npm run build
 ```
 
-测试覆盖 Decimal 金融计算、部分/完整平仓、完整交易周期、做空与反手检测、佣金、Slippage、重复 Execution ID、种子数据，以及 IBKR Flex 两步请求和 XML 解析。
+测试覆盖 Decimal 金融计算、部分/完整平仓、完整交易周期、做空与反手检测、佣金、Slippage、复盘预设与违规亏损归因、重复 Execution ID、种子数据，以及 IBKR Flex 两步请求和 XML 解析。
 
 ## 安全边界
 

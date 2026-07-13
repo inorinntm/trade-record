@@ -6,6 +6,7 @@ import { accountSnapshots, attachments, executions, journals, marketBars, orders
 import { aiOperationSchema } from "../../../lib/ai-record";
 import type { AccountMode } from "../../../lib/types";
 import { summarizeLifecycle } from "../../../lib/lifecycle";
+import { quickReviewSchema } from "../../../lib/review";
 
 const decimal = z.union([z.string(), z.number()]).transform(String).refine((value) => /^-?\d+(\.\d+)?$/.test(value), "必须是有效数字");
 const optionalDecimal = z.union([decimal, z.literal(""), z.null()]).optional().transform((value) => value === "" || value === undefined ? null : value);
@@ -256,6 +257,46 @@ export async function POST(request: Request) {
       return Response.json({ ok: true, state: await readState() });
     }
 
+    if (body.action === "saveQuickReview") {
+      const input = quickReviewSchema.parse(body.data);
+      const trade = await d1.prepare("SELECT id,ticker FROM trades WHERE id=? AND account_mode=?")
+        .bind(input.tradeId, accountMode).first<{ id: string; ticker: string }>();
+      if (!trade) throw new Error("找不到当前账户的这笔交易");
+      const fills = await d1.prepare("SELECT id,side,quantity,executed_at_utc FROM executions WHERE trade_id=? ORDER BY executed_at_utc,id")
+        .bind(input.tradeId).all<{ id: string; side: "BUY" | "SELL"; quantity: string; executed_at_utc: string }>();
+      const lifecycle = summarizeLifecycle(fills.results.map((fill) => ({ id: fill.id, side: fill.side, quantity: fill.quantity, executedAtUtc: fill.executed_at_utc })));
+      if (lifecycle.status !== "closed" || !lifecycle.closedAt) throw new Error("只有仓位已经归零的完整交易可以复盘");
+      if (lifecycle.crossedZero) throw new Error("这笔反手交易需要先拆分，再分别复盘");
+      const review = {
+        tradeId: input.tradeId,
+        closeDate: lifecycle.closedAt,
+        exitReason: input.exitReason,
+        mfe: null,
+        mae: null,
+        planAdherence: input.planAdherence,
+        setupQuality: input.quality,
+        entryQuality: input.quality,
+        riskDiscipline: input.ruleViolation ? Math.min(input.quality, 2) : input.quality,
+        exitQuality: input.quality,
+        emotionControl: input.quality,
+        bestDecision: input.strengthTags.join("、"),
+        biggestMistake: input.mistakeTags.join("、"),
+        marketReality: "",
+        coreLearning: input.summary,
+        ruleChange: input.ruleViolation ? "下次交易前检查并阻止同类违规" : "",
+        emotionTag: input.emotionTag,
+        mistakeTags: JSON.stringify(input.mistakeTags),
+        strengthTags: JSON.stringify(input.strengthTags),
+        ruleViolation: input.ruleViolation,
+        summary: input.summary,
+      };
+      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, input.tradeId)).limit(1);
+      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, input.tradeId));
+      else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
+      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: existing[0] ? "更新轻量复盘" : "完成轻量复盘", description: `${input.exitReason} · ${input.planAdherence} · 执行 ${input.quality}/5${input.ruleViolation ? " · 有违规" : ""}`, occurredAt: lifecycle.closedAt, createdAt: now, updatedAt: now });
+      return Response.json({ ok: true, state: await readState() });
+    }
+
     if (body.action === "deleteTrade" || body.action === "deleteExecution" || body.action === "deleteOrder") {
       const input = z.object({ id: z.string().min(1) }).parse(body.data);
       if (body.action === "deleteTrade") {
@@ -308,7 +349,7 @@ export async function POST(request: Request) {
         { table: "trades", rows: backup.trades, fields: { id:"id",accountMode:"account_mode",ticker:"ticker",name:"name",strategy:"strategy",direction:"direction",status:"status",setup:"setup",thesis:"thesis",catalyst:"catalyst",holdingPeriod:"holding_period",plannedEntry:"planned_entry",initialStop:"initial_stop",currentStop:"current_stop",target1:"target_1",target2:"target_2",accountEquityHkd:"account_equity_hkd",riskPercent:"risk_percent",positionCapHkd:"position_cap_hkd",fxRate:"fx_rate",invalidation:"invalidation",exitRules:"exit_rules",preTradeEmotion:"pre_trade_emotion",confidence:"confidence",notes:"notes",thesisIntact:"thesis_intact",openedAt:"opened_at",closedAt:"closed_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "orders", rows: backup.orders, fields: { id:"id",accountMode:"account_mode",tradeId:"trade_id",side:"side",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",status:"status",submittedAt:"submitted_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "executions", rows: backup.executions, fields: { id:"id",accountMode:"account_mode",tradeId:"trade_id",orderId:"order_id",ticker:"ticker",executedAtUtc:"executed_at_utc",executedAtLocal:"executed_at_local",side:"side",quantity:"quantity",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",bid:"bid",ask:"ask",benchmarkPrice:"benchmark_price",benchmarkSource:"benchmark_source",benchmarkAt:"benchmark_at",fillPrice:"fill_price",commission:"commission",exchange:"exchange",fxRate:"fx_rate",notes:"notes",createdAt:"created_at",updatedAt:"updated_at" } },
-        { table: "reviews", rows: backup.reviews, fields: { id:"id",tradeId:"trade_id",closeDate:"close_date",exitReason:"exit_reason",mfe:"mfe",mae:"mae",planAdherence:"plan_adherence",setupQuality:"setup_quality",entryQuality:"entry_quality",riskDiscipline:"risk_discipline",exitQuality:"exit_quality",emotionControl:"emotion_control",bestDecision:"best_decision",biggestMistake:"biggest_mistake",marketReality:"market_reality",coreLearning:"core_learning",ruleChange:"rule_change",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "reviews", rows: backup.reviews, fields: { id:"id",tradeId:"trade_id",closeDate:"close_date",exitReason:"exit_reason",mfe:"mfe",mae:"mae",planAdherence:"plan_adherence",setupQuality:"setup_quality",entryQuality:"entry_quality",riskDiscipline:"risk_discipline",exitQuality:"exit_quality",emotionControl:"emotion_control",bestDecision:"best_decision",biggestMistake:"biggest_mistake",marketReality:"market_reality",coreLearning:"core_learning",ruleChange:"rule_change",emotionTag:"emotion_tag",mistakeTags:"mistake_tags",strengthTags:"strength_tags",ruleViolation:"rule_violation",summary:"summary",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "journals", rows: backup.journals, fields: { id:"id",date:"date",marketRegime:"market_regime",spyQqqTrend:"spy_qqq_trend",volatility:"volatility",tradesSummary:"trades_summary",emotion:"emotion",fomo:"fomo",ruleViolation:"rule_violation",summary:"summary",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "price_marks", rows: backup.priceMarks, fields: { ticker:"ticker",price:"price",fxRate:"fx_rate",source:"source",markedAt:"marked_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "trade_events", rows: backup.events, fields: { id:"id",tradeId:"trade_id",type:"type",title:"title",description:"description",occurredAt:"occurred_at",createdAt:"created_at",updatedAt:"updated_at" } },
@@ -317,11 +358,12 @@ export async function POST(request: Request) {
         { table: "account_snapshots", rows: backup.accountSnapshots, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",netLiquidation:"net_liquidation",cash:"cash",stock:"stock",reportDate:"report_date",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "market_bars", rows: backup.marketBars, fields: { id:"id",ticker:"ticker",interval:"interval",barTime:"bar_time",open:"open",high:"high",low:"low",close:"close",vwap:"vwap",volume:"volume",source:"source",fetchedAt:"fetched_at",createdAt:"created_at",updatedAt:"updated_at" } },
       ] as const;
+      const restoreDefaults: Record<string, string | number> = { account_mode: "live", emotion_tag: "平静", mistake_tags: "[]", strength_tags: "[]", rule_violation: 0, summary: "" };
       const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "account_snapshots", "market_bars", "trades", "settings"].map((table) => d1.prepare(`DELETE FROM ${table}`));
       for (const spec of tableSpecs) {
         const entries = Object.entries(spec.fields);
         for (const row of spec.rows) {
-          const values = entries.map(([key, column]) => row[key] === true ? 1 : row[key] === false ? 0 : row[key] ?? (column === "account_mode" ? "live" : null));
+          const values = entries.map(([key, column]) => row[key] === true ? 1 : row[key] === false ? 0 : row[key] ?? restoreDefaults[column] ?? null);
           if (values.some((value) => typeof value === "object" && value !== null)) throw new Error(`备份字段格式错误：${spec.table}`);
           batch.push(d1.prepare(`INSERT INTO ${spec.table} (${entries.map(([, column]) => column).join(",")}) VALUES (${entries.map(() => "?").join(",")})`).bind(...values));
         }

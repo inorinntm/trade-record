@@ -105,6 +105,11 @@ export const reviews = sqliteTable("reviews", {
   marketReality: text("market_reality").notNull().default(""),
   coreLearning: text("core_learning").notNull().default(""),
   ruleChange: text("rule_change").notNull().default(""),
+  emotionTag: text("emotion_tag").notNull().default("平静"),
+  mistakeTags: text("mistake_tags").notNull().default("[]"),
+  strengthTags: text("strength_tags").notNull().default("[]"),
+  ruleViolation: integer("rule_violation", { mode: "boolean" }).notNull().default(false),
+  summary: text("summary").notNull().default(""),
   ...timestamps,
 });
 

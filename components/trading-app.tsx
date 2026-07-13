@@ -581,13 +581,41 @@ function PositionPriceChart({ ticker, bars, averageCost, currentPrice }: { ticke
   const maximum = values.length ? Math.max(...values) : 1;
   const observedRange = maximum - minimum;
   const flatRangeFallback = Math.max(Math.abs(maximum) * 0.001, 0.01);
-  const padding = Math.max(observedRange * 0.14, observedRange === 0 ? flatRangeFallback : 0.001);
-  const domain: [number, number] = [minimum - padding, maximum + padding];
-  const costInDomain = Number.isFinite(cost) && cost >= domain[0] && cost <= domain[1];
-  const costRangeLabel = costInDomain ? "" : cost < domain[0] ? "低于图表范围" : "高于图表范围";
+  const focusPadding = Math.max(observedRange * 0.14, observedRange === 0 ? flatRangeFallback : 0.001);
+  const focusMinimum = minimum - focusPadding;
+  const focusMaximum = maximum + focusPadding;
+  const costBelowMarket = cost < focusMinimum;
+  const costAboveMarket = cost > focusMaximum;
+  const useCompressedAxis = Number.isFinite(cost) && (costBelowMarket || costAboveMarket);
+  const marketDisplayMinimum = costBelowMarket ? 0.23 : 0.05;
+  const marketDisplayMaximum = costAboveMarket ? 0.77 : 0.95;
+  const costDisplayPrice = costBelowMarket ? 0.05 : 0.95;
+  const focusRange = Math.max(focusMaximum - focusMinimum, flatRangeFallback);
+  const toCompressedPrice = (price: number) => marketDisplayMinimum + ((price - focusMinimum) / focusRange) * (marketDisplayMaximum - marketDisplayMinimum);
+  const linearMinimum = Math.min(focusMinimum, cost);
+  const linearMaximum = Math.max(focusMaximum, cost);
+  const linearPadding = Math.max((linearMaximum - linearMinimum) * 0.04, 0.001);
+  const domain: [number, number] = useCompressedAxis ? [0, 1] : [linearMinimum - linearPadding, linearMaximum + linearPadding];
+  const chartSeries = series.map((row) => ({ ...row, chartPrice: useCompressedAxis ? toCompressedPrice(row.price) : row.price }));
+  const chartCurrent = current === null ? null : useCompressedAxis ? toCompressedPrice(current) : current;
+  const chartCost = useCompressedAxis ? costDisplayPrice : cost;
+  const breakMarker = useCompressedAxis ? (costDisplayPrice + (costBelowMarket ? marketDisplayMinimum : marketDisplayMaximum)) / 2 : null;
+  const axisTickPairs = useCompressedAxis ? [
+    { position: marketDisplayMinimum, price: focusMinimum },
+    { position: (marketDisplayMinimum + marketDisplayMaximum) / 2, price: (focusMinimum + focusMaximum) / 2 },
+    { position: marketDisplayMaximum, price: focusMaximum },
+    { position: costDisplayPrice, price: cost },
+  ].sort((left, right) => left.position - right.position) : [];
+  const tickDigits = maximum < 20 ? 3 : 2;
+  const formatAxisTick = (value: number) => {
+    if (!useCompressedAxis) return Number(value).toFixed(tickDigits);
+    const closest = axisTickPairs.reduce((best, item) => Math.abs(item.position - value) < Math.abs(best.position - value) ? item : best);
+    return closest.price.toFixed(tickDigits);
+  };
+  const currentPosition = chartCurrent === null ? 0.5 : useCompressedAxis ? chartCurrent : (chartCurrent - domain[0]) / Math.max(domain[1] - domain[0], 0.001);
   const formatTime = (value: string) => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tokyo" }).format(new Date(value));
   if (!series.length || current === null) return <div className="position-price-empty"><ChartNoAxesCombined/><span>等待 {ticker} 行情同步</span></div>;
-  return <div className="position-price-chart"><div className="position-price-labels"><small>Y 轴按当前分钟行情自动缩放</small><span className="entry"><i/>平均买入（含费） <b>{money(cost, "USD", 4)}</b>{costRangeLabel && <em>{costRangeLabel}</em>}</span><span className="current"><i/>当前价格 <b>{money(current, "USD", 4)}</b></span></div><ResponsiveContainer width="100%" height={188}><AreaChart data={series} margin={{ top: 14, right: 8, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="time" minTickGap={58} tickFormatter={formatTime}/><YAxis domain={domain} width={56} tickFormatter={(value) => Number(value).toFixed(maximum < 20 ? 3 : 2)}/><Tooltip labelFormatter={(value) => dateText(String(value))} formatter={(value) => [money(String(value), "USD", 4), `${ticker} 价格`]}/>{costInDomain && <ReferenceLine y={cost} stroke="#eab464" strokeDasharray="5 4" strokeWidth={1.4} label={{ value: `买入 ${cost.toFixed(4)}`, position: "insideTopLeft", fill: "#eab464", fontSize: 9 }}/>}<ReferenceLine y={current} stroke="#5ea7ff" strokeDasharray="2 3" strokeWidth={1.4} label={{ value: `现价 ${current.toFixed(4)}`, position: "insideBottomRight", fill: "#5ea7ff", fontSize: 9 }}/><Area type="monotone" dataKey="price" stroke="#5ea7ff" strokeWidth={2} fill="#5ea7ff" fillOpacity={0.09} dot={false} activeDot={{ r: 4 }} isAnimationActive={false}/></AreaChart></ResponsiveContainer></div>;
+  return <div className="position-price-chart"><div className="position-price-labels"><small className={useCompressedAxis ? "compressed" : ""}>{useCompressedAxis ? "分段 Y 轴 · ∿ 空白价格区间已压缩" : "线性 Y 轴 · 已包含买入价"}</small><span className="entry"><i/>平均买入（含费） <b>{money(cost, "USD", 4)}</b></span><span className="current"><i/>当前价格 <b>{money(current, "USD", 4)}</b></span></div><ResponsiveContainer width="100%" height={188}><AreaChart data={chartSeries} margin={{ top: 14, right: 8, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="time" minTickGap={58} tickFormatter={formatTime}/><YAxis domain={domain} ticks={useCompressedAxis ? axisTickPairs.map((item) => item.position) : undefined} width={56} tickFormatter={formatAxisTick}/><Tooltip labelFormatter={(value) => dateText(String(value))} formatter={(value, _name, item) => [money((item.payload as { price?: number } | undefined)?.price ?? String(value), "USD", 4), `${ticker} 价格`]}/>{breakMarker !== null && <ReferenceLine y={breakMarker} stroke="#748194" strokeDasharray="2 4" strokeWidth={1} label={{ value: "∿ 压缩区间", position: "insideLeft", fill: "#748194", fontSize: 8 }}/>}<ReferenceLine y={chartCost} stroke="#eab464" strokeDasharray="5 4" strokeWidth={1.4} label={{ value: `买入 ${cost.toFixed(4)}`, position: costBelowMarket ? "insideTopLeft" : "insideBottomLeft", fill: "#eab464", fontSize: 9 }}/><ReferenceLine y={chartCurrent ?? undefined} stroke="#5ea7ff" strokeDasharray="2 3" strokeWidth={1.4} label={{ value: `现价 ${current.toFixed(4)}`, position: currentPosition > 0.8 ? "insideBottomRight" : "insideTopRight", fill: "#5ea7ff", fontSize: 9 }}/><Area type="monotone" dataKey="chartPrice" baseValue={useCompressedAxis ? marketDisplayMinimum : "dataMin"} stroke="#5ea7ff" strokeWidth={2} fill="#5ea7ff" fillOpacity={0.09} dot={false} activeDot={{ r: 4 }} isAnimationActive={false}/></AreaChart></ResponsiveContainer></div>;
 }
 
 function Positions({ state, mutate }: { state: AppState; mutate: Mutate }) {

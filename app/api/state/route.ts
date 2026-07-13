@@ -2,7 +2,7 @@ import { asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { ensureDatabase } from "../../../db/bootstrap";
 import { getD1, getDb, getFiles } from "../../../db";
-import { accountSnapshots, attachments, executions, journals, marketBars, orders, priceMarks, reviews, settings, syncRuns, tradeEvents, trades } from "../../../db/schema";
+import { accountSnapshots, attachments, dailyAccountPerformance, executions, journals, marketBars, orders, priceMarks, reviews, settings, syncRuns, tradeEvents, trades } from "../../../db/schema";
 import { aiOperationSchema } from "../../../lib/ai-record";
 import type { AccountMode } from "../../../lib/types";
 import { summarizeLifecycle } from "../../../lib/lifecycle";
@@ -63,7 +63,7 @@ async function refreshLifecycle(d1: D1Database, tradeId: string, now: string) {
 async function readState() {
   await ensureDatabase();
   const db = getDb();
-  const [settingRows, tradeRows, orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, attachmentRows, syncRows, snapshotRows, barRows] = await Promise.all([
+  const [settingRows, tradeRows, orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, attachmentRows, syncRows, snapshotRows, dailyPerformanceRows, barRows] = await Promise.all([
     db.select().from(settings).limit(1),
     db.select().from(trades).orderBy(desc(trades.createdAt)),
     db.select().from(orders).orderBy(desc(orders.createdAt)),
@@ -75,9 +75,10 @@ async function readState() {
     db.select().from(attachments).orderBy(desc(attachments.createdAt)),
     db.select().from(syncRuns).orderBy(desc(syncRuns.startedAt)).limit(20),
     db.select().from(accountSnapshots).orderBy(desc(accountSnapshots.reportDate), desc(accountSnapshots.syncedAt)).limit(30),
+    db.select().from(dailyAccountPerformance).orderBy(desc(dailyAccountPerformance.reportDate), desc(dailyAccountPerformance.syncedAt)).limit(730),
     db.select().from(marketBars).orderBy(asc(marketBars.ticker), asc(marketBars.barTime)).limit(1000),
   ]);
-  return { settings: settingRows[0], trades: tradeRows, orders: orderRows, executions: executionRows, reviews: reviewRows, journals: journalRows, priceMarks: priceRows, events: eventRows, attachments: attachmentRows, syncRuns: syncRows, accountSnapshots: snapshotRows, marketBars: barRows };
+  return { settings: settingRows[0], trades: tradeRows, orders: orderRows, executions: executionRows, reviews: reviewRows, journals: journalRows, priceMarks: priceRows, events: eventRows, attachments: attachmentRows, syncRuns: syncRows, accountSnapshots: snapshotRows, dailyAccountPerformance: dailyPerformanceRows, marketBars: barRows };
 }
 
 export async function GET() {
@@ -342,6 +343,7 @@ export async function POST(request: Request) {
         events: z.array(z.record(z.string(), z.unknown())).max(100000), attachments: z.array(z.record(z.string(), z.unknown())).max(10000),
         syncRuns: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
         accountSnapshots: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
+        dailyAccountPerformance: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
         marketBars: z.array(z.record(z.string(), z.unknown())).max(100000).optional().default([]),
       }).strict().parse(body.data);
       const tableSpecs = [
@@ -356,10 +358,11 @@ export async function POST(request: Request) {
         { table: "attachments", rows: backup.attachments, fields: { id:"id",tradeId:"trade_id",reviewId:"review_id",filename:"filename",contentType:"content_type",size:"size",objectKey:"object_key",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "sync_runs", rows: backup.syncRuns, fields: { id:"id",accountMode:"account_mode",provider:"provider",status:"status",importedExecutions:"imported_executions",updatedPrices:"updated_prices",skippedDuplicates:"skipped_duplicates",message:"message",startedAt:"started_at",completedAt:"completed_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "account_snapshots", rows: backup.accountSnapshots, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",netLiquidation:"net_liquidation",cash:"cash",stock:"stock",reportDate:"report_date",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "daily_account_performance", rows: backup.dailyAccountPerformance, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",reportDate:"report_date",fromDate:"from_date",toDate:"to_date",startingNav:"starting_nav",endingNav:"ending_nav",externalFlows:"external_flows",dailyPnl:"daily_pnl",mtm:"mtm",realized:"realized",changeInUnrealized:"change_in_unrealized",commissions:"commissions",dividends:"dividends",interest:"interest",fees:"fees",fxTranslation:"fx_translation",other:"other",twr:"twr",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "market_bars", rows: backup.marketBars, fields: { id:"id",ticker:"ticker",interval:"interval",barTime:"bar_time",open:"open",high:"high",low:"low",close:"close",vwap:"vwap",volume:"volume",source:"source",fetchedAt:"fetched_at",createdAt:"created_at",updatedAt:"updated_at" } },
       ] as const;
       const restoreDefaults: Record<string, string | number> = { account_mode: "live", emotion_tag: "平静", mistake_tags: "[]", strength_tags: "[]", rule_violation: 0, summary: "" };
-      const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "account_snapshots", "market_bars", "trades", "settings"].map((table) => d1.prepare(`DELETE FROM ${table}`));
+      const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "daily_account_performance", "account_snapshots", "market_bars", "trades", "settings"].map((table) => d1.prepare(`DELETE FROM ${table}`));
       for (const spec of tableSpecs) {
         const entries = Object.entries(spec.fields);
         for (const row of spec.rows) {

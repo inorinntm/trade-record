@@ -1,4 +1,5 @@
 import type { AccountMode } from "./types";
+import Decimal from "decimal.js";
 
 export function scopedIbkrId(accountMode: AccountMode, id: string) {
   return accountMode === "paper" ? `PAPER-${id}` : id;
@@ -38,6 +39,27 @@ export type FlexAccountSummary = {
   cash: string;
   stock: string;
   reportDate: string;
+};
+
+export type FlexDailyPerformance = {
+  currency: string;
+  reportDate: string;
+  fromDate: string;
+  toDate: string;
+  startingNav: string;
+  endingNav: string;
+  externalFlows: string;
+  dailyPnl: string;
+  mtm: string;
+  realized: string;
+  changeInUnrealized: string;
+  commissions: string;
+  dividends: string;
+  interest: string;
+  fees: string;
+  fxTranslation: string;
+  other: string;
+  twr: string | null;
 };
 
 const decodeXml = (value: string) => value
@@ -91,6 +113,9 @@ function elements(xml: string, name: string) {
   const pattern = new RegExp(`<${name}\\b([^>]*)\\/?>(?:[\\s\\S]*?<\\/${name}>)?`, "gi");
   return [...xml.matchAll(pattern)].map((match) => parseAttributes(match[1]));
 }
+
+const numeric = (value: string | undefined) => Number.isFinite(Number(value)) ? new Decimal(value || 0) : new Decimal(0);
+const sumFields = (item: Record<string, string>, fields: string[]) => fields.reduce((total, field) => total.plus(numeric(item[field])), new Decimal(0));
 
 export function parseFlexReport(xml: string, timezone = "UTC") {
   const trades: FlexTrade[] = [];
@@ -152,15 +177,45 @@ export function parseFlexReport(xml: string, timezone = "UTC") {
   const summaries = elements(xml, "EquitySummaryByReportDateInBase")
     .filter((item) => Number.isFinite(Number(item.total)) && Number.isFinite(Number(item.cash)))
     .sort((a, b) => (b.reportDate || "").localeCompare(a.reportDate || ""));
-  const summary = summaries[0];
-  const accountSummary: FlexAccountSummary | null = summary ? {
+  const accountSummaries: FlexAccountSummary[] = summaries.map((summary) => ({
     currency: summary.currency || accountCurrency,
     netLiquidation: summary.total,
     cash: summary.cash,
-    stock: summary.stock || String(Number(summary.total) - Number(summary.cash)),
+    stock: summary.stock || numeric(summary.total).minus(numeric(summary.cash)).toString(),
     reportDate: summary.reportDate || new Date().toISOString().slice(0, 10).replaceAll("-", ""),
-  } : null;
-  return { trades, prices, accountSummary, ignoredAutoFx };
+  }));
+  const accountSummary = accountSummaries[0] || null;
+
+  const externalFlowFields = ["depositsWithdrawals", "internalCashTransfers", "assetTransfers", "linkingAdjustments", "paxosTransfers", "excessFundSweep", "transferredPnlAdjustments"];
+  const feeFields = ["advisorFees", "brokerFees", "clientFees", "otherFees", "transactionTax", "salesTax", "billableSalesTax", "forexCommissions"];
+  const changeRows = elements(xml, "ChangeInNAV");
+  const accountLevelRows = changeRows.filter((item) => !item.model);
+  const dailyPerformance: FlexDailyPerformance[] = (accountLevelRows.length ? accountLevelRows : changeRows).map((item) => {
+    const startingNav = numeric(item.startingValue);
+    const endingNav = numeric(item.endingValue);
+    const externalFlows = sumFields(item, externalFlowFields);
+    return {
+      currency: item.currency || accountCurrency,
+      reportDate: item.toDate || item.fromDate || new Date().toISOString().slice(0, 10).replaceAll("-", ""),
+      fromDate: item.fromDate || item.toDate || "",
+      toDate: item.toDate || item.fromDate || "",
+      startingNav: startingNav.toString(),
+      endingNav: endingNav.toString(),
+      externalFlows: externalFlows.toString(),
+      dailyPnl: endingNav.minus(startingNav).minus(externalFlows).toString(),
+      mtm: numeric(item.mtm).plus(numeric(item.mtmAtPaxos)).toString(),
+      realized: numeric(item.realized).toString(),
+      changeInUnrealized: numeric(item.changeInUnrealized).toString(),
+      commissions: numeric(item.commissions).plus(numeric(item.commissionsAtPaxos)).toString(),
+      dividends: numeric(item.dividends).toString(),
+      interest: numeric(item.interest).toString(),
+      fees: sumFields(item, feeFields).toString(),
+      fxTranslation: numeric(item.fxTranslation).toString(),
+      other: numeric(item.other).plus(numeric(item.otherIncome)).toString(),
+      twr: item.twr && Number.isFinite(Number(item.twr)) ? item.twr : null,
+    };
+  }).filter((item) => item.fromDate && item.toDate && Number.isFinite(Number(item.startingNav)) && Number.isFinite(Number(item.endingNav)));
+  return { trades, prices, accountSummary, accountSummaries, dailyPerformance, ignoredAutoFx };
 }
 
 export async function fetchFlexReport(options: {

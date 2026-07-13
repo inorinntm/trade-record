@@ -22,6 +22,8 @@ App 使用官方 [IBKR Flex Web Service](https://ibkrcampus.com/campus/ibkr-api-
 4. 建立 Activity Flex Query，并至少加入：
    - Trades：Account ID、Currency、FX Rate to Base、Symbol、Description、Date/Time、Exchange、Quantity、Trade Price、Commission、Buy/Sell、IB Order ID、IB Execution ID、Open/Close Indicator。
    - Open Positions：Symbol、Position、Mark Price 或 Close Price、FX Rate to Base。
+   - Change in NAV：From Date、To Date、Starting Value、Ending Value、MTM、Realized、Change in Unrealized、Deposits/Withdrawals、Commissions、Dividends、Interest、FX Translation、TWR。
+   - Equity Summary by Report Date in Base：Report Date、Cash、Stock、Total。
    - Audit Trail Fields 设为 Yes，以获得更多订单字段。
 5. 把 Token 和 Query ID 写入 `.dev.vars`：
 
@@ -61,6 +63,8 @@ Activity Statement 通常每日收盘后更新；Trade Confirmation 一般在成
 
 价格来自 Flex Open Positions 的 Mark Price 或 Close Price。账户净值、现金和持仓市值优先采用 `EquitySummaryByReportDateInBase` 的本位币快照，并明确显示报告日期；不会伪装成实时行情。
 
+交易日历默认使用 `ChangeInNAV` 生成每日账户盈亏：`期末净值 - 期初净值 - 外部资金流`。该口径包含未平仓持仓的每日市值变化，同时剔除入金、出金、账户间转账和资产转移；本位币固定显示为 HKD。日历仍可切换到“平仓交易结果”，用于只观察仓位归零后的完整交易绩效。每次按同步按钮时保存 Flex 已生成的所有日度报告；周末、休市日和 Flex 尚未出报表的当天不会新增记录。
+
 ## 连接 Market Data
 
 在 `.dev.vars` 加入 `MASSIVE_API_KEY`。同步按钮会同时读取 Massive 历史分钟行情：
@@ -92,7 +96,7 @@ AI 通过 OpenRouter 的 `/api/v1/chat/completions` 和 Structured Outputs 工�
 
 - 总览：净值、现金、持仓、盈亏、佣金、资产配置、策略表现，可选择显示哪些卡片。
 - 绩效：仅按已平仓完整交易计算净盈亏、胜率、Profit Factor、期望值、最大回撤、盈亏比和平均回报；支持时间、策略、Ticker、USD/HKD 筛选，并提供累计盈亏、月度盈亏、策略归因和明细表。
-- 交易日历：按 Asia/Tokyo 的实际平仓日自动汇总每日净盈亏、交易次数、复盘覆盖和违规标记；支持月份与 USD/HKD 切换、当日交易展开、星期模式和连续盈亏统计。
+- 交易日历：默认按 IBKR Change in NAV 每天更新账户盈亏（包含持仓浮盈亏、剔除外部资金流），可切换到完整平仓交易口径；支持月份切换、当日组成、星期模式和连续盈亏统计。
 - 复盘：仓位归零后自动进入待复盘；用退出原因、执行质量、情绪、错误和优点预设快速记录，也可用 OpenRouter 一句话预填。Dashboard 会区分正常亏损与违规亏损，并统计重复错误。
 - 交易记录：默认按完整持仓周期显示，可切换查看逐笔 Fill；内置不写入账户的分批交易示例，并支持手工合并和拆分。
 - 持仓：当前数量、含费成本、同步价格、未实现盈亏；策略用预设按钮分类。
@@ -116,7 +120,7 @@ npm test
 npm run build
 ```
 
-测试覆盖 Decimal 金融计算、部分/完整平仓、完整交易周期、做空与反手检测、佣金、Slippage、复盘预设与违规亏损归因、交易日历时区与连续盈亏、重复 Execution ID、种子数据，以及 IBKR Flex 两步请求和 XML 解析。
+测试覆盖 Decimal 金融计算、部分/完整平仓、完整交易周期、做空与反手检测、佣金、Slippage、复盘预设与违规亏损归因、交易日历时区、币种口径与连续盈亏、Change in NAV 资金流剔除、重复 Execution ID、种子数据，以及 IBKR Flex 两步请求和 XML 解析。
 
 ## 安全边界
 

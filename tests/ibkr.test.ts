@@ -13,6 +13,7 @@ const report = `<?xml version="1.0"?>
     </Trades>
     <OpenPositions><OpenPosition accountId="U1234567" currency="USD" fxRateToBase="7.8" symbol="NVDA" position="0.2946" markPrice="204.12" reportDate="20260711" /></OpenPositions>
     <EquitySummaryByReportDateInBase accountId="U1234567" currency="HKD" reportDate="20260711" cash="2350.89" stock="7655.00" total="10005.89" />
+    <ChangeInNAV accountId="U1234567" currency="HKD" fromDate="20260711" toDate="20260711" startingValue="10000" endingValue="11055.89" depositsWithdrawals="1050" mtm="20.27" realized="5" changeInUnrealized="15.27" commissions="-14.38" dividends="0" interest="0" fxTranslation="0" twr="0.0589" />
   </FlexStatement></FlexStatements>
 </FlexQueryResponse>`;
 
@@ -33,6 +34,13 @@ describe("IBKR Flex parser", () => {
     expect(parsed.prices[0]).toMatchObject({ ticker: "NVDA", price: "204.12", source: "ibkr-flex-mark" });
     expect(parsed.ignoredAutoFx).toBe(2);
     expect(parsed.accountSummary).toEqual({ currency: "HKD", netLiquidation: "10005.89", cash: "2350.89", stock: "7655.00", reportDate: "20260711" });
+    expect(parsed.accountSummaries).toHaveLength(1);
+    expect(parsed.dailyPerformance[0]).toMatchObject({ currency: "HKD", reportDate: "20260711", startingNav: "10000", endingNav: "11055.89", externalFlows: "1050", dailyPnl: "5.89", mtm: "20.27", commissions: "-14.38" });
+  });
+
+  it("removes deposits and transfers from daily account pnl", () => {
+    const xml = `<FlexQueryResponse><FlexStatements><FlexStatement><AccountInformation currency="HKD"/><ChangeInNAV currency="HKD" fromDate="20260710" toDate="20260710" startingValue="10000" endingValue="11550" depositsWithdrawals="1000" internalCashTransfers="500" mtm="50"/></FlexStatement></FlexStatements></FlexQueryResponse>`;
+    expect(parseFlexReport(xml).dailyPerformance[0]).toMatchObject({ externalFlows: "1500", dailyPnl: "50" });
   });
 
   it("uses the official two-step SendRequest/GetStatement flow", async () => {

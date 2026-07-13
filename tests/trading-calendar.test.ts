@@ -34,4 +34,15 @@ describe("trading calendar", () => {
     expect(summary.maxLossStreak).toBe(1);
     expect(summarizeWeekdays(days).find((row) => row.label === "周一")?.pnlUsd).toBe(10.1);
   });
+
+  it("uses the selected currency field for day signs, best day, and streaks", () => {
+    const days = groupTradingDays([
+      { id: "A", ticker: "A", closedAt: "2026-07-06T05:00:00Z", pnlUsd: "10", pnlHkd: "-78" },
+      { id: "B", ticker: "B", closedAt: "2026-07-07T05:00:00Z", pnlUsd: "-5", pnlHkd: "39" },
+    ], []);
+    const summary = summarizeTradingDays(days, "pnlHkd");
+    expect(summary.greenDays).toBe(1);
+    expect(summary.redDays).toBe(1);
+    expect(summary.bestDay?.date).toBe("2026-07-07");
+  });
 });

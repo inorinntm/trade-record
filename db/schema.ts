@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 const timestamps = {
   createdAt: text("created_at").notNull(),
@@ -183,6 +183,32 @@ export const accountSnapshots = sqliteTable("account_snapshots", {
   syncedAt: text("synced_at").notNull(),
   ...timestamps,
 });
+
+export const dailyAccountPerformance = sqliteTable("daily_account_performance", {
+  id: text("id").primaryKey(),
+  accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
+  provider: text("provider").notNull(),
+  currency: text("currency").notNull().default("HKD"),
+  reportDate: text("report_date").notNull(),
+  fromDate: text("from_date").notNull(),
+  toDate: text("to_date").notNull(),
+  startingNav: text("starting_nav").notNull(),
+  endingNav: text("ending_nav").notNull(),
+  externalFlows: text("external_flows").notNull().default("0"),
+  dailyPnl: text("daily_pnl").notNull(),
+  mtm: text("mtm").notNull().default("0"),
+  realized: text("realized").notNull().default("0"),
+  changeInUnrealized: text("change_in_unrealized").notNull().default("0"),
+  commissions: text("commissions").notNull().default("0"),
+  dividends: text("dividends").notNull().default("0"),
+  interest: text("interest").notNull().default("0"),
+  fees: text("fees").notNull().default("0"),
+  fxTranslation: text("fx_translation").notNull().default("0"),
+  other: text("other").notNull().default("0"),
+  twr: text("twr"),
+  syncedAt: text("synced_at").notNull(),
+  ...timestamps,
+}, (table) => [index("daily_performance_mode_date_idx").on(table.accountMode, table.reportDate)]);
 
 export const marketBars = sqliteTable("market_bars", {
   id: text("id").primaryKey(),

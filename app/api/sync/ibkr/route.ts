@@ -147,10 +147,14 @@ export async function POST(request: Request) {
       statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at")
         .bind(price.ticker, price.price, price.fxRate, price.source, price.markedAt, now, now));
     }
-    if (parsed.accountSummary) {
-      const summary = parsed.accountSummary;
+    for (const summary of parsed.accountSummaries) {
       statements.push(d1.prepare("INSERT INTO account_snapshots (id,account_mode,provider,currency,net_liquidation,cash,stock,report_date,synced_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,currency=excluded.currency,net_liquidation=excluded.net_liquidation,cash=excluded.cash,stock=excluded.stock,synced_at=excluded.synced_at,updated_at=excluded.updated_at")
         .bind(`${accountMode}-ibkr-flex-${summary.reportDate}`, accountMode, provider, summary.currency, summary.netLiquidation, summary.cash, summary.stock, summary.reportDate, now, now, now));
+    }
+    const dailyPerformance = parsed.dailyPerformance.filter((row) => row.fromDate === row.toDate);
+    for (const row of dailyPerformance) {
+      statements.push(d1.prepare("INSERT INTO daily_account_performance (id,account_mode,provider,currency,report_date,from_date,to_date,starting_nav,ending_nav,external_flows,daily_pnl,mtm,realized,change_in_unrealized,commissions,dividends,interest,fees,fx_translation,other,twr,synced_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,provider=excluded.provider,currency=excluded.currency,report_date=excluded.report_date,from_date=excluded.from_date,to_date=excluded.to_date,starting_nav=excluded.starting_nav,ending_nav=excluded.ending_nav,external_flows=excluded.external_flows,daily_pnl=excluded.daily_pnl,mtm=excluded.mtm,realized=excluded.realized,change_in_unrealized=excluded.change_in_unrealized,commissions=excluded.commissions,dividends=excluded.dividends,interest=excluded.interest,fees=excluded.fees,fx_translation=excluded.fx_translation,other=excluded.other,twr=excluded.twr,synced_at=excluded.synced_at,updated_at=excluded.updated_at")
+        .bind(`${accountMode}-ibkr-change-nav-${row.reportDate}`, accountMode, provider, row.currency, row.reportDate, row.fromDate, row.toDate, row.startingNav, row.endingNav, row.externalFlows, row.dailyPnl, row.mtm, row.realized, row.changeInUnrealized, row.commissions, row.dividends, row.interest, row.fees, row.fxTranslation, row.other, row.twr, now, now, now));
     }
 
     let benchmarked = 0;
@@ -194,10 +198,10 @@ export async function POST(request: Request) {
     for (let index = 0; index < statements.length; index += 75) await d1.batch(statements.slice(index, index + 75));
     const modeLabel = accountMode === "paper" ? "PAPER" : "LIVE";
     const marketMessage = env.MASSIVE_API_KEY ? `；行情：${benchmarked} 笔 VWAP 估算，${storedBars} 个分钟点${marketErrors.length ? `，${marketErrors.length} 个标的失败` : ""}` : "";
-    const message = `${modeLabel} 同步完成：新增 ${imported} 笔成交，更新 ${parsed.prices.length} 个价格，跳过 ${skipped} 笔重复成交，忽略 ${parsed.ignoredAutoFx} 笔自动换汇${marketMessage}`;
+    const message = `${modeLabel} 同步完成：新增 ${imported} 笔成交，保存 ${dailyPerformance.length} 天账户盈亏，更新 ${parsed.prices.length} 个价格，跳过 ${skipped} 笔重复成交，忽略 ${parsed.ignoredAutoFx} 笔自动换汇${marketMessage}`;
     await d1.prepare("UPDATE sync_runs SET status=?,imported_executions=?,updated_prices=?,skipped_duplicates=?,message=?,completed_at=?,updated_at=? WHERE id=?")
       .bind("success", imported, parsed.prices.length, skipped, message, now, now, id).run();
-    return Response.json({ ok: true, accountMode, importedExecutions: imported, updatedPrices: parsed.prices.length, skippedDuplicates: skipped, ignoredAutoFx: parsed.ignoredAutoFx, benchmarkedExecutions: benchmarked, marketBars: storedBars, marketErrors, accountSummary: parsed.accountSummary, message });
+    return Response.json({ ok: true, accountMode, importedExecutions: imported, updatedPrices: parsed.prices.length, skippedDuplicates: skipped, ignoredAutoFx: parsed.ignoredAutoFx, benchmarkedExecutions: benchmarked, marketBars: storedBars, marketErrors, accountSnapshotDays: parsed.accountSummaries.length, dailyPerformanceDays: dailyPerformance.length, accountSummary: parsed.accountSummary, message });
   } catch (error) {
     const completedAt = new Date().toISOString();
     const message = error instanceof Error ? error.message : "IBKR 同步失败";

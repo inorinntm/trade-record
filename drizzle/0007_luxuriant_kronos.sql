@@ -1,0 +1,1 @@
+CREATE INDEX `daily_performance_mode_date_idx` ON `daily_account_performance` (`account_mode`,`report_date`);

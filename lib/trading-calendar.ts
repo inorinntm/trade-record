@@ -74,18 +74,18 @@ export function buildMonthGrid(month: string) {
   return cells;
 }
 
-export function summarizeTradingDays(days: TradingDay[]) {
+export function summarizeTradingDays(days: TradingDay[], field: "pnlUsd" | "pnlHkd" = "pnlUsd") {
   const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
   const netUsd = ordered.reduce((sum, day) => sum.plus(day.pnlUsd), new Decimal(0));
   const netHkd = ordered.reduce((sum, day) => sum.plus(day.pnlHkd), new Decimal(0));
-  const greenDays = ordered.filter((day) => d(day.pnlUsd).gt(0)).length;
-  const redDays = ordered.filter((day) => d(day.pnlUsd).lt(0)).length;
-  const bestDay = ordered.length ? ordered.reduce((best, day) => d(day.pnlUsd).gt(best.pnlUsd) ? day : best) : null;
-  const worstDay = ordered.length ? ordered.reduce((worst, day) => d(day.pnlUsd).lt(worst.pnlUsd) ? day : worst) : null;
+  const greenDays = ordered.filter((day) => d(day[field]).gt(0)).length;
+  const redDays = ordered.filter((day) => d(day[field]).lt(0)).length;
+  const bestDay = ordered.length ? ordered.reduce((best, day) => d(day[field]).gt(best[field]) ? day : best) : null;
+  const worstDay = ordered.length ? ordered.reduce((worst, day) => d(day[field]).lt(worst[field]) ? day : worst) : null;
   let win = 0; let loss = 0; let maxWin = 0; let maxLoss = 0;
   for (const day of ordered) {
-    if (d(day.pnlUsd).gt(0)) { win++; loss = 0; maxWin = Math.max(maxWin, win); }
-    else if (d(day.pnlUsd).lt(0)) { loss++; win = 0; maxLoss = Math.max(maxLoss, loss); }
+    if (d(day[field]).gt(0)) { win++; loss = 0; maxWin = Math.max(maxWin, win); }
+    else if (d(day[field]).lt(0)) { loss++; win = 0; maxLoss = Math.max(maxLoss, loss); }
     else { win = 0; loss = 0; }
   }
   return { tradingDays: ordered.length, tradeCount: ordered.reduce((sum, day) => sum + day.tradeCount, 0), greenDays, redDays, netUsd: netUsd.toString(), netHkd: netHkd.toString(), bestDay, worstDay, maxWinStreak: maxWin, maxLossStreak: maxLoss };

@@ -11,6 +11,7 @@ export type Attachment = typeof import("../db/schema").attachments.$inferSelect;
 export type Setting = typeof import("../db/schema").settings.$inferSelect;
 export type SyncRun = typeof import("../db/schema").syncRuns.$inferSelect;
 export type AccountSnapshot = typeof import("../db/schema").accountSnapshots.$inferSelect;
+export type DailyAccountPerformance = typeof import("../db/schema").dailyAccountPerformance.$inferSelect;
 export type MarketBar = typeof import("../db/schema").marketBars.$inferSelect;
 
 export type AppState = {
@@ -25,5 +26,6 @@ export type AppState = {
   attachments: Attachment[];
   syncRuns: SyncRun[];
   accountSnapshots: AccountSnapshot[];
+  dailyAccountPerformance: DailyAccountPerformance[];
   marketBars: MarketBar[];
 };

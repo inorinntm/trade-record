@@ -1,0 +1,480 @@
+"use client";
+
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import Decimal from "decimal.js";
+import {
+  Activity, Bot, ChartNoAxesCombined, Check, ChevronRight, Database, Download, GitMerge, LayoutDashboard, Menu, Moon, RefreshCcw,
+  Scissors, Search, Settings2, Sparkles, Sun, Upload, WalletCards, X,
+} from "lucide-react";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import type { AccountMode, AppState, Strategy, Trade } from "../lib/types";
+import type { AiRecord } from "../lib/ai-record";
+import { calculatePosition, calculateSlippage, cashFlow, sumDecimal } from "../lib/finance";
+import { summarizeLifecycle } from "../lib/lifecycle";
+import { buildPerformanceRecords, filterPerformancePeriod, summarizePerformance, type PerformancePeriod, type PerformanceRecord } from "../lib/performance";
+
+type View = "dashboard" | "performance" | "plans" | "executions" | "positions" | "reviews" | "journal" | "data" | "trade";
+type Notice = { type: "success" | "error"; message: string } | null;
+type IntegrationStatus = { configured: boolean; liveConfigured?: boolean; paperConfigured?: boolean; model?: string; provider?: string; hasToken?: boolean; hasQueryId?: boolean; marketDataConfigured?: boolean; marketDataSource?: string };
+
+const strategies: Strategy[] = ["Unclassified", "Core", "Satellite", "Swing", "Moonshot"];
+const strategyLabel: Record<Strategy, string> = { Unclassified: "未分类", Core: "Core", Satellite: "Satellite", Swing: "Swing", Moonshot: "Moonshot" };
+const colors: Record<string, string> = { Unclassified: "#94a3b8", Core: "#5eead4", Satellite: "#60a5fa", Swing: "#fbbf24", Moonshot: "#c084fc", Cash: "#64748b" };
+const nav = [
+  ["dashboard", "总览", LayoutDashboard, "/"],
+  ["performance", "绩效", ChartNoAxesCombined, "/performance"],
+  ["executions", "交易记录", Activity, "/executions"],
+  ["positions", "持仓", WalletCards, "/positions"],
+  ["journal", "AI 记录", Bot, "/journal"],
+  ["data", "数据与设置", Database, "/data"],
+] as const;
+
+const d = (value: Decimal.Value | null | undefined) => new Decimal(value ?? 0);
+const money = (value: Decimal.Value | null | undefined, currency = "HKD", digits = 2) => value === null || value === undefined ? "—" : `${currency} ${d(value).toDecimalPlaces(digits).toNumber().toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+const number = (value: Decimal.Value | null | undefined, digits = 4) => value === null || value === undefined ? "—" : d(value).toDecimalPlaces(digits).toString();
+const dateText = (value: string | null | undefined) => value ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Tokyo" }).format(new Date(value)) : "—";
+const holdingDuration = (openedAt: string | null | undefined, closedAt?: string | null) => {
+  if (!openedAt) return "—";
+  const milliseconds = Math.max(0, new Date(closedAt || Date.now()).getTime() - new Date(openedAt).getTime());
+  const minutes = milliseconds / 60_000;
+  if (minutes < 60) return `${Math.max(1, Math.round(minutes))} 分钟`;
+  const hours = minutes / 60;
+  if (hours < 48) return `${new Decimal(hours).toDecimalPlaces(hours < 10 ? 1 : 0)} 小时`;
+  return `${new Decimal(hours / 24).toDecimalPlaces(1)} 天`;
+};
+const durationText = (milliseconds: number) => {
+  const hours = milliseconds / 3_600_000;
+  if (hours < 1) return `${Math.max(1, Math.round(milliseconds / 60_000))} 分钟`;
+  if (hours < 48) return `${new Decimal(hours).toDecimalPlaces(hours < 10 ? 1 : 0)} 小时`;
+  return `${new Decimal(hours / 24).toDecimalPlaces(1)} 天`;
+};
+const shortDate = (value: string) => new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", timeZone: "Asia/Tokyo" }).format(new Date(value));
+const monthText = (value: string) => new Intl.DateTimeFormat("zh-CN", { year: "2-digit", month: "short", timeZone: "UTC" }).format(new Date(`${value}-01T00:00:00Z`));
+
+function demoPerformanceRecords(asOf: Date): PerformanceRecord[] {
+  const specs: Array<{ ticker: string; strategy: Strategy; direction: "Long" | "Short"; daysAgo: number; holdingDays: number; pnl: number; entry: number; fills: number; commission: number }> = [
+    { ticker: "NVDA", strategy: "Swing", direction: "Long", daysAgo: 86, holdingDays: 4, pnl: 180, entry: 4000, fills: 4, commission: 1.6 },
+    { ticker: "PLTR", strategy: "Satellite", direction: "Long", daysAgo: 74, holdingDays: 8, pnl: 95, entry: 2000, fills: 3, commission: 1.2 },
+    { ticker: "TSLA", strategy: "Swing", direction: "Short", daysAgo: 65, holdingDays: 2, pnl: -70, entry: 2500, fills: 2, commission: 1.1 },
+    { ticker: "VT", strategy: "Core", direction: "Long", daysAgo: 55, holdingDays: 18, pnl: 40, entry: 3000, fills: 3, commission: 0.8 },
+    { ticker: "POET", strategy: "Moonshot", direction: "Long", daysAgo: 43, holdingDays: 5, pnl: -55, entry: 1200, fills: 4, commission: 1.5 },
+    { ticker: "NVDA", strategy: "Swing", direction: "Long", daysAgo: 31, holdingDays: 6, pnl: 120, entry: 3500, fills: 4, commission: 1.4 },
+    { ticker: "AMD", strategy: "Satellite", direction: "Long", daysAgo: 23, holdingDays: 3, pnl: -38, entry: 1800, fills: 2, commission: 0.9 },
+    { ticker: "META", strategy: "Core", direction: "Long", daysAgo: 16, holdingDays: 7, pnl: 88, entry: 3000, fills: 3, commission: 1.2 },
+    { ticker: "SOFI", strategy: "Satellite", direction: "Long", daysAgo: 8, holdingDays: 5, pnl: 60, entry: 1500, fills: 4, commission: 1.1 },
+    { ticker: "TSLA", strategy: "Swing", direction: "Short", daysAgo: 3, holdingDays: 1, pnl: -45, entry: 2200, fills: 2, commission: 1 },
+  ];
+  return specs.map((spec, index) => {
+    const closedAt = new Date(asOf.getTime() - spec.daysAgo * 86_400_000);
+    const openedAt = new Date(closedAt.getTime() - spec.holdingDays * 86_400_000);
+    return { id: `DEMO-${index + 1}`, ticker: spec.ticker, strategy: spec.strategy, direction: spec.direction, openedAt: openedAt.toISOString(), closedAt: closedAt.toISOString(), holdingMs: spec.holdingDays * 86_400_000, fillCount: spec.fills, pnlUsd: String(spec.pnl), pnlHkd: String(spec.pnl * 7.8), returnPercent: new Decimal(spec.pnl).div(spec.entry).mul(100).toString(), entryNotionalUsd: String(spec.entry), commissionsUsd: String(spec.commission), closingFxRate: "7.8", ambiguous: false };
+  });
+}
+
+async function api(path: string, options?: RequestInit) {
+  const response = await fetch(path, options);
+  const result = await response.json() as Record<string, unknown>;
+  if (!response.ok) throw new Error(String(result.error || "操作失败"));
+  return result;
+}
+
+function filterState(state: AppState, accountMode: AccountMode): AppState {
+  const trades = state.trades.filter((trade) => trade.accountMode === accountMode);
+  const tradeIds = new Set(trades.map((trade) => trade.id));
+  const reviews = state.reviews.filter((review) => tradeIds.has(review.tradeId));
+  const reviewIds = new Set(reviews.map((review) => review.id));
+  const tickers = new Set(trades.map((trade) => trade.ticker));
+  return {
+    ...state,
+    trades,
+    orders: state.orders.filter((order) => order.accountMode === accountMode && tradeIds.has(order.tradeId)),
+    executions: state.executions.filter((fill) => fill.accountMode === accountMode && tradeIds.has(fill.tradeId)),
+    reviews,
+    events: state.events.filter((event) => tradeIds.has(event.tradeId)),
+    attachments: state.attachments.filter((item) => (item.tradeId ? tradeIds.has(item.tradeId) : false) || (item.reviewId ? reviewIds.has(item.reviewId) : false)),
+    syncRuns: state.syncRuns.filter((run) => run.accountMode === accountMode),
+    accountSnapshots: state.accountSnapshots.filter((snapshot) => snapshot.accountMode === accountMode),
+    marketBars: state.marketBars.filter((bar) => tickers.has(bar.ticker)),
+  };
+}
+
+export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) {
+  const activeView: View = view === "plans" ? "dashboard" : view === "reviews" ? "journal" : view;
+  const [state, setState] = useState<AppState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [dark, setDark] = useState(true);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [accountMode, setAccountMode] = useState<AccountMode>("live");
+  const [ibkr, setIbkr] = useState<IntegrationStatus>({ configured: false });
+  const [ai, setAi] = useState<IntegrationStatus>({ configured: false });
+
+  const reload = async () => {
+    setLoading(true);
+    try { setState(await api("/api/state") as unknown as AppState); }
+    catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "读取失败" }); }
+    finally { setLoading(false); }
+  };
+  const loadIntegrations = async () => {
+    const [ibkrStatus, aiStatus] = await Promise.all([api("/api/sync/ibkr"), api("/api/ai/record")]);
+    setIbkr(ibkrStatus as unknown as IntegrationStatus);
+    setAi(aiStatus as unknown as IntegrationStatus);
+  };
+  useEffect(() => {
+    // Initial data hydration is intentionally started once on mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void reload(); void loadIntegrations();
+  }, []);
+  useEffect(() => {
+    const savedMode = localStorage.getItem("trade-record-account-mode");
+    // Browser-only preferences are restored after hydration so the server and
+    // the first client render always agree on LIVE.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAccountMode(savedMode === "paper" ? "paper" : "live");
+  }, []);
+  useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
+
+  const mutate = async (action: string, data: unknown, message: string) => {
+    try {
+      const result = await api("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data, accountMode }) });
+      if (result.state) setState(result.state as unknown as AppState);
+      setNotice({ type: "success", message });
+      return result;
+    } catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "操作失败" }); throw error; }
+  };
+  const sync = async () => {
+    setSyncing(true);
+    try {
+      const result = await api("/api/sync/ibkr", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ accountMode }) });
+      setNotice({ type: "success", message: String(result.message) });
+      await reload();
+    } catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "同步失败" }); }
+    finally { setSyncing(false); }
+  };
+
+  const changeAccountMode = (next: AccountMode) => { setAccountMode(next); localStorage.setItem("trade-record-account-mode", next); setNotice(null); };
+  const visibleState = state ? filterState(state, accountMode) : null;
+  const configured = accountMode === "paper" ? Boolean(ibkr.paperConfigured) : Boolean(ibkr.liveConfigured ?? ibkr.configured);
+  const title = activeView === "trade" ? "交易详情" : nav.find(([key]) => key === activeView)?.[1] || "总览";
+  return <div className="app-shell">
+    <aside className={`sidebar ${mobileNav ? "open" : ""}`}>
+      <Link className="brand" href="/"><span className="brand-mark">TR</span><span><strong>Trade Record</strong><small>IBKR 个人交易记录</small></span></Link>
+      <nav>{nav.map(([key, label, Icon, href]) => <Link href={href} key={key} className={activeView === key ? "active" : ""}><Icon size={18}/><span>{label}</span></Link>)}</nav>
+      <div className="sidebar-foot"><span className="status-dot"/>按需同步 · 只读记录<small>Asia/Tokyo · HKD</small></div>
+    </aside>
+    {mobileNav && <button className="nav-backdrop" onClick={() => setMobileNav(false)} aria-label="关闭导航"/>}
+    <main className="main">
+      <header className="topbar">
+        <button className="icon-button mobile-only" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={20}/></button>
+        <div><span className="eyebrow">IBKR RECORD CENTER</span><h1>{title}</h1></div>
+        <div className="top-actions">
+          <div className={`account-switch ${accountMode}`} role="group" aria-label="账户模式">
+            <button className={accountMode === "live" ? "active" : ""} onClick={() => changeAccountMode("live")}>LIVE</button>
+            <button className={accountMode === "paper" ? "active" : ""} onClick={() => changeAccountMode("paper")}>PAPER</button>
+          </div>
+          <button className="icon-button" onClick={() => setDark(!dark)} title="切换明暗模式">{dark ? <Sun size={18}/> : <Moon size={18}/>}</button>
+          <button className="primary-button" onClick={() => void sync()} disabled={syncing || !configured}>{syncing ? <RefreshCcw className="spin" size={17}/> : <RefreshCcw size={17}/>} 同步 {accountMode === "paper" ? "PAPER" : "LIVE"}</button>
+        </div>
+      </header>
+      {notice && <div className={`notice ${notice.type}`}><span>{notice.message}</span><button onClick={() => setNotice(null)} aria-label="关闭提示"><X size={16}/></button></div>}
+      {loading || !visibleState ? <Loading/> : <>
+        <div className={`account-context ${accountMode}`}><span>{accountMode === "paper" ? "PAPER · 模拟账户" : "LIVE · 实盘账户"}</span><small>页面、同步、Dashboard 与 AI 均限定在此账户</small></div>
+        {activeView === "dashboard" && <Dashboard state={visibleState} ibkr={{ ...ibkr, configured }} ai={ai} syncing={syncing} sync={sync} mutate={mutate} accountMode={accountMode}/>} 
+        {activeView === "performance" && <PerformanceDashboard state={visibleState} accountMode={accountMode}/>} 
+        {activeView === "executions" && <Transactions state={visibleState} syncing={syncing} sync={sync} mutate={mutate}/>} 
+        {activeView === "positions" && <Positions state={visibleState} mutate={mutate}/>} 
+        {activeView === "journal" && <RecordCenter state={visibleState} ai={ai} mutate={mutate} accountMode={accountMode}/>} 
+        {activeView === "data" && <DataSettings state={visibleState} allState={state!} ibkr={{ ...ibkr, configured }} ai={ai} mutate={mutate} accountMode={accountMode}/>} 
+        {activeView === "trade" && <TradeDetail state={visibleState} tradeId={tradeId || ""} mutate={mutate}/>} 
+      </>}
+    </main>
+  </div>;
+}
+
+function Loading() { return <div className="loading-grid"><div/><div/><div/><div className="wide"/></div>; }
+
+function analytics(state: AppState) {
+  const marks = new Map(state.priceMarks.map((mark) => [mark.ticker, mark]));
+  const positions = state.trades.map((trade) => {
+    const fills = state.executions.filter((fill) => fill.tradeId === trade.id);
+    const mark = marks.get(trade.ticker);
+    const position = calculatePosition(fills, mark?.price);
+    const fx = d(mark?.fxRate || trade.fxRate || 1);
+    return { trade, fills, mark, ...position, marketValueHkd: d(position.marketValue).mul(fx), unrealizedHkd: d(position.unrealized).mul(fx), realizedHkd: d(position.realized).mul(fx) };
+  });
+  const snapshot = state.accountSnapshots?.[0];
+  const hasAccountData = state.trades.length > 0 || state.executions.length > 0;
+  const calculatedCash = d(state.settings.initialCashHkd).plus(state.executions.reduce((sum, fill) => sum.plus(d(cashFlow(fill)).mul(fill.fxRate)), new Decimal(0)));
+  const calculatedInvested = positions.reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0));
+  const cash = snapshot ? d(snapshot.cash) : hasAccountData ? calculatedCash : new Decimal(0);
+  const invested = snapshot ? d(snapshot.stock) : calculatedInvested;
+  const realized = positions.reduce((sum, item) => sum.plus(item.realizedHkd), new Decimal(0));
+  const unrealized = positions.reduce((sum, item) => sum.plus(item.unrealizedHkd), new Decimal(0));
+  const coveredSlippage = state.executions.map((fill) => ({ fill, result: calculateSlippage(fill) })).filter((item) => item.result.total !== null);
+  const adverseFills = coveredSlippage.filter((item) => d(item.result.total).gt(0));
+  const improvedFills = coveredSlippage.filter((item) => d(item.result.total).lt(0));
+  const cumulativeSlippageHkd = adverseFills.reduce((sum, item) => sum.plus(d(item.result.total).mul(item.fill.fxRate)), new Decimal(0));
+  const cumulativeImprovementHkd = improvedFills.reduce((sum, item) => sum.plus(d(item.result.total).abs().mul(item.fill.fxRate)), new Decimal(0));
+  return { positions, cash, invested, equity: snapshot ? d(snapshot.netLiquidation) : cash.plus(invested), realized, unrealized, snapshot, cumulativeSlippageHkd, cumulativeImprovementHkd, slippageCoverage: coveredSlippage.length, adverseFillCount: adverseFills.length };
+}
+
+const metricOptions = ["equity", "cash", "invested", "realized", "unrealized", "commission", "fills", "slippage"] as const;
+function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { state: AppState; ibkr: IntegrationStatus; ai: IntegrationStatus; syncing: boolean; sync: () => Promise<void>; mutate: Mutate; accountMode: AccountMode }) {
+  const a = analytics(state);
+  const [visible, setVisible] = useState<string[]>([...metricOptions]);
+  const [customizing, setCustomizing] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("trade-record-dashboard-cards") || "null") as unknown;
+      if (Array.isArray(saved)) {
+        const valid = saved.filter((key): key is typeof metricOptions[number] => typeof key === "string" && metricOptions.includes(key as typeof metricOptions[number]));
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setVisible(valid);
+      }
+    } catch { localStorage.removeItem("trade-record-dashboard-cards"); }
+  }, []);
+  const toggle = (key: string) => setVisible((current) => { const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key]; localStorage.setItem("trade-record-dashboard-cards", JSON.stringify(next)); return next; });
+  const latestSync = state.syncRuns?.[0];
+  const accountHint = a.snapshot ? `IBKR Flex · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? "本地估算" : `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`;
+  const metrics = [
+    ["equity", "账户净值", money(a.equity), accountHint, "neutral"],
+    ["cash", "现金", money(a.cash), accountHint, "neutral"],
+    ["invested", "持仓市值", money(a.invested), `${a.positions.filter((item) => !d(item.quantity).isZero()).length} 个持仓 · ${accountHint}`, "neutral"],
+    ["realized", "已实现盈亏", money(a.realized), "已扣除佣金", a.realized.gte(0) ? "positive" : "negative"],
+    ["unrealized", "未实现盈亏", money(a.unrealized), "IBKR / 手动价格", a.unrealized.gte(0) ? "positive" : "negative"],
+    ["commission", "累计佣金", money(sumDecimal(state.executions.map((fill) => fill.commission)), "USD", 6), "全部 Fill", "warning"],
+    ["fills", "成交记录", String(state.executions.length), "去重后的 Execution", "neutral"],
+    ["slippage", "累计 Slippage", money(a.cumulativeSlippageHkd), `${a.adverseFillCount} 笔买贵 · 另有 ${money(a.cumulativeImprovementHkd)} 改善`, a.cumulativeSlippageHkd.gt(0) ? "negative" : "positive"],
+  ];
+  const allocations: Array<{ name: string; key: string; value: number }> = [...strategies.map((strategy) => ({ name: strategyLabel[strategy], key: strategy, value: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0)).toNumber() })), { name: "Cash", key: "Cash", value: Decimal.max(a.cash, 0).toNumber() }].filter((item) => item.value > 0);
+  const performance = strategies.map((strategy) => ({ name: strategyLabel[strategy], pnl: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.realizedHkd).plus(item.unrealizedHkd), new Decimal(0)).toDecimalPlaces(2).toNumber() }));
+  return <div className="page-stack">
+    <section className="sync-hero">
+      <div><span className="eyebrow">ON-DEMAND SYNC</span><h2>记录来自 IBKR，行情来自 Massive</h2><p>按一次按钮同步成交、账户快照、延迟行情和 1 分钟 VWAP 估算滑点；不会自动提交订单。</p><div className="connection-row"><Badge ok={ibkr.configured} text={ibkr.configured ? "IBKR 已配置" : "IBKR 待配置"}/><Badge ok={Boolean(ibkr.marketDataConfigured)} text={ibkr.marketDataConfigured ? "Massive 已连接 · 延迟行情" : "Massive 待配置"}/><Badge ok={ai.configured} text={ai.configured ? `AI 已连接 · ${ai.model}` : "AI 待配置"}/></div></div>
+      <button className="sync-main-button" onClick={() => void sync()} disabled={syncing || !ibkr.configured}>{syncing ? <RefreshCcw className="spin"/> : <RefreshCcw/>}<span><b>{syncing ? `正在同步 ${accountMode.toUpperCase()}` : ibkr.configured ? `同步 ${accountMode.toUpperCase()} 账户与行情` : `${accountMode.toUpperCase()} Flex 待配置`}</b><small>{latestSync ? `上次：${dateText(latestSync.completedAt || latestSync.startedAt)}` : accountMode === "paper" ? "需要独立的 Paper Token / Query ID" : "首次同步"}</small></span></button>
+    </section>
+    <AiRecorder configured={ai.configured} mutate={mutate} accountMode={accountMode} compact/>
+    <div className="section-heading"><div><h2>Dashboard</h2><p>只保留你想看的卡片</p></div><button className="secondary-button" onClick={() => setCustomizing(!customizing)}><Settings2 size={16}/> 客制化</button></div>
+    {customizing && <div className="customizer">{metrics.map(([key, label]) => <label key={key}><input type="checkbox" checked={visible.includes(key)} onChange={() => toggle(key)}/><span>{label}</span></label>)}</div>}
+    <section className="metric-grid">{metrics.filter(([key]) => visible.includes(key)).map(([key, label, value, hint, tone]) => <Metric key={key} label={label} value={value} hint={hint} tone={tone}/>)}</section>
+    <MarketPriceChart state={state}/>
+    <section className="dashboard-grid">
+      <Panel title="资产配置" subtitle="按同步或手动价格"><div className="chart-with-legend"><ResponsiveContainer width="100%" height={230}><PieChart><Pie data={allocations} dataKey="value" innerRadius={62} outerRadius={88} paddingAngle={3}>{allocations.map((item) => <Cell key={item.key} fill={colors[item.key]}/>)}</Pie><Tooltip formatter={(value) => money(String(value))}/></PieChart></ResponsiveContainer><div className="legend">{allocations.map((item) => <div key={item.key}><span style={{ background: colors[item.key] }}/><b>{item.name}</b><small>{money(item.value)}</small></div>)}</div></div></Panel>
+      <Panel title="按策略表现" subtitle="已实现 + 未实现，HKD"><ResponsiveContainer width="100%" height={230}><BarChart data={performance}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="name"/><YAxis width={52}/><Tooltip formatter={(value) => money(String(value))}/><Bar dataKey="pnl" radius={[5,5,0,0]}>{performance.map((row) => <Cell key={row.name} fill={row.pnl >= 0 ? "#34d399" : "#fb7185"}/>)}</Bar></BarChart></ResponsiveContainer></Panel>
+    </section>
+    <Panel title="最近交易" subtitle="同步后自动出现；点一下即可查看"><TransactionTable rows={state.executions.slice(0, 8)}/></Panel>
+  </div>;
+}
+
+function PerformanceDashboard({ state, accountMode }: { state: AppState; accountMode: AccountMode }) {
+  const [asOf] = useState(() => new Date());
+  const realRecords = useMemo(() => buildPerformanceRecords(state.trades, state.executions), [state.trades, state.executions]);
+  const demoRecords = useMemo(() => demoPerformanceRecords(asOf), [asOf]);
+  const eligibleRealCount = realRecords.filter((record) => !record.ambiguous).length;
+  const [showDemo, setShowDemo] = useState(eligibleRealCount === 0);
+  const [period, setPeriod] = useState<PerformancePeriod>("ALL");
+  const [strategyFilter, setStrategyFilter] = useState<"All" | Strategy>("All");
+  const [tickerFilter, setTickerFilter] = useState("All");
+  const [currency, setCurrency] = useState<"USD" | "HKD">("USD");
+  const sourceRecords = showDemo ? demoRecords : realRecords;
+  const tickers = [...new Set(sourceRecords.map((record) => record.ticker))].sort();
+  const activeTicker = tickerFilter === "All" || tickers.includes(tickerFilter) ? tickerFilter : "All";
+  const filteredRecords = filterPerformancePeriod(sourceRecords, period, asOf).filter((record) => !record.ambiguous && (strategyFilter === "All" || record.strategy === strategyFilter) && (activeTicker === "All" || record.ticker === activeTicker));
+  const summary = summarizePerformance(filteredRecords);
+  const currencyKey = currency === "USD" ? "pnlUsd" : "pnlHkd";
+  const netPnl = currency === "USD" ? summary.netPnlUsd : summary.netPnlHkd;
+  const expectancy = currency === "USD" ? summary.expectancyUsd : summary.expectancyHkd;
+  const maxDrawdown = currency === "USD" ? summary.maxDrawdownUsd : summary.maxDrawdownHkd;
+  const averageWinner = currency === "USD" ? summary.averageWinnerUsd : summary.averageWinnerHkd;
+  const averageLoser = currency === "USD" ? summary.averageLoserUsd : summary.averageLoserHkd;
+  const winRate = summary.winRate === null ? "—" : `${number(d(summary.winRate).mul(100), 1)}%`;
+  const selectedProfitFactor = currency === "USD" ? summary.profitFactorUsd : summary.profitFactorHkd;
+  const selectedProfitFactorInfinite = currency === "USD" ? summary.profitFactorInfiniteUsd : summary.profitFactorInfiniteHkd;
+  const selectedPayoffRatio = currency === "USD" ? summary.payoffRatioUsd : summary.payoffRatioHkd;
+  const profitFactor = summary.tradeCount === 0 ? "—" : selectedProfitFactorInfinite ? "∞" : number(selectedProfitFactor, 2);
+  const payoff = selectedPayoffRatio === null ? "—" : `${number(selectedPayoffRatio, 2)}x`;
+  const averageReturn = summary.averageReturnPercent === null ? "—" : `${d(summary.averageReturnPercent).gte(0) ? "+" : ""}${number(summary.averageReturnPercent, 2)}%`;
+  const equityData = summary.equityCurve.map((row) => ({ ...row, value: currency === "USD" ? row.cumulativeUsd : row.cumulativeHkd }));
+  const monthlyData = summary.monthly.map((row) => ({ ...row, label: monthText(row.month), value: currency === "USD" ? row.pnlUsd : row.pnlHkd }));
+  const strategyData = summary.byStrategy.map((row) => ({ ...row, label: strategyLabel[row.strategy], value: currency === "USD" ? row.pnlUsd : row.pnlHkd }));
+  const bestTrade = filteredRecords.length ? filteredRecords.reduce((best, record) => d(record[currencyKey]).gt(best[currencyKey]) ? record : best) : null;
+  const worstTrade = filteredRecords.length ? filteredRecords.reduce((worst, record) => d(record[currencyKey]).lt(worst[currencyKey]) ? record : worst) : null;
+  const latestSync = state.syncRuns[0];
+  const periodOptions: Array<[PerformancePeriod, string]> = [["30D", "30天"], ["90D", "90天"], ["YTD", "今年"], ["ALL", "全部"]];
+  const resetFilters = () => { setPeriod("ALL"); setStrategyFilter("All"); setTickerFilter("All"); };
+
+  return <div className="page-stack performance-dashboard">
+    <section className="performance-hero"><div><span className="eyebrow">CLOSED-TRADE PERFORMANCE</span><h2>只让完整平仓交易回答：策略到底有没有赚钱</h2><p>胜率、Profit Factor、期望值和回撤只统计仓位已经归零的完整交易；当前持仓不会混入核心绩效。</p><div className="performance-source"><span className={showDemo ? "demo" : "real"}>{showDemo ? "示例预览" : `${accountMode.toUpperCase()} 真实数据`}</span><small>{showDemo ? "虚拟交易，不写入数据库" : latestSync ? `最近同步 ${dateText(latestSync.completedAt || latestSync.startedAt)}` : "等待首次同步"}</small></div></div><div className="data-mode-switch" role="group" aria-label="绩效数据模式"><button className={!showDemo ? "active" : ""} onClick={() => setShowDemo(false)}>真实数据 <small>{eligibleRealCount}</small></button><button className={showDemo ? "active" : ""} onClick={() => setShowDemo(true)}>示例预览</button></div></section>
+    <section className="performance-filters"><div className="period-switch" role="group" aria-label="绩效时间范围">{periodOptions.map(([value, label]) => <button key={value} className={period === value ? "active" : ""} onClick={() => setPeriod(value)}>{label}</button>)}</div><label>策略<select value={strategyFilter} onChange={(event) => setStrategyFilter(event.target.value as "All" | Strategy)}><option value="All">全部策略</option>{strategies.map((strategy) => <option value={strategy} key={strategy}>{strategyLabel[strategy]}</option>)}</select></label><label>标的<select value={activeTicker} onChange={(event) => setTickerFilter(event.target.value)}><option value="All">全部标的</option>{tickers.map((ticker) => <option value={ticker} key={ticker}>{ticker}</option>)}</select></label><div className="currency-switch" role="group" aria-label="绩效显示币种"><button className={currency === "USD" ? "active" : ""} onClick={() => setCurrency("USD")}>USD</button><button className={currency === "HKD" ? "active" : ""} onClick={() => setCurrency("HKD")}>HKD</button></div></section>
+    {summary.tradeCount === 0 ? <section className="empty-state panel performance-empty"><ChartNoAxesCombined size={34}/><b>{showDemo ? "当前筛选没有示例交易" : "还没有已平仓的完整交易"}</b><p>{showDemo ? "清除筛选即可重新查看完整示例。" : "当前持仓不会被当作已完成绩效；仓位归零后会自动进入这里。"}</p><button className="primary-button" onClick={showDemo ? resetFilters : () => setShowDemo(true)}>{showDemo ? "清除筛选" : "查看示例预览"}</button></section> : <>
+      <section className="metric-grid performance-metrics"><Metric label="净盈亏" value={money(netPnl, currency)} hint={`已扣佣金 · ${summary.tradeCount} 笔完整交易`} tone={d(netPnl).gte(0) ? "positive" : "negative"}/><Metric label="胜率" value={winRate} hint={`${summary.wins} 胜 / ${summary.losses} 负 / ${summary.breakeven} 平`} tone={d(summary.winRate || 0).gte(0.5) ? "positive" : "neutral"}/><Metric label="Profit Factor" value={profitFactor} hint="总盈利 ÷ 总亏损绝对值" tone={selectedProfitFactorInfinite || d(selectedProfitFactor || 0).gte(1) ? "positive" : "negative"}/><Metric label="每笔期望" value={money(expectancy, currency)} hint="净盈亏 ÷ 完整交易数" tone={d(expectancy).gte(0) ? "positive" : "negative"}/><Metric label="最大回撤" value={money(maxDrawdown, currency)} hint="已平仓累计盈亏曲线峰谷差" tone={d(maxDrawdown).gt(0) ? "negative" : "neutral"}/><Metric label="盈亏比" value={payoff} hint="平均盈利 ÷ 平均亏损" tone={d(selectedPayoffRatio || 0).gte(1) ? "positive" : "neutral"}/><Metric label="平均交易回报" value={averageReturn} hint="净盈亏 ÷ 开仓名义金额" tone={d(summary.averageReturnPercent || 0).gte(0) ? "positive" : "negative"}/><Metric label="完整交易" value={String(summary.tradeCount)} hint={`${summary.wins + summary.losses} 笔有方向结果`}/></section>
+      <section className="performance-chart-grid"><Panel title="累计交易盈亏曲线" subtitle={`按每笔平仓时间累计 · ${currency}`}><ResponsiveContainer width="100%" height={286}><AreaChart data={equityData} margin={{ top: 12, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="performanceEquityFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5eead4" stopOpacity={0.3}/><stop offset="100%" stopColor="#5eead4" stopOpacity={0.02}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="date" tickFormatter={shortDate} minTickGap={30}/><YAxis width={68} tickFormatter={(value) => Number(value).toFixed(0)}/><ReferenceLine y={0} stroke="#64748b"/><Tooltip labelFormatter={(value) => dateText(String(value))} formatter={(value) => [money(String(value), currency), "累计净盈亏"]}/><Area type="monotone" dataKey="value" stroke="#5eead4" strokeWidth={2} fill="url(#performanceEquityFill)" dot={{ r: 3 }} activeDot={{ r: 5 }}/></AreaChart></ResponsiveContainer></Panel><Panel title="月度已实现盈亏" subtitle="仅按完整交易的平仓月份"><ResponsiveContainer width="100%" height={286}><BarChart data={monthlyData}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label"/><YAxis width={68} tickFormatter={(value) => Number(value).toFixed(0)}/><ReferenceLine y={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "月度净盈亏"]}/><Bar dataKey="value" radius={[5,5,0,0]}>{monthlyData.map((row) => <Cell key={row.month} fill={row.value >= 0 ? "#34d399" : "#fb7185"}/>)}</Bar></BarChart></ResponsiveContainer></Panel></section>
+      <section className="performance-lower-grid"><Panel title="策略归因" subtitle={`净盈亏 · ${currency}`}><ResponsiveContainer width="100%" height={250}><BarChart data={strategyData}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label"/><YAxis width={68} tickFormatter={(value) => Number(value).toFixed(0)}/><ReferenceLine y={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "策略净盈亏"]}/><Bar dataKey="value" radius={[5,5,0,0]}>{strategyData.map((row) => <Cell key={row.strategy} fill={row.value >= 0 ? colors[row.strategy] : "#fb7185"}/>)}</Bar></BarChart></ResponsiveContainer></Panel><Panel title="绩效质量" subtitle="辅助判断结果是否可靠"><div className="performance-quality"><div><span>平均盈利</span><b className="profit">{money(averageWinner, currency)}</b><small>{summary.wins} 笔盈利交易</small></div><div><span>平均亏损</span><b className="loss">-{money(averageLoser, currency)}</b><small>{summary.losses} 笔亏损交易</small></div><div><span>平均持仓</span><b>{durationText(summary.averageHoldingMs)}</b><small>开仓至仓位归零</small></div><div><span>累计佣金</span><b>{money(summary.commissionsUsd, "USD", 4)}</b><small>所有纳入成交</small></div><div><span>最佳交易</span><b className="profit">{bestTrade ? `${bestTrade.ticker} · ${money(bestTrade[currencyKey], currency)}` : "—"}</b><small>{bestTrade ? shortDate(bestTrade.closedAt) : ""}</small></div><div><span>最差交易</span><b className="loss">{worstTrade ? `${worstTrade.ticker} · ${money(worstTrade[currencyKey], currency)}` : "—"}</b><small>{worstTrade ? shortDate(worstTrade.closedAt) : ""}</small></div></div></Panel></section>
+      <Panel title="完整交易明细" subtitle={`${summary.tradeCount} 笔 · 按平仓时间倒序`}><PerformanceTradeTable rows={filteredRecords} currency={currency} demo={showDemo}/></Panel>
+    </>}
+    {!showDemo && realRecords.some((record) => record.ambiguous) && <div className="lifecycle-alert"><Scissors size={19}/><span><b>{realRecords.filter((record) => record.ambiguous).length} 笔反手交易未纳入绩效</b><small>请先在交易详情拆分穿过零仓位的成交，避免把两笔交易合成一个结果。</small></span></div>}
+    <details className="advanced-panel performance-methodology"><summary>查看绩效指标口径</summary><div className="methodology-grid"><div><b>纳入范围</b><p>只统计仓位从 0 开始并再次归零的完整交易；未平仓和待拆分的反手交易排除。</p></div><div><b>净盈亏</b><p>逐笔成交按移动平均成本匹配，扣除开仓与平仓佣金。默认以 USD 展示。</p></div><div><b>胜率 / Profit Factor</b><p>胜率＝盈利完整交易 ÷ 全部完整交易；PF＝总盈利 ÷ 总亏损绝对值。</p></div><div><b>最大回撤</b><p>按平仓顺序累计净盈亏，从历史峰值到后续谷值的最大绝对下降，不伪装成账户净值百分比。</p></div><div><b>交易回报</b><p>单笔净盈亏 ÷ 同方向开仓成交的名义金额；用于跨标的比较，不等同账户收益率。</p></div><div><b>HKD 换算</b><p>每笔 USD 净盈亏按其平仓成交的数量加权 FX Rate 换算；USD 是交易绩效主口径。</p></div></div></details>
+  </div>;
+}
+
+function PerformanceTradeTable({ rows, currency, demo }: { rows: PerformanceRecord[]; currency: "USD" | "HKD"; demo: boolean }) {
+  const currencyKey = currency === "USD" ? "pnlUsd" : "pnlHkd";
+  const sorted = [...rows].sort((a, b) => b.closedAt.localeCompare(a.closedAt));
+  return <div className="table-wrap performance-table"><table><thead><tr><th>完整交易</th><th>策略</th><th>方向</th><th>开仓 → 平仓</th><th>持仓</th><th>Fill</th><th>开仓金额</th><th>净盈亏</th><th>交易回报</th></tr></thead><tbody>{sorted.map((record) => <tr key={record.id}><td>{demo ? <b className="ticker-link">{record.ticker}</b> : <Link className="ticker-link" href={`/trades/${record.id}`}>{record.ticker}</Link>}<small>{record.id}</small></td><td><span className="strategy-pill" style={{ borderColor: colors[record.strategy] }}>{strategyLabel[record.strategy]}</span></td><td>{record.direction === "Long" ? "做多" : "做空"}</td><td>{shortDate(record.openedAt)} → {shortDate(record.closedAt)}</td><td>{durationText(record.holdingMs)}</td><td>{record.fillCount}</td><td className="mono">{money(record.entryNotionalUsd, "USD")}</td><td className={d(record[currencyKey]).gte(0) ? "profit mono" : "loss mono"}>{d(record[currencyKey]).gte(0) ? "+" : ""}{money(record[currencyKey], currency)}</td><td className={d(record.returnPercent || 0).gte(0) ? "profit mono" : "loss mono"}>{record.returnPercent === null ? "—" : `${d(record.returnPercent).gte(0) ? "+" : ""}${number(record.returnPercent, 2)}%`}</td></tr>)}</tbody></table></div>;
+}
+
+type Mutate = (action: string, data: unknown, message: string) => Promise<Record<string, unknown>>;
+function Badge({ ok, text }: { ok: boolean; text: string }) { return <span className={`connection-badge ${ok ? "ok" : "pending"}`}><span/>{text}</span>; }
+function Metric({ label, value, hint, tone = "neutral" }: { label: string; value: string; hint: string; tone?: string }) { return <div className={`metric-card ${tone}`}><span>{label}</span><strong>{value}</strong><small>{hint}</small></div>; }
+function Panel({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) { return <section className="panel"><header><div><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div></header>{children}</section>; }
+
+function MarketPriceChart({ state }: { state: AppState }) {
+  const tickers = useMemo(() => [...new Set(state.marketBars.map((bar) => bar.ticker))], [state.marketBars]);
+  const [requestedTicker, setRequestedTicker] = useState(tickers[0] || "");
+  const ticker = tickers.includes(requestedTicker) ? requestedTicker : tickers[0] || "";
+  const bars = useMemo(() => state.marketBars.filter((bar) => bar.ticker === ticker).map((bar) => ({ ...bar, closeValue: Number(bar.close) })), [state.marketBars, ticker]);
+  const first = bars[0];
+  const latest = bars.at(-1);
+  const change = first && latest ? d(latest.close).minus(first.close) : new Decimal(0);
+  const changePercent = first && !d(first.close).isZero() ? change.div(first.close).mul(100) : new Decimal(0);
+  const formatAxis = (value: string) => new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tokyo" }).format(new Date(value));
+  return <Panel title="持仓行情" subtitle="Massive · 1 分钟延迟行情 · 休市时显示最近有效价格">
+    <div className="market-chart-toolbar">
+      <div className="ticker-tabs">{tickers.map((item) => <button key={item} className={item === ticker ? "active" : ""} onClick={() => setRequestedTicker(item)}>{item}</button>)}</div>
+      {latest && <div className="market-last"><span>最新</span><b>{money(latest.close, "USD", 4)}</b><small className={change.gte(0) ? "profit" : "loss"}>{change.gte(0) ? "+" : ""}{number(change, 4)} · {changePercent.gte(0) ? "+" : ""}{number(changePercent, 2)}%</small></div>}
+    </div>
+    {bars.length ? <>
+      <ResponsiveContainer width="100%" height={285}><AreaChart data={bars} margin={{ top: 12, right: 8, left: 0, bottom: 0 }}><defs><linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5eead4" stopOpacity={0.32}/><stop offset="100%" stopColor="#5eead4" stopOpacity={0.02}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="barTime" minTickGap={48} tickFormatter={formatAxis}/><YAxis domain={["auto", "auto"]} width={64} tickFormatter={(value) => Number(value).toFixed(2)}/><Tooltip labelFormatter={(value) => dateText(String(value))} formatter={(value) => [money(String(value), "USD", 4), "Close"]}/><Area type="monotone" dataKey="closeValue" stroke="#5eead4" strokeWidth={2} fill="url(#priceFill)" dot={false} activeDot={{ r: 4 }}/></AreaChart></ResponsiveContainer>
+      <div className="market-freshness"><span className="status-dot"/>最后行情：{dateText(latest?.barTime)}<small>当前 Massive 套餐不含实时 Snapshot 与逐笔 NBBO；Slippage 使用成交分钟 VWAP 估算。</small></div>
+    </> : <div className="market-empty"><Activity/><b>等待行情同步</b><span>按“同步账户与行情”后生成价格图和 Slippage。</span></div>}
+  </Panel>;
+}
+
+function AiRecorder({ configured, mutate, accountMode, compact = false }: { configured: boolean; mutate: Mutate; accountMode: AccountMode; compact?: boolean }) {
+  const [text, setText] = useState("");
+  const [thinking, setThinking] = useState(false);
+  const [preview, setPreview] = useState<AiRecord | null>(null);
+  const examples = ["把 NVDA 归为 Satellite，备注：开盘后追价", "记录今天情绪平静，没有 FOMO，也没有违反规则", "把 VT 归为 Core"];
+  const parse = async () => {
+    setThinking(true); setPreview(null);
+    try { const result = await api("/api/ai/record", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, accountMode }) }); setPreview(result.preview as unknown as AiRecord); }
+    finally { setThinking(false); }
+  };
+  const apply = async () => { if (!preview) return; await mutate("applyAiOperations", { operations: preview.operations }, "AI 整理的记录已写入"); setPreview(null); setText(""); };
+  return <section className={`ai-recorder ${compact ? "compact" : ""}`}>
+    <div className="ai-title"><div className="ai-orb"><Sparkles/></div><div><span className="eyebrow">AI QUICK RECORD · {accountMode.toUpperCase()}</span><h3>用一句话补充记录</h3><p>只会匹配当前 {accountMode === "paper" ? "PAPER 模拟" : "LIVE 实盘"}账户；写入前会先给你确认。</p></div><Badge ok={configured} text={configured ? "已连接" : "待配置"}/></div>
+    <div className="ai-input"><textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="例如：把 NVDA 归为 Satellite，备注开盘跳空后我把 Limit 从 202 改到 204…" rows={compact ? 2 : 4}/><button className="primary-button" disabled={!configured || text.trim().length < 2 || thinking} onClick={() => void parse()}>{thinking ? <RefreshCcw className="spin" size={17}/> : <Sparkles size={17}/>} 整理预览</button></div>
+    <div className="preset-row">{examples.map((example) => <button key={example} onClick={() => setText(example)}>{example}</button>)}</div>
+    {!configured && <div className="inline-hint">在“数据与设置”配置 OPENROUTER_API_KEY 后即可使用；其他记录功能不受影响。</div>}
+    {preview && <div className="ai-preview"><div><Check size={20}/><span><b>{preview.summary}</b><small>{preview.operations.length} 项待写入操作</small></span></div><ul>{preview.operations.map((operation, index) => <li key={index}>{operation.kind === "update_trade" ? `更新 ${operation.tradeId || operation.ticker}：${operation.strategy ? strategyLabel[operation.strategy] : ""} ${operation.note}` : operation.kind === "update_price" ? `更新 ${operation.ticker} 价格为 ${operation.price}` : `记录 ${operation.journalDate || "今天"}：${operation.journalSummary || operation.note}`}</li>)}</ul><div><button className="secondary-button" onClick={() => setPreview(null)}>取消</button><button className="primary-button" onClick={() => void apply()}><Check size={16}/> 确认写入</button></div></div>}
+  </section>;
+}
+
+function Transactions({ state, syncing, sync, mutate }: { state: AppState; syncing: boolean; sync: () => Promise<void>; mutate: Mutate }) {
+  const [search, setSearch] = useState("");
+  const [side, setSide] = useState("All");
+  const [mode, setMode] = useState<"lifecycles" | "fills">("lifecycles");
+  const fillRows = useMemo(() => state.executions.filter((fill) => (side === "All" || fill.side === side) && `${fill.ticker} ${fill.id} ${fill.tradeId}`.toLowerCase().includes(search.toLowerCase())), [state, search, side]);
+  const lifecycleRows = useMemo(() => state.trades.filter((trade) => `${trade.ticker} ${trade.name} ${trade.id} ${trade.strategy}`.toLowerCase().includes(search.toLowerCase())), [state.trades, search]);
+  const hasMultiFillLifecycle = state.trades.some((trade) => state.executions.filter((fill) => fill.tradeId === trade.id).length >= 3);
+  return <div className="page-stack">
+    <section className="simple-sync-panel"><div><RefreshCcw size={22}/><span><b>IBKR 成交会自动组成完整交易</b><small>首次开仓到仓位归零算一笔；分批加仓、减仓不会被拆散，再次开仓才建立新交易。</small></span></div><button className="primary-button" disabled={syncing} onClick={() => void sync()}>{syncing ? "同步中…" : "立即同步"}</button></section>
+    <LifecycleExample initiallyOpen={!hasMultiFillLifecycle}/>
+    <Panel title={mode === "lifecycles" ? "完整交易" : "成交明细"} subtitle={mode === "lifecycles" ? `${lifecycleRows.length} 个持仓周期` : `${fillRows.length} 笔 Fill`}>
+      <div className="records-toolbar"><div className="view-toggle" role="group" aria-label="交易记录视图"><button className={mode === "lifecycles" ? "active" : ""} onClick={() => setMode("lifecycles")}>完整交易</button><button className={mode === "fills" ? "active" : ""} onClick={() => setMode("fills")}>成交明细</button></div><div className="table-tools"><div className="search"><Search size={16}/><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={mode === "lifecycles" ? "搜索 Ticker、策略、Trade ID" : "搜索 Ticker、Trade ID、Execution ID"}/></div>{mode === "fills" && <select value={side} onChange={(event) => setSide(event.target.value)}><option>All</option><option>BUY</option><option>SELL</option></select>}</div></div>
+      {mode === "lifecycles" ? <LifecycleTable state={state} rows={lifecycleRows}/> : <TransactionTable rows={fillRows}/>} 
+    </Panel>
+    <details className="advanced-panel"><summary>需要时手工补一笔成交</summary><ManualFill state={state} mutate={mutate}/></details>
+  </div>;
+}
+
+function LifecycleExample({ initiallyOpen }: { initiallyOpen: boolean }) {
+  const steps = [
+    { side: "BUY", quantity: "10", price: "100.00", position: "+10", label: "首次开仓" },
+    { side: "BUY", quantity: "5", price: "102.00", position: "+15", label: "分批加仓" },
+    { side: "SELL", quantity: "8", price: "105.00", position: "+7", label: "分批减仓" },
+    { side: "SELL", quantity: "7", price: "106.00", position: "0", label: "仓位归零" },
+  ];
+  return <details className="lifecycle-example" open={initiallyOpen}><summary><div><span className="demo-label">虚拟示例 · 不写入账户</span><b>4 笔成交如何组成 1 笔完整交易</b><small>用一个分批买入、分批卖出的例子查看自动归组规则</small></div><ChevronRight size={19}/></summary><div className="lifecycle-example-body"><div className="demo-flow">{steps.map((step, index) => <article key={`${step.side}-${index}`}><span className="demo-step">{index + 1}</span><div><span className={`side ${step.side.toLowerCase()}`}>{step.side}</span><b>{step.quantity} 股 @ USD {step.price}</b><small>{step.label}</small></div><div><small>成交后仓位</small><strong>{step.position}</strong></div></article>)}</div><div className="demo-result"><div><span>自动归组结果</span><b>NVDA · 完整交易 #1 · 做多 · 已完成</b><small>4 笔 Fill · 仓位从 0 开始并回到 0 · 示例盈亏 USD +72（未计佣金）</small></div><span className="status closed">1 笔交易</span></div><div className="demo-next"><span className="side buy">BUY</span><b>之后再次买入 NVDA</b><ChevronRight size={15}/><strong>自动建立“完整交易 #2”</strong></div></div></details>;
+}
+
+function LifecycleTable({ state, rows }: { state: AppState; rows: AppState["trades"] }) {
+  return <div className="table-wrap lifecycle-table"><table><thead><tr><th>标的 / 策略</th><th>方向</th><th>持仓周期</th><th>成交</th><th>状态</th><th>当前数量</th><th>完整交易盈亏</th></tr></thead><tbody>{rows.map((trade) => {
+    const fills = state.executions.filter((fill) => fill.tradeId === trade.id);
+    const lifecycle = summarizeLifecycle(fills);
+    const mark = state.priceMarks.find((item) => item.ticker === trade.ticker);
+    const position = calculatePosition(fills, mark?.price);
+    const pnlHkd = d(position.realized).plus(position.unrealized || 0).mul(mark?.fxRate || trade.fxRate);
+    return <tr key={trade.id}><td><Link className="ticker-link" href={`/trades/${trade.id}`}>{trade.ticker}</Link><small>{strategyLabel[trade.strategy]} · {trade.id}</small>{lifecycle.crossedZero && <span className="lifecycle-warning">反手成交 · 需拆分</span>}</td><td>{lifecycle.direction === "Long" ? "做多" : "做空"}</td><td>{dateText(lifecycle.openedAt)}<small>{lifecycle.status === "closed" ? `结束 ${dateText(lifecycle.closedAt)} · ${holdingDuration(lifecycle.openedAt, lifecycle.closedAt)}` : `持仓中 · ${holdingDuration(lifecycle.openedAt)}`}</small></td><td>{fills.length} 笔</td><td><span className={`status ${lifecycle.status}`}>{lifecycle.status === "open" ? "持仓中" : "已完成"}</span></td><td className="mono">{number(lifecycle.quantity)}</td><td className={pnlHkd.gte(0) ? "profit mono" : "loss mono"}>{money(pnlHkd)}<small>{position.unrealized !== null && !d(lifecycle.quantity).isZero() ? "已实现 + 未实现" : "已实现净佣金"}</small></td></tr>;
+  })}</tbody></table>{rows.length === 0 && <div className="table-empty">还没有完整交易。同步 IBKR 后会自动生成。</div>}</div>;
+}
+
+function TransactionTable({ rows }: { rows: AppState["executions"] }) { return <div className="table-wrap"><table><thead><tr><th>时间</th><th>Ticker</th><th>方向</th><th>数量</th><th>成交价</th><th>佣金</th><th>执行结果 / 股</th><th>来源</th></tr></thead><tbody>{rows.map((fill) => { const slip = calculateSlippage(fill); const signed = slip.perShare === null ? null : d(slip.perShare); const adverse = signed?.gt(0) ?? false; const improved = signed?.lt(0) ?? false; return <tr key={fill.id}><td>{dateText(fill.executedAtUtc)}<small>{fill.id}</small></td><td><Link className="ticker-link" href={`/trades/${fill.tradeId}`}>{fill.ticker}</Link><small>{fill.tradeId}</small></td><td><span className={`side ${fill.side.toLowerCase()}`}>{fill.side}</span></td><td>{number(fill.quantity)}</td><td>{money(fill.fillPrice, "USD", 4)}</td><td>{money(fill.commission, "USD", 6)}</td><td className={signed === null ? "muted" : adverse ? "loss" : "profit"}>{signed === null ? "待行情" : adverse ? `滑点 ${money(signed, "USD", 4)}` : improved ? `改善 ${money(signed.abs(), "USD", 4)}` : "无滑点"}<small>{fill.benchmarkSource?.includes("vwap") ? "1m VWAP 估算" : fill.benchmarkSource || ""}</small></td><td>{fill.notes.includes("IBKR") ? "IBKR" : "手工"}</td></tr>; })}</tbody></table>{rows.length === 0 && <div className="table-empty">还没有成交。配置 IBKR 后按“同步”即可。</div>}</div>; }
+
+function ManualFill({ state, mutate }: { state: AppState; mutate: Mutate }) {
+  const first = state.trades[0];
+  const [form, setForm] = useState({ id: "", tradeId: first?.id || "", orderId: "", executedAtUtc: new Date().toISOString().slice(0, 16), side: "BUY", quantity: "", fillPrice: "", commission: "0", fxRate: state.settings.defaultFxRate });
+  const set = (key: string, value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const submit = async (event: FormEvent) => { event.preventDefault(); await mutate("createExecution", { ...form, executedAtUtc: new Date(form.executedAtUtc).toISOString(), orderType: "LMT", tif: "DAY", plannedPrice: null, finalLimitPrice: null, bid: null, ask: null, exchange: "", notes: "手工补录" }, "成交已补录"); setForm((current) => ({ ...current, id: "", orderId: "", quantity: "", fillPrice: "", commission: "0" })); };
+  return <form className="quick-form" onSubmit={submit}><label>Trade<select value={form.tradeId} onChange={(event) => set("tradeId", event.target.value)}>{state.trades.map((trade) => <option key={trade.id} value={trade.id}>{trade.ticker} · {trade.id}</option>)}</select></label><label>方向<select value={form.side} onChange={(event) => set("side", event.target.value)}><option>BUY</option><option>SELL</option></select></label><label>Execution ID<input required value={form.id} onChange={(event) => set("id", event.target.value)}/></label><label>Order ID<input required value={form.orderId} onChange={(event) => set("orderId", event.target.value)}/></label><label>UTC 时间<input required type="datetime-local" value={form.executedAtUtc} onChange={(event) => set("executedAtUtc", event.target.value)}/></label><label>数量<input required type="number" step="any" value={form.quantity} onChange={(event) => set("quantity", event.target.value)}/></label><label>成交价 USD<input required type="number" step="any" value={form.fillPrice} onChange={(event) => set("fillPrice", event.target.value)}/></label><label>佣金 USD<input required type="number" step="any" value={form.commission} onChange={(event) => set("commission", event.target.value)}/></label><button className="primary-button">保存</button></form>;
+}
+
+function Positions({ state, mutate }: { state: AppState; mutate: Mutate }) {
+  const a = analytics(state);
+  const [search, setSearch] = useState("");
+  const rows = a.positions.filter((item) => !d(item.quantity).isZero() && `${item.trade.ticker} ${item.trade.id}`.toLowerCase().includes(search.toLowerCase()));
+  return <div className="page-stack"><div className="section-heading"><div><h2>当前持仓</h2><p>策略无需填表，点预设即可分类</p></div><div className="search slim"><Search size={16}/><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索 Ticker"/></div></div><div className="position-cards">{rows.map((item) => <article key={item.trade.id} className="position-card"><header><div><Link href={`/trades/${item.trade.id}`}>{item.trade.ticker}</Link><small>{item.trade.name}</small></div><span className={`status ${item.trade.status}`}>{item.trade.status === "open" ? "持仓中" : item.trade.status}</span></header><div className="position-values"><div><span>数量</span><b>{number(item.quantity)}</b></div><div><span>含费成本</span><b>{money(item.averageCost, "USD", 4)}</b></div><div><span>当前价格</span><b>{item.mark ? money(item.mark.price, "USD", 3) : "未同步"}</b></div><div><span>未实现盈亏</span><b className={item.unrealizedHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.unrealizedHkd) : "—"}</b></div></div><StrategyPicker trade={item.trade} mutate={mutate}/><footer>价格来源：{item.mark?.source || "未记录"} · {dateText(item.mark?.markedAt)}</footer></article>)}</div>{rows.length === 0 && <div className="empty-state panel"><WalletCards size={30}/><b>还没有持仓</b><p>同步 IBKR 后会自动出现。</p></div>}</div>;
+}
+
+function StrategyPicker({ trade, mutate }: { trade: Trade; mutate: Mutate }) { return <div className="strategy-picker"><span>快速分类</span><div>{strategies.map((strategy) => <button key={strategy} className={trade.strategy === strategy ? "active" : ""} onClick={() => void mutate("quickClassify", { tradeId: trade.id, strategy }, `${trade.ticker} 已分类为 ${strategyLabel[strategy]}`)}>{strategyLabel[strategy]}</button>)}</div></div>; }
+
+function RecordCenter({ state, ai, mutate, accountMode }: { state: AppState; ai: IntegrationStatus; mutate: Mutate; accountMode: AccountMode }) { return <div className="page-stack"><AiRecorder configured={ai.configured} mutate={mutate} accountMode={accountMode}/><Panel title="最近 AI / 手工记录" subtitle="按时间排列"><div className="event-list">{state.events.filter((event) => ["ai_note", "classification", "sync"].includes(event.type)).slice(0, 20).map((event) => { const trade = state.trades.find((item) => item.id === event.tradeId); return <Link href={`/trades/${event.tradeId}`} key={event.id}><span className="event-icon"><Sparkles size={15}/></span><div><b>{trade?.ticker} · {event.title}</b><p>{event.description}</p><small>{dateText(event.occurredAt)}</small></div><ChevronRight size={16}/></Link>; })}</div></Panel></div>; }
+
+function DataSettings({ state, allState, ibkr, ai, mutate, accountMode }: { state: AppState; allState: AppState; ibkr: IntegrationStatus; ai: IntegrationStatus; mutate: Mutate; accountMode: AccountMode }) {
+  const exportJson = () => download(`trade-record-backup-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify({ schemaVersion: 1, exportedAt: new Date().toISOString(), settings: allState.settings, trades: allState.trades, orders: allState.orders, executions: allState.executions, reviews: allState.reviews, journals: allState.journals, priceMarks: allState.priceMarks, events: allState.events, attachments: allState.attachments, syncRuns: allState.syncRuns, accountSnapshots: allState.accountSnapshots, marketBars: allState.marketBars }, null, 2), "application/json");
+  const exportCsv = () => { const fields = ["id","tradeId","orderId","ticker","executedAtUtc","side","quantity","fillPrice","benchmarkPrice","benchmarkSource","commission","exchange","fxRate","notes"]; const lines = [fields.join(","), ...state.executions.map((row) => fields.map((field) => csvEscape((row as unknown as Record<string, unknown>)[field])).join(","))]; download(`ibkr-${accountMode}-trades-${new Date().toISOString().slice(0,10)}.csv`, lines.join("\n"), "text/csv"); };
+  const restore = async (file: File) => { if (!confirm("恢复会替换当前业务数据，确认继续？")) return; await mutate("restoreBackup", JSON.parse(await file.text()), "备份已恢复"); };
+  return <div className="page-stack"><section className="settings-grid"><Panel title="IBKR 按需同步" subtitle="Flex Web Service"><div className="setup-status"><Badge ok={ibkr.configured} text={ibkr.configured ? "已配置" : "尚未配置"}/><p>需要两个值：Flex Web Service Token 和 Query ID。App 不保存 IBKR 用户名、密码或 2FA。</p><ol><li>IBKR Client Portal → Reporting → Flex Queries</li><li>启用 Flex Web Service，生成 Token</li><li>建立 Activity Flex Query，并勾选 Trades、Open Positions、Audit Trail Fields</li><li>把 Token 和 Query ID 配置为服务器环境变量</li></ol><code>IBKR_FLEX_TOKEN · IBKR_FLEX_QUERY_ID</code></div></Panel><Panel title="Market Data" subtitle="Massive"><div className="setup-status"><Badge ok={Boolean(ibkr.marketDataConfigured)} text={ibkr.marketDataConfigured ? "已连接 · 延迟行情" : "尚未配置"}/><p>当前套餐提供历史分钟 OHLC / VWAP，用于价格图和估算 Slippage；逐笔 NBBO 与实时 Snapshot 需要 Massive 对应行情权限。</p><code>MASSIVE_API_KEY</code></div></Panel><Panel title="AI 自然语言记录" subtitle={ai.model || "OpenRouter"}><div className="setup-status"><Badge ok={ai.configured} text={ai.configured ? "已连接 OpenRouter" : "尚未配置"}/><p>AI 只接收你输入的文字，以及匹配所需的 Trade ID、Ticker、分类和状态。每次先预览，再确认写入。</p><code>OPENROUTER_API_KEY · OPENROUTER_MODEL</code></div></Panel></section><section className="data-grid"><Panel title="备份与导出"><div className="action-list"><button onClick={exportJson}><Download/><span><b>JSON 完整备份</b><small>交易、价格、AI 记录和同步历史</small></span><ChevronRight/></button><button onClick={exportCsv}><Download/><span><b>导出成交 CSV</b><small>适合 Excel / Numbers</small></span><ChevronRight/></button></div></Panel><Panel title="恢复"><label className="restore-card"><Upload/><span><b>恢复 JSON 备份</b><small>校验后事务写入</small></span><input type="file" accept="application/json" onChange={(event) => event.target.files?.[0] && void restore(event.target.files[0])}/></label></Panel></section><Panel title="最近同步记录"><div className="sync-history">{state.syncRuns?.slice(0, 10).map((run) => <div key={run.id}><span className={`sync-dot ${run.status}`}/><div><b>{run.message}</b><small>{dateText(run.startedAt)}</small></div></div>)}</div></Panel></div>;
+}
+
+function TradeDetail({ state, tradeId, mutate }: { state: AppState; tradeId: string; mutate: Mutate }) {
+  const trade = state.trades.find((item) => item.id === tradeId);
+  if (!trade) return <div className="empty-state panel"><Activity/><b>找不到交易记录</b><Link href="/executions">返回交易记录</Link></div>;
+  const fills = state.executions.filter((item) => item.tradeId === trade.id);
+  const lifecycle = summarizeLifecycle(fills);
+  const mark = state.priceMarks.find((item) => item.ticker === trade.ticker);
+  const position = calculatePosition(fills, mark?.price);
+  const totalPnlHkd = d(position.realized).plus(position.unrealized || 0).mul(mark?.fxRate || trade.fxRate);
+  const events = [...state.events.filter((event) => event.tradeId === trade.id && event.type !== "execution"), ...fills.map((fill) => ({ id: fill.id, tradeId: fill.tradeId, type: "execution", title: `${fill.side} ${fill.quantity} @ ${fill.fillPrice}`, description: `${fill.exchange} · Commission ${fill.commission} USD`, occurredAt: fill.executedAtUtc, createdAt: fill.createdAt, updatedAt: fill.updatedAt }))].sort((a,b) => b.occurredAt.localeCompare(a.occurredAt));
+  return <div className="page-stack"><section className="trade-head"><div><span className="strategy-pill" style={{ borderColor: colors[trade.strategy] }}>{strategyLabel[trade.strategy]}</span><h2>{trade.ticker} <small>{trade.name}</small></h2><p>{trade.id}</p></div><span className={`status ${lifecycle.status}`}>{lifecycle.status === "open" ? "持仓中" : "已完成"}</span></section>{lifecycle.crossedZero && <div className="lifecycle-alert"><Scissors size={19}/><span><b>检测到一笔成交直接穿过零仓位</b><small>这通常表示同一成交里同时平仓并反手开仓。请在下方按你的交易意图拆分。</small></span></div>}<section className="metric-grid"><Metric label="当前数量" value={number(position.quantity)} hint={`${fills.length} 笔 Fill`}/><Metric label="含费平均成本" value={money(position.averageCost, "USD", 5)} hint="移动加权"/><Metric label="当前价格" value={mark ? money(mark.price, "USD", 4) : "未同步"} hint={mark ? `${mark.source} · ${dateText(mark.markedAt)}` : "等待 IBKR Open Positions"}/><Metric label="完整交易盈亏" value={money(totalPnlHkd)} hint={lifecycle.status === "open" ? "已实现 + 未实现" : "已实现净佣金"} tone={totalPnlHkd.gte(0) ? "positive" : "negative"}/><Metric label="持仓时长" value={holdingDuration(lifecycle.openedAt, lifecycle.closedAt)} hint={lifecycle.status === "open" ? `开仓 ${dateText(lifecycle.openedAt)}` : `${dateText(lifecycle.openedAt)} → ${dateText(lifecycle.closedAt)}`}/><Metric label="交易方向" value={lifecycle.direction === "Long" ? "做多" : "做空"} hint={lifecycle.status === "open" ? "仓位尚未归零" : "仓位已归零"}/></section><Panel title="完整交易管理" subtitle="自动归组不符合你的主观交易意图时再调整"><LifecycleManager state={state} trade={trade} fills={fills} mutate={mutate}/></Panel><Panel title="快速分类" subtitle="无需填写表单"><StrategyPicker trade={trade} mutate={mutate}/></Panel><Panel title="时间线" subtitle="同步、归组、分类、AI 备注与成交"><div className="event-timeline">{events.map((event) => <article key={`${event.type}-${event.id}`}><span className={`event-dot ${event.type}`}/><time>{dateText(event.occurredAt)}</time><h4>{event.title}</h4><p>{event.description}</p></article>)}</div></Panel></div>;
+}
+
+function LifecycleManager({ state, trade, fills, mutate }: { state: AppState; trade: Trade; fills: AppState["executions"]; mutate: Mutate }) {
+  const candidates = state.trades.filter((item) => item.id !== trade.id && item.ticker === trade.ticker);
+  const [requestedMergeId, setRequestedMergeId] = useState(candidates[0]?.id || "");
+  const mergeId = candidates.some((item) => item.id === requestedMergeId) ? requestedMergeId : candidates[0]?.id || "";
+  const [selected, setSelected] = useState<string[]>([]);
+  const [working, setWorking] = useState(false);
+  const sortedFills = [...fills].sort((a, b) => a.executedAtUtc.localeCompare(b.executedAtUtc) || a.id.localeCompare(b.id));
+  const toggleFill = (id: string) => setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
+  const merge = async () => {
+    if (!mergeId || !confirm("把所选交易的全部成交合并到当前完整交易？")) return;
+    setWorking(true);
+    try { await mutate("mergeTrades", { sourceTradeId: mergeId, targetTradeId: trade.id }, `${trade.ticker} 交易已合并`); setRequestedMergeId(""); }
+    catch { /* mutate already shows the error */ }
+    finally { setWorking(false); }
+  };
+  const split = async () => {
+    if (!selected.length || selected.length === fills.length || !confirm(`把选中的 ${selected.length} 笔成交拆成一笔新交易？`)) return;
+    setWorking(true);
+    try { await mutate("splitTrade", { tradeId: trade.id, executionIds: selected }, `已拆出 ${selected.length} 笔成交`); setSelected([]); }
+    catch { /* mutate already shows the error */ }
+    finally { setWorking(false); }
+  };
+  return <div className="lifecycle-manager"><section><div className="lifecycle-action-title"><GitMerge size={18}/><span><b>合并同一标的的交易</b><small>所选交易的成交与时间线会归入当前交易。</small></span></div>{candidates.length ? <div className="merge-row"><select value={mergeId} onChange={(event) => setRequestedMergeId(event.target.value)}>{candidates.map((item) => { const candidateFills = state.executions.filter((fill) => fill.tradeId === item.id); const summary = summarizeLifecycle(candidateFills); return <option key={item.id} value={item.id}>{item.ticker} · {dateText(summary.openedAt)} · {candidateFills.length} 笔成交</option>; })}</select><button className="secondary-button" disabled={working || !mergeId} onClick={() => void merge()}><GitMerge size={15}/> 合并到当前交易</button></div> : <p className="lifecycle-empty">没有其他可合并的 {trade.ticker} 交易。</p>}</section><section><div className="lifecycle-action-title"><Scissors size={18}/><span><b>拆分选中的成交</b><small>适合修正反手、误归组，或按你自己的交易意图区分两笔交易。</small></span></div><div className="split-fill-list">{sortedFills.map((fill) => <label className="split-fill-row" key={fill.id}><input type="checkbox" checked={selected.includes(fill.id)} onChange={() => toggleFill(fill.id)}/><span className={`side ${fill.side.toLowerCase()}`}>{fill.side}</span><b>{number(fill.quantity)} @ {money(fill.fillPrice, "USD", 4)}</b><small>{dateText(fill.executedAtUtc)}</small></label>)}</div><div className="split-actions"><small>已选 {selected.length} / {fills.length} 笔；至少保留一笔在当前交易。</small><button className="secondary-button" disabled={working || selected.length === 0 || selected.length === fills.length} onClick={() => void split()}><Scissors size={15}/> 拆成新交易</button></div></section></div>;
+}
+
+function csvEscape(value: unknown) { const text = String(value ?? ""); return /[",\n]/.test(text) ? `"${text.replaceAll('"','""')}"` : text; }
+function download(name: string, content: string, type: string) { const url = URL.createObjectURL(new Blob([content], { type })); const link = document.createElement("a"); link.href = url; link.download = name; link.click(); URL.revokeObjectURL(url); }

@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Decimal from "decimal.js";
 import {
-  Activity, Bot, ChartNoAxesCombined, Check, ChevronRight, ClipboardCheck, Database, Download, GitMerge, LayoutDashboard, Menu, Moon, RefreshCcw,
+  Activity, Bot, CalendarDays, ChartNoAxesCombined, Check, ChevronLeft, ChevronRight, ClipboardCheck, Database, Download, GitMerge, LayoutDashboard, Menu, Moon, RefreshCcw,
   Scissors, Search, Settings2, Sparkles, Sun, Upload, WalletCards, X,
 } from "lucide-react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -14,8 +14,9 @@ import { calculatePosition, calculateSlippage, cashFlow, sumDecimal } from "../l
 import { summarizeLifecycle } from "../lib/lifecycle";
 import { buildPerformanceRecords, filterPerformancePeriod, summarizePerformance, type PerformancePeriod, type PerformanceRecord } from "../lib/performance";
 import { emotionTags, exitReasonLabel, exitReasons, mistakeTagOptions, parseReviewTags, planAdherenceLabel, planAdherenceOptions, strengthTagOptions, summarizeReviewInsights, type AiReviewPreview, type QuickReviewInput } from "../lib/review";
+import { buildMonthGrid, dateKeyInTimeZone, groupTradingDays, summarizeTradingDays, summarizeWeekdays } from "../lib/trading-calendar";
 
-type View = "dashboard" | "performance" | "plans" | "executions" | "positions" | "reviews" | "journal" | "data" | "trade";
+type View = "dashboard" | "performance" | "calendar" | "plans" | "executions" | "positions" | "reviews" | "journal" | "data" | "trade";
 type Notice = { type: "success" | "error"; message: string } | null;
 type IntegrationStatus = { configured: boolean; liveConfigured?: boolean; paperConfigured?: boolean; model?: string; provider?: string; hasToken?: boolean; hasQueryId?: boolean; marketDataConfigured?: boolean; marketDataSource?: string };
 
@@ -25,6 +26,7 @@ const colors: Record<string, string> = { Unclassified: "#94a3b8", Core: "#5eead4
 const nav = [
   ["dashboard", "总览", LayoutDashboard, "/"],
   ["performance", "绩效", ChartNoAxesCombined, "/performance"],
+  ["calendar", "交易日历", CalendarDays, "/calendar"],
   ["reviews", "复盘", ClipboardCheck, "/reviews"],
   ["executions", "交易记录", Activity, "/executions"],
   ["positions", "持仓", WalletCards, "/positions"],
@@ -53,6 +55,7 @@ const durationText = (milliseconds: number) => {
 };
 const shortDate = (value: string) => new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", timeZone: "Asia/Tokyo" }).format(new Date(value));
 const monthText = (value: string) => new Intl.DateTimeFormat("zh-CN", { year: "2-digit", month: "short", timeZone: "UTC" }).format(new Date(`${value}-01T00:00:00Z`));
+const monthLabel = (value: string) => new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${value}-01T00:00:00Z`));
 
 function demoPerformanceRecords(asOf: Date): PerformanceRecord[] {
   const specs: Array<{ ticker: string; strategy: Strategy; direction: "Long" | "Short"; daysAgo: number; holdingDays: number; pnl: number; entry: number; fills: number; commission: number }> = [
@@ -71,6 +74,24 @@ function demoPerformanceRecords(asOf: Date): PerformanceRecord[] {
     const closedAt = new Date(asOf.getTime() - spec.daysAgo * 86_400_000);
     const openedAt = new Date(closedAt.getTime() - spec.holdingDays * 86_400_000);
     return { id: `DEMO-${index + 1}`, ticker: spec.ticker, strategy: spec.strategy, direction: spec.direction, openedAt: openedAt.toISOString(), closedAt: closedAt.toISOString(), holdingMs: spec.holdingDays * 86_400_000, fillCount: spec.fills, pnlUsd: String(spec.pnl), pnlHkd: String(spec.pnl * 7.8), returnPercent: new Decimal(spec.pnl).div(spec.entry).mul(100).toString(), entryNotionalUsd: String(spec.entry), commissionsUsd: String(spec.commission), closingFxRate: "7.8", ambiguous: false };
+  });
+}
+
+function demoCalendarRecords(asOf: Date): PerformanceRecord[] {
+  const specs = [
+    { daysAgo: 1, ticker: "NVDA", pnl: 86, strategy: "Swing" as Strategy },
+    { daysAgo: 2, ticker: "TSLA", pnl: -42, strategy: "Swing" as Strategy },
+    { daysAgo: 3, ticker: "PLTR", pnl: 55, strategy: "Satellite" as Strategy },
+    { daysAgo: 5, ticker: "AMD", pnl: 24, strategy: "Satellite" as Strategy },
+    { daysAgo: 6, ticker: "POET", pnl: -31, strategy: "Moonshot" as Strategy },
+    { daysAgo: 8, ticker: "NVDA", pnl: 108, strategy: "Swing" as Strategy },
+    { daysAgo: 9, ticker: "META", pnl: -18, strategy: "Core" as Strategy },
+    { daysAgo: 11, ticker: "VT", pnl: 35, strategy: "Core" as Strategy },
+  ];
+  return specs.map((spec, index) => {
+    const closedAt = new Date(asOf.getTime() - spec.daysAgo * 86_400_000);
+    const openedAt = new Date(closedAt.getTime() - (index % 4 + 1) * 86_400_000);
+    return { id: `DEMO-CAL-${index + 1}`, ticker: spec.ticker, strategy: spec.strategy, direction: "Long", openedAt: openedAt.toISOString(), closedAt: closedAt.toISOString(), holdingMs: closedAt.getTime() - openedAt.getTime(), fillCount: index % 3 + 2, pnlUsd: String(spec.pnl), pnlHkd: String(spec.pnl * 7.8), returnPercent: new Decimal(spec.pnl).div(2200).mul(100).toString(), entryNotionalUsd: "2200", commissionsUsd: "1.1", closingFxRate: "7.8", ambiguous: false };
   });
 }
 
@@ -185,6 +206,7 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
         <div className={`account-context ${accountMode}`}><span>{accountMode === "paper" ? "PAPER · 模拟账户" : "LIVE · 实盘账户"}</span><small>页面、同步、Dashboard 与 AI 均限定在此账户</small></div>
         {activeView === "dashboard" && <Dashboard state={visibleState} ibkr={{ ...ibkr, configured }} ai={ai} syncing={syncing} sync={sync} mutate={mutate} accountMode={accountMode}/>} 
         {activeView === "performance" && <PerformanceDashboard state={visibleState} accountMode={accountMode}/>} 
+        {activeView === "calendar" && <TradingCalendar state={visibleState} accountMode={accountMode}/>} 
         {activeView === "reviews" && <ReviewCenter state={visibleState} ai={ai} mutate={mutate} accountMode={accountMode}/>} 
         {activeView === "executions" && <Transactions state={visibleState} syncing={syncing} sync={sync} mutate={mutate}/>} 
         {activeView === "positions" && <Positions state={visibleState} mutate={mutate}/>} 
@@ -329,6 +351,56 @@ function PerformanceTradeTable({ rows, currency, demo }: { rows: PerformanceReco
   const currencyKey = currency === "USD" ? "pnlUsd" : "pnlHkd";
   const sorted = [...rows].sort((a, b) => b.closedAt.localeCompare(a.closedAt));
   return <div className="table-wrap performance-table"><table><thead><tr><th>完整交易</th><th>策略</th><th>方向</th><th>开仓 → 平仓</th><th>持仓</th><th>Fill</th><th>开仓金额</th><th>净盈亏</th><th>交易回报</th></tr></thead><tbody>{sorted.map((record) => <tr key={record.id}><td>{demo ? <b className="ticker-link">{record.ticker}</b> : <Link className="ticker-link" href={`/trades/${record.id}`}>{record.ticker}</Link>}<small>{record.id}</small></td><td><span className="strategy-pill" style={{ borderColor: colors[record.strategy] }}>{strategyLabel[record.strategy]}</span></td><td>{record.direction === "Long" ? "做多" : "做空"}</td><td>{shortDate(record.openedAt)} → {shortDate(record.closedAt)}</td><td>{durationText(record.holdingMs)}</td><td>{record.fillCount}</td><td className="mono">{money(record.entryNotionalUsd, "USD")}</td><td className={d(record[currencyKey]).gte(0) ? "profit mono" : "loss mono"}>{d(record[currencyKey]).gte(0) ? "+" : ""}{money(record[currencyKey], currency)}</td><td className={d(record.returnPercent || 0).gte(0) ? "profit mono" : "loss mono"}>{record.returnPercent === null ? "—" : `${d(record.returnPercent).gte(0) ? "+" : ""}${number(record.returnPercent, 2)}%`}</td></tr>)}</tbody></table></div>;
+}
+
+function TradingCalendar({ state, accountMode }: { state: AppState; accountMode: AccountMode }) {
+  const [asOf] = useState(() => new Date());
+  const realRecords = useMemo(() => buildPerformanceRecords(state.trades, state.executions).filter((record) => !record.ambiguous), [state.trades, state.executions]);
+  const demoRecords = useMemo(() => demoCalendarRecords(asOf), [asOf]);
+  const [showDemo, setShowDemo] = useState(realRecords.length === 0);
+  const [currency, setCurrency] = useState<"USD" | "HKD">("USD");
+  const today = dateKeyInTimeZone(asOf);
+  const latestRealMonth = realRecords.length ? dateKeyInTimeZone(realRecords.at(-1)!.closedAt).slice(0, 7) : today.slice(0, 7);
+  const latestDemoMonth = dateKeyInTimeZone(demoRecords[0].closedAt).slice(0, 7);
+  const [month, setMonth] = useState(realRecords.length ? latestRealMonth : latestDemoMonth);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const demoReviewFlags = useMemo(() => demoRecords.map((record, index) => ({ tradeId: record.id, ruleViolation: index === 1 || index === 6 })), [demoRecords]);
+  const sourceRecords = showDemo ? demoRecords : realRecords;
+  const sourceReviews = showDemo ? demoReviewFlags : state.reviews;
+  const allDays = groupTradingDays(sourceRecords, sourceReviews);
+  const monthDays = allDays.filter((day) => day.date.startsWith(month));
+  const dayMap = new Map(monthDays.map((day) => [day.date, day]));
+  const grid = buildMonthGrid(month);
+  const summary = summarizeTradingDays(monthDays);
+  const weekdays = summarizeWeekdays(monthDays).filter((row) => row.weekday < 5);
+  const currencyKey = currency === "USD" ? "pnlUsd" : "pnlHkd";
+  const activeDay = (selectedDate && dayMap.get(selectedDate)) || monthDays.at(-1) || null;
+  const recordMap = new Map(sourceRecords.map((record) => [record.id, record]));
+  const reviewMap = new Map(state.reviews.map((review) => [review.tradeId, review]));
+  const dailyChart = monthDays.map((day) => ({ ...day, label: String(Number(day.date.slice(8))), value: Number(day[currencyKey]) }));
+  const weekdayChart = weekdays.map((row) => ({ ...row, value: currency === "USD" ? row.pnlUsd : row.pnlHkd }));
+  const shiftMonth = (offset: number) => {
+    const [year, monthNumber] = month.split("-").map(Number);
+    const next = new Date(Date.UTC(year, monthNumber - 1 + offset, 1));
+    setMonth(`${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`); setSelectedDate(null);
+  };
+  const switchMode = (demo: boolean) => { setShowDemo(demo); setMonth(demo ? latestDemoMonth : latestRealMonth); setSelectedDate(null); };
+  const latestSourceMonth = showDemo ? latestDemoMonth : latestRealMonth;
+  const profitableRate = summary.tradingDays ? new Decimal(summary.greenDays).div(summary.tradingDays).mul(100) : null;
+
+  return <div className="page-stack trading-calendar">
+    <section className="calendar-hero"><div><span className="eyebrow">TRADING RHYTHM</span><h2>把每一天的结果放回日历，查看自己的交易节奏</h2><p>按平仓日自动汇总净盈亏、交易次数和复盘违规；当前持仓不会提前计入。</p><div className="performance-source"><span className={showDemo ? "demo" : "real"}>{showDemo ? "示例预览" : `${accountMode.toUpperCase()} 真实数据`}</span><small>{showDemo ? "虚拟交易，不写入数据库" : `${realRecords.length} 笔完整平仓交易`}</small></div></div><div className="data-mode-switch" role="group" aria-label="交易日历数据模式"><button className={!showDemo ? "active" : ""} onClick={() => switchMode(false)}>真实数据 <small>{realRecords.length}</small></button><button className={showDemo ? "active" : ""} onClick={() => switchMode(true)}>示例预览</button></div></section>
+    <section className="calendar-toolbar"><div className="month-navigation"><button onClick={() => shiftMonth(-1)} aria-label="上个月"><ChevronLeft size={17}/></button><b>{monthLabel(month)}</b><button onClick={() => shiftMonth(1)} aria-label="下个月"><ChevronRight size={17}/></button><button className="latest-month" disabled={month === latestSourceMonth} onClick={() => { setMonth(latestSourceMonth); setSelectedDate(null); }}>最近交易月</button></div><div className="currency-switch" role="group" aria-label="日历显示币种"><button className={currency === "USD" ? "active" : ""} onClick={() => setCurrency("USD")}>USD</button><button className={currency === "HKD" ? "active" : ""} onClick={() => setCurrency("HKD")}>HKD</button></div></section>
+    <section className="metric-grid calendar-metrics"><Metric label="月度净盈亏" value={money(currency === "USD" ? summary.netUsd : summary.netHkd, currency)} hint={`已扣佣金 · ${summary.tradeCount} 笔完整交易`} tone={d(summary.netUsd).gte(0) ? "positive" : "negative"}/><Metric label="盈利交易日" value={profitableRate === null ? "—" : `${number(profitableRate, 0)}%`} hint={`${summary.greenDays} 盈利日 / ${summary.redDays} 亏损日`} tone={profitableRate?.gte(50) ? "positive" : "neutral"}/><Metric label="最佳交易日" value={summary.bestDay ? money(summary.bestDay[currencyKey], currency) : "—"} hint={summary.bestDay?.date || "当前月份无交易"} tone="positive"/><Metric label="最长连续亏损" value={`${summary.maxLossStreak} 天`} hint={`最长连续盈利 ${summary.maxWinStreak} 天`} tone={summary.maxLossStreak >= 3 ? "negative" : "neutral"}/></section>
+    <Panel title="交易日历" subtitle={`${monthLabel(month)} · 以 Asia/Tokyo 平仓日期归属`}><div className="calendar-scroll"><div className="calendar-weekdays">{["周一","周二","周三","周四","周五","周六","周日"].map((label) => <span key={label}>{label}</span>)}</div><div className="calendar-grid">{grid.map((cell, index) => {
+      if (!cell.date || cell.day === null) return <div className="calendar-cell empty" key={`empty-${index}`}/>;
+      const day = dayMap.get(cell.date); const value = day ? d(day[currencyKey]) : null; const active = activeDay?.date === cell.date;
+      return <button key={cell.date} className={`calendar-cell ${cell.weekend ? "weekend" : ""} ${day ? "traded" : ""} ${value?.gt(0) ? "positive" : value?.lt(0) ? "negative" : ""} ${active ? "active" : ""}`} onClick={() => day && setSelectedDate(cell.date)} disabled={!day}><span className={cell.date === today ? "today" : ""}>{cell.day}</span>{day && <><strong>{value!.gte(0) ? "+" : ""}{money(value, currency)}</strong><small>{day.tradeCount} 笔 · {day.tickers.slice(0, 2).join(" / ")}{day.tickers.length > 2 ? ` +${day.tickers.length - 2}` : ""}</small><div className="day-flags">{day.violationCount > 0 && <em className="violation">违规 {day.violationCount}</em>}{!showDemo && day.reviewedCount < day.tradeCount && <em>待复盘 {day.tradeCount - day.reviewedCount}</em>}</div></>}</button>;
+    })}</div></div>{monthDays.length === 0 && <div className="calendar-no-trades"><CalendarDays size={25}/><span><b>这个月没有已平仓交易</b><small>切换月份，或查看示例预览。</small></span></div>}</Panel>
+    <section className="calendar-chart-grid"><Panel title="每日净盈亏" subtitle={`${monthLabel(month)} · ${currency}`}><ResponsiveContainer width="100%" height={245}><BarChart data={dailyChart}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label"/><YAxis width={64} tickFormatter={(value) => Number(value).toFixed(0)}/><ReferenceLine y={0} stroke="#64748b"/><Tooltip labelFormatter={(value) => `${month}-${String(value).padStart(2,"0")}`} formatter={(value) => [money(String(value), currency), "当日净盈亏"]}/><Bar dataKey="value" radius={[5,5,0,0]}>{dailyChart.map((row) => <Cell key={row.date} fill={row.value >= 0 ? "#34d399" : "#fb7185"}/>)}</Bar></BarChart></ResponsiveContainer></Panel><Panel title="星期模式" subtitle="所选月份 · 只比较有交易的工作日"><ResponsiveContainer width="100%" height={245}><BarChart data={weekdayChart}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label"/><YAxis width={64} tickFormatter={(value) => Number(value).toFixed(0)}/><ReferenceLine y={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "净盈亏"]}/><Bar dataKey="value" radius={[5,5,0,0]}>{weekdayChart.map((row) => <Cell key={row.label} fill={row.value >= 0 ? "#60a5fa" : "#fb7185"}/>)}</Bar></BarChart></ResponsiveContainer></Panel></section>
+    <Panel title={activeDay ? `${activeDay.date} · 当日明细` : "当日明细"} subtitle={activeDay ? `${activeDay.tradeCount} 笔完整交易 · ${activeDay.violationCount} 笔有违规标记` : "点击有交易的日期查看"}><div className="calendar-day-detail">{activeDay ? activeDay.tradeIds.map((id) => { const record = recordMap.get(id)!; const review = reviewMap.get(id); const demoViolation = showDemo && demoReviewFlags.find((item) => item.tradeId === id)?.ruleViolation; return <article key={id}><div><span className="strategy-pill" style={{ borderColor: colors[record.strategy] }}>{strategyLabel[record.strategy]}</span><b>{record.ticker}</b><small>{record.direction === "Long" ? "做多" : "做空"} · {durationText(record.holdingMs)} · {record.fillCount} 笔 Fill</small></div><strong className={d(record[currencyKey]).gte(0) ? "profit" : "loss"}>{d(record[currencyKey]).gte(0) ? "+" : ""}{money(record[currencyKey], currency)}</strong><div className="detail-review-state">{showDemo ? <span className={demoViolation ? "violation" : "reviewed"}>{demoViolation ? "示例：有违规" : "示例：正常执行"}</span> : review ? <><span className={review.ruleViolation ? "violation" : "reviewed"}>{review.ruleViolation ? "有违规" : "已复盘"}</span><small>{review.summary || planAdherenceLabel[review.planAdherence]}</small></> : <Link href="/reviews">待复盘 <ChevronRight size={14}/></Link>}</div>{showDemo ? <b className="ticker-link">{id}</b> : <Link className="ticker-link" href={`/trades/${id}`}>查看交易 <ChevronRight size={14}/></Link>}</article>; }) : <div className="table-empty">当前月份没有可查看的交易日。</div>}</div></Panel>
+    <details className="advanced-panel calendar-methodology"><summary>查看日历统计口径</summary><div className="methodology-grid"><div><b>日期归属</b><p>按完整交易最后一笔平仓成交的 Asia/Tokyo 日期放入日历，而不是 IBKR 报表生成日期。</p></div><div><b>每日净盈亏</b><p>同一平仓日的完整交易净盈亏相加，已经扣除成交佣金；当前持仓不会计入。</p></div><div><b>违规标记</b><p>只来自你确认保存的交易复盘。亏损本身不算违规，未复盘也不会被猜测为违规。</p></div></div></details>
+  </div>;
 }
 
 type Mutate = (action: string, data: unknown, message: string) => Promise<Record<string, unknown>>;

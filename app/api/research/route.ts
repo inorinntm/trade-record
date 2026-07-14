@@ -1,4 +1,5 @@
 import { desc, isNull } from "drizzle-orm";
+import { env } from "cloudflare:workers";
 import { ZodError } from "zod";
 import { ensureResearchDatabase } from "../../../db/research-bootstrap";
 import {
@@ -39,11 +40,18 @@ import {
   extractClaimsOutputSchema,
   summarizeDocumentOutputSchema,
 } from "../../../lib/research/ai/schemas";
+import { reconcilePendingOfficialFactReviews } from "../../../lib/research/ai/service";
+import { isFormalResearchClaim } from "../../../lib/research/claim-policy";
 import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
 import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
 import { ensureExpectedResearchActivities } from "../../../lib/research/expected-activities";
 import { ensureMarketInformationFlow, MARKET_HUB_COMPANY_ID } from "../../../lib/research/market-flow";
 import { ensureKnownCompanyFinancials } from "../../../lib/research/company-financials";
+import {
+  companyMediaDiscoveryFeed,
+  resolveCompanySubscriptionProfile,
+} from "../../../lib/research/company-subscription";
+import { runResearchSync } from "../../../lib/research/ingestion";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
 
@@ -52,6 +60,7 @@ function id() { return crypto.randomUUID(); }
 function nullable(value: string | null | undefined) { return value?.trim() ? value.trim() : null; }
 function iso(value: string | null | undefined) { return value ? new Date(value).toISOString() : null; }
 function json(value: unknown) { return JSON.stringify(value); }
+function runtimeVariables(): Record<string, string | undefined> { return env as unknown as Record<string, string | undefined>; }
 
 function auditStatement(
   d1: D1Database,
@@ -141,6 +150,7 @@ async function readResearchState() {
     sourceLevel: task.sourceLevelSnapshot,
   }));
   const companyById = new Map(companies.map((company) => [company.id, company]));
+  const formalClaims = claims.filter(isFormalResearchClaim);
   const end = new Date();
   const windowStart = new Date(end.getTime() - 86_400_000);
   const candidates: DailyBriefCandidate[] = [
@@ -151,7 +161,7 @@ async function readResearchState() {
       details: document.summary, occurredAt: document.importedAt,
       eventKey: `document:${document.originalSourceDocumentId ?? document.duplicateGroupId ?? document.id}`,
     })),
-    ...claims.map((claim) => ({
+    ...formalClaims.map((claim) => ({
       id: `claim:${claim.id}`, itemType: "CLAIM_CHANGED", entityType: "Claim", entityId: claim.id,
       companyId: claim.companyId, headline: `${companyById.get(claim.companyId)?.ticker ?? "Research"}: ${claim.claimText}`,
       details: claim.evidenceQuote, occurredAt: claim.updatedAt, materiality: claim.materiality as Materiality,
@@ -181,7 +191,7 @@ async function readResearchState() {
   const dashboard = {
     generatedAt: end.toISOString(), windowStart: windowStart.toISOString(),
     metrics: {
-      companies: visibleCompanies.length, documents: rawDocuments.length, claims: claims.length,
+      companies: visibleCompanies.length, documents: rawDocuments.length, claims: formalClaims.length,
       pendingReviews: actionableReviewTaskRows.length,
       upcomingCatalysts: catalysts.filter((item) => item.status === "UPCOMING" && item.expectedDate && new Date(item.expectedDate) <= upcomingLimit).length,
       failedFetchRuns: fetchRuns.filter((run) => ["FAILED", "RATE_LIMITED"].includes(run.status)).length,
@@ -197,6 +207,7 @@ export async function GET() {
   try {
     await ensureResearchDatabase();
     await Promise.all([ensureExpectedResearchActivities(), ensureMarketInformationFlow(), ensureKnownCompanyFinancials()]);
+    await reconcilePendingOfficialFactReviews(getD1());
     return Response.json(await readResearchState());
   } catch (error) {
     return apiError(error);
@@ -512,6 +523,75 @@ export async function POST(request: Request) {
     const d1 = getD1();
     const now = nowIso();
 
+    if (body.action === "subscribeCompany") {
+      const runtime = runtimeVariables();
+      const existing = await one<{ id: string; ticker: string; companyName: string }>(d1,
+        "SELECT id,ticker,company_name AS companyName FROM research_companies WHERE ticker=? AND archived_at IS NULL LIMIT 1",
+        body.data.ticker);
+      if (existing) return ok({ ...existing, alreadySubscribed: true });
+      const secUserAgent = runtime.SEC_USER_AGENT?.trim();
+      if (!secUserAgent) throw new Error("SEC_USER_AGENT is required for automatic company matching.");
+      const profile = await resolveCompanySubscriptionProfile({
+        ticker: body.data.ticker,
+        secUserAgent,
+        massiveApiKey: runtime.MASSIVE_API_KEY,
+      });
+      const companyId = id();
+      const mediaSourceId = `research-source-media-${companyId}`;
+      const mediaSubscriptionId = `research-sub-media-${companyId}`;
+      const mediaFeed = companyMediaDiscoveryFeed(profile);
+      const subscriptionStatements: D1PreparedStatement[] = [
+        d1.prepare(`INSERT INTO research_companies
+          (id,ticker,company_name,legal_name,exchange,country,industry,description,website,investor_relations_url,cik,
+           research_status,tags,created_at,updated_at,archived_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,'WATCHING',?,?,?,NULL)`)
+          .bind(companyId, profile.ticker, profile.companyName, profile.legalName, profile.exchange, profile.country,
+            profile.industry, profile.description, profile.website, profile.investorRelationsUrl, profile.cik,
+            json(["live", "auto-subscribed"]), now, now),
+        d1.prepare(`INSERT INTO research_sources
+          (id,name,domain,source_type,credibility_level,default_reliability_score,notes,is_active,failed_link_count,created_at,updated_at,deleted_at)
+          VALUES (?,?,?,'NEWS','C',65,'Automatic company-news discovery. The actual publisher determines evidence quality.',1,0,?,?,NULL)`)
+          .bind(mediaSourceId, `Bing News · ${profile.ticker} discovery`, "bing.com", now, now),
+        d1.prepare(`INSERT INTO research_feed_subscriptions
+          (id,company_id,source_id,connector_type,feed_url,poll_interval_minutes,is_enabled,consecutive_failures,next_poll_at,created_at,updated_at,deleted_at)
+          VALUES (?,?,?,'MEDIA_RSS',?,30,1,0,?,?,?,NULL)`)
+          .bind(mediaSubscriptionId, companyId, mediaSourceId, mediaFeed, now, now, now),
+        auditStatement(d1, "Company", companyId, "AUTO_SUBSCRIBED", null, {
+          ticker: profile.ticker, companyName: profile.companyName, legalName: profile.legalName,
+          cik: profile.cik, exchange: profile.exchange, website: profile.website,
+          investorRelationsUrl: profile.investorRelationsUrl, subscriptions: ["SEC", "MEDIA"],
+        }, "SYSTEM"),
+      ];
+      if (profile.cik) {
+        subscriptionStatements.push(d1.prepare(`INSERT INTO research_company_external_ids
+          (id,company_id,namespace,value,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?,?,NULL)`)
+          .bind(`research-cik-${companyId}`, companyId, "CIK", profile.cik, now, now));
+      }
+      await d1.batch(subscriptionStatements);
+      const [secSync, mediaSync] = await Promise.allSettled([
+        runResearchSync({ provider: "SEC", companyId }, { secUserAgent, maxDocuments: 6 }),
+        runResearchSync({ provider: "MEDIA", companyId }, { secUserAgent, maxDocuments: 6 }),
+      ]);
+      const secRuns = secSync.status === "fulfilled" ? secSync.value.runs : [];
+      const mediaRuns = mediaSync.status === "fulfilled" ? mediaSync.value.runs : [];
+      const subscriptionErrors = [
+        ...(secSync.status === "rejected" ? [secSync.reason instanceof Error ? secSync.reason.message : String(secSync.reason)] : []),
+        ...(mediaSync.status === "rejected" ? [mediaSync.reason instanceof Error ? mediaSync.reason.message : String(mediaSync.reason)] : []),
+        ...secRuns.flatMap((run) => run.errors),
+        ...mediaRuns.flatMap((run) => run.errors),
+      ].slice(0, 8);
+      return ok({
+        id: companyId,
+        ...profile,
+        alreadySubscribed: false,
+        sync: {
+          secImported: secRuns.reduce((sum, run) => sum + run.importedCount, 0),
+          mediaImported: mediaRuns.reduce((sum, run) => sum + run.importedCount, 0),
+          errors: subscriptionErrors,
+        },
+      }, 201);
+    }
+
     if (body.action === "createCompany") {
       const input = body.data;
       const companyId = id();
@@ -676,21 +756,20 @@ export async function POST(request: Request) {
       if (document.companyId !== input.companyId) throw new Error("Claim and document must belong to the same company.");
       assertFactEvidence({ claimType: input.claimType, evidenceQuote: input.evidenceQuote, rawText: document.rawText });
       const claimId = id();
-      const taskId = id();
       const sourceRole = input.sourceRole ?? (document.isPrimarySource ? "ORIGINAL" : document.sourceType === "SNS" ? "COMMENTARY" : "SECONDARY_REPORT");
       const isOriginal = Boolean(document.isPrimarySource) && sourceRole === "ORIGINAL";
       const independent = isOriginal || input.isIndependentSource;
-      const score = calculateReviewPriority({ taskType: "CLAIM_REVIEW", sourceLevel: document.sourceLevel, materiality: input.materiality });
       await d1.batch([
         d1.prepare(`INSERT INTO research_claims (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,verification_status,review_status,evidence_quote,evidence_location,effective_date,expires_at,first_observed_at,last_observed_at,user_notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .bind(claimId, input.companyId, input.documentId, input.claimText, normalizeClaimText(input.claimText), input.claimType, nullable(input.topic), input.confidence, input.materiality, input.verificationStatus, "PENDING", nullable(input.evidenceQuote), nullable(input.evidenceLocation), iso(input.effectiveDate), iso(input.expiresAt), now, now, nullable(input.userNotes), now, now),
+          .bind(claimId, input.companyId, input.documentId, input.claimText, normalizeClaimText(input.claimText), input.claimType, nullable(input.topic), input.confidence, input.materiality, input.verificationStatus, "CONFIRMED", nullable(input.evidenceQuote), nullable(input.evidenceLocation), iso(input.effectiveDate), iso(input.expiresAt), now, now, nullable(input.userNotes), now, now),
         d1.prepare("INSERT INTO research_claim_sources (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
           .bind(id(), claimId, input.documentId, sourceRole, independent ? 1 : 0, isOriginal ? 1 : 0, now, now, now),
-        d1.prepare("INSERT INTO research_review_tasks (id,company_id,document_id,claim_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,priority,priority_score,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-          .bind(taskId, input.companyId, input.documentId, claimId, "CLAIM_REVIEW", `Review ${input.claimType.toLowerCase()} Claim`, input.claimText, nullable(input.evidenceQuote), document.sourceLevel, input.materiality, priorityBand(score), score, "PENDING", now, now),
-        auditStatement(d1, "Claim", claimId, "CREATED", null, { ...input, evidenceQuote: nullable(input.evidenceQuote), sourceRole, isIndependentSource: independent }),
+        auditStatement(d1, "Claim", claimId, "CREATED_BY_USER_CONFIRMED", null, {
+          ...input, evidenceQuote: nullable(input.evidenceQuote), sourceRole, isIndependentSource: independent,
+          reviewStatus: "CONFIRMED",
+        }),
       ]);
-      return ok({ id: claimId, reviewStatus: "PENDING" }, 201);
+      return ok({ id: claimId, reviewStatus: "CONFIRMED" }, 201);
     }
 
     if (body.action === "reviewClaim") {

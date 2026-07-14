@@ -9,7 +9,7 @@ export type ResearchFormKind = "company" | "source" | "document" | "claim" | "fe
 export type ResearchMutation = (action: string, data: Record<string, unknown>, successMessage: string) => Promise<void>;
 
 const formMeta: Record<ResearchFormKind, { title: string; subtitle: string }> = {
-  company: { title: "添加 Live 公司", subtitle: "建立研究对象；不会创建交易或仓位。" },
+  company: { title: "一键订阅公司", subtitle: "只输入 Ticker；系统自动匹配法律实体、交易所、CIK、SEC 与媒体来源。" },
   source: { title: "创建信息来源", subtitle: "等级描述来源性质，不代表观点方向。" },
   document: { title: "导入原始文档", subtitle: "原文与来源将永久分开保存，摘要不会覆盖原文。" },
   claim: { title: "创建可验证 Claim", subtitle: "FACT 必须包含可在原文中定位的证据摘录。" },
@@ -56,19 +56,9 @@ export function ResearchFormModal({
     setSaving(true);
     try {
       if (kind === "company") {
-        await mutate("createCompany", {
+        await mutate("subscribeCompany", {
           ticker: textValue(form, "ticker").toUpperCase(),
-          companyName: textValue(form, "companyName"),
-          legalName: textValue(form, "legalName") || null,
-          exchange: textValue(form, "exchange") || null,
-          country: textValue(form, "country") || null,
-          sector: textValue(form, "sector") || null,
-          industry: textValue(form, "industry") || null,
-          website: textValue(form, "website") || null,
-          investorRelationsUrl: textValue(form, "investorRelationsUrl") || null,
-          currentThesis: textValue(form, "currentThesis") || null,
-          researchStatus: "WATCHING",
-        }, "公司已加入 Live 研究清单");
+        }, "公司已自动识别并订阅；SEC 与媒体材料已开始同步");
       }
       if (kind === "source") {
         await mutate("createSource", {
@@ -127,8 +117,7 @@ export function ResearchFormModal({
           evidenceQuote: evidenceQuote || null,
           evidenceLocation: textValue(form, "evidenceLocation") || null,
           verificationStatus: claimType === "FACT" ? "UNVERIFIED" : "UNVERIFIED",
-          reviewStatus: "PENDING",
-        }, "Claim 已进入审核队列");
+        }, "Claim 已保存并由你确认");
       }
       if (kind === "feed") {
         await mutate("createFeedSubscription", {
@@ -205,12 +194,8 @@ export function ResearchFormModal({
         </header>
         <form className="research-form" onSubmit={submit}>
           {kind === "company" && <>
-            <div className="research-form-grid"><label>Ticker<input name="ticker" required maxLength={16} placeholder="NVDA"/></label><label>公司名称<input name="companyName" required maxLength={160} placeholder="NVIDIA Corporation"/></label></div>
-            <div className="research-form-grid"><label>Legal name<input name="legalName" maxLength={200}/></label><label>Exchange<input name="exchange" maxLength={40} placeholder="NASDAQ"/></label></div>
-            <div className="research-form-grid"><label>Country<input name="country" maxLength={80} placeholder="US"/></label><label>Sector<input name="sector" maxLength={120}/></label></div>
-            <label>Industry<input name="industry" maxLength={160}/></label>
-            <div className="research-form-grid"><label>Website<input name="website" type="url" placeholder="https://..."/></label><label>Investor Relations URL<input name="investorRelationsUrl" type="url" placeholder="https://..."/></label></div>
-            <label>当前研究 Thesis<textarea name="currentThesis" rows={4} maxLength={5000} placeholder="只写研究判断，不包含买卖和价格条件。"/></label>
+            <label>Ticker<input name="ticker" required autoFocus autoCapitalize="characters" spellCheck={false} maxLength={12} placeholder="例如 MSFT"/></label>
+            <div className="research-subscribe-explainer"><Landmark size={18}/><div><b>系统会自动完成</b><p>精确匹配 SEC 法律实体与 CIK，补充公司名称、交易所、官网和 IR 地址，并创建 SEC 与媒体订阅。无法验证的来源不会标成 A 级。</p></div></div>
           </>}
           {kind === "source" && <>
             <div className="research-form-grid"><label>来源名称<input name="name" required maxLength={160} placeholder="SEC EDGAR"/></label><label>Domain<input name="domain" maxLength={160} placeholder="sec.gov"/></label></div>
@@ -273,7 +258,7 @@ export function ResearchFormModal({
             <label>研究笔记<textarea name="content" required rows={8} maxLength={10000} placeholder="记录问题、待验证假设或原文阅读备注。"/></label>
           </>}
           {error && <div className="research-form-error">{error}</div>}
-          <footer className="research-form-actions"><button className="research-button research-button-quiet" type="button" onClick={onClose}>取消</button><button className="research-button research-button-primary" type="submit" disabled={saving}>{saving ? "保存中…" : "保存并进入审核"}</button></footer>
+          <footer className="research-form-actions"><button className="research-button research-button-quiet" type="button" onClick={onClose}>取消</button><button className="research-button research-button-primary" type="submit" disabled={saving}>{saving ? kind === "company" ? "正在识别并同步…" : "保存中…" : kind === "company" ? "识别并订阅" : "保存并进入审核"}</button></footer>
         </form>
       </section>
     </div>

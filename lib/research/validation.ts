@@ -41,6 +41,12 @@ export const createCompanySchema = z.object({
   tags,
 });
 
+export const subscribeCompanySchema = z.object({
+  ticker: z.string().trim().min(1).max(12)
+    .regex(/^[A-Za-z0-9.-]+$/, "Ticker may contain only letters, numbers, dots and hyphens.")
+    .transform((value) => value.toUpperCase()),
+});
+
 export const createSourceSchema = z.object({
   name: z.string().trim().min(2).max(200),
   domain: optionalText(240),
@@ -260,6 +266,7 @@ export const softDeleteEntitySchema = z.enum([
 export const softDeleteSchema = z.object({ entityType: softDeleteEntitySchema, id });
 
 export const researchActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("subscribeCompany"), data: subscribeCompanySchema }),
   z.object({ action: z.literal("createCompany"), data: createCompanySchema }),
   z.object({ action: z.literal("createSource"), data: createSourceSchema }),
   z.object({ action: z.literal("updateSourceLevel"), data: updateSourceLevelSchema }),

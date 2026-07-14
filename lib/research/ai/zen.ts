@@ -7,7 +7,7 @@ import {
 import type { ResearchAiOperation } from "./schemas";
 
 export const OPENCODE_ZEN_CHAT_COMPLETIONS_URL = "https://opencode.ai/zen/v1/chat/completions";
-export const DEFAULT_RESEARCH_AI_MODEL = "deepseek-v4-flash-free";
+export const DEFAULT_RESEARCH_AI_MODEL = "deepseek-v4-flash";
 
 export interface OpenCodeZenResearchAiConfig {
   apiKey?: string;

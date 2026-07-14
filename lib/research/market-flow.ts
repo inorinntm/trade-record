@@ -230,34 +230,54 @@ async function upsertCpiClaims(documentId: string, snapshot: CpiReleaseSnapshot,
   ] as const;
   for (const claim of claims) {
     const claimId = `research-market-claim:us-cpi-2026-06:${claim.key}`;
-    await d1.batch([
+    const autoConfirmed = claim.type === "FACT" && Boolean(claim.evidence);
+    const reviewStatus = autoConfirmed ? "CONFIRMED" : "PENDING";
+    const sourceRole = autoConfirmed ? "ORIGINAL" : "COMMENTARY";
+    const statements: D1PreparedStatement[] = [
       d1.prepare(`INSERT INTO research_claims
         (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,
          verification_status,review_status,evidence_quote,evidence_location,effective_date,first_observed_at,last_observed_at,
          user_notes,created_at,updated_at,deleted_at)
-        VALUES (?,?,?,?,?,?,?,?,?,'VERIFIED','PENDING',?,?,'2026-07-14T12:30:00.000Z',?,?,?, ?,?,NULL)
+        VALUES (?,?,?,?,?,?,?,?,?,'VERIFIED',?,?,?,'2026-07-14T12:30:00.000Z',?,?,?, ?,?,NULL)
         ON CONFLICT(id) DO UPDATE SET claim_text=excluded.claim_text,normalized_claim_text=excluded.normalized_claim_text,
          confidence=excluded.confidence,materiality=excluded.materiality,verification_status=excluded.verification_status,
          evidence_quote=excluded.evidence_quote,evidence_location=excluded.evidence_location,last_observed_at=excluded.last_observed_at,
+         review_status=CASE WHEN excluded.review_status='CONFIRMED' THEN 'CONFIRMED' ELSE research_claims.review_status END,
          user_notes=excluded.user_notes,updated_at=excluded.updated_at,deleted_at=NULL`)
         .bind(claimId, MARKET_HUB_COMPANY_ID, documentId, claim.text, normalizeClaimText(claim.text), claim.type, claim.topic,
-          claim.confidence, claim.materiality, claim.evidence, claim.evidence ? "BLS Table 1" : null, now, now,
+          claim.confidence, claim.materiality, reviewStatus, claim.evidence, claim.evidence ? "BLS Table 1" : null, now, now,
           claim.type === "INFERENCE" ? "System research interpretation; not an official BLS conclusion." : null, now, now),
       d1.prepare(`INSERT INTO research_claim_sources
         (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,notes,created_at,updated_at,deleted_at)
-        VALUES (?,?,?,'ORIGINAL',1,1,?,'Official BLS CPI Table 1',?,?,NULL)
-        ON CONFLICT(claim_id,document_id) DO UPDATE SET source_role='ORIGINAL',is_independent_source=1,
-         is_original_source=1,updated_at=excluded.updated_at,deleted_at=NULL`)
-        .bind(`research-market-claim-source:${claim.key}`, claimId, documentId, now, now, now),
-      d1.prepare(`INSERT INTO research_review_tasks
+        VALUES (?,?,?,?,?,?,?, ?,?,?,NULL)
+        ON CONFLICT(claim_id,document_id) DO UPDATE SET source_role=excluded.source_role,
+         is_independent_source=excluded.is_independent_source,is_original_source=excluded.is_original_source,
+         notes=excluded.notes,updated_at=excluded.updated_at,deleted_at=NULL`)
+        .bind(`research-market-claim-source:${claim.key}`, claimId, documentId, sourceRole,
+          autoConfirmed ? 1 : 0, autoConfirmed ? 1 : 0, now,
+          autoConfirmed ? "Official BLS CPI Table 1" : "System interpretation based on the BLS release", now, now),
+    ];
+    if (autoConfirmed) {
+      statements.push(
+        d1.prepare(`UPDATE research_review_tasks SET status='CONFIRMED',resolved_at=?,updated_at=?
+          WHERE claim_id=? AND status IN ('PENDING','IN_PROGRESS','SNOOZED')`).bind(now, now, claimId),
+        d1.prepare(`INSERT OR IGNORE INTO research_audit_logs
+          (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+          VALUES (?,'Claim',?,'OFFICIAL_FACT_AUTO_CONFIRMED',NULL,?,'SYSTEM','deterministic-source-verification',?)`)
+          .bind(`research-audit:auto-confirm:${claim.key}`, claimId,
+            JSON.stringify({ source: "BLS Table 1", evidenceVerified: true }), now),
+      );
+    } else {
+      statements.push(d1.prepare(`INSERT INTO research_review_tasks
         (id,company_id,document_id,claim_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,
          priority,priority_score,status,due_at,snoozed_until,resolved_at,created_at,updated_at,deleted_at)
         VALUES (?,?,?,?,'CLAIM_REVIEW',?,?,?,'A',?,'CRITICAL',900,'PENDING',NULL,NULL,NULL,?,?,NULL)
         ON CONFLICT(id) DO UPDATE SET suggestion=excluded.suggestion,evidence_snapshot=excluded.evidence_snapshot,
          materiality=excluded.materiality,updated_at=excluded.updated_at,deleted_at=NULL`)
         .bind(`research-market-review:us-cpi-2026-06:${claim.key}`, MARKET_HUB_COMPANY_ID, documentId, claimId,
-          `审核 CPI Claim：${claim.topic}`, claim.text, claim.evidence, claim.materiality, now, now),
-    ]);
+          `审核 CPI Claim：${claim.topic}`, claim.text, claim.evidence, claim.materiality, now, now));
+    }
+    await d1.batch(statements);
   }
 }
 

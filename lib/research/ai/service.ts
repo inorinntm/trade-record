@@ -1,6 +1,7 @@
 import { ensureResearchDatabase } from "../../../db/research-bootstrap";
 import { getD1 } from "../../../db";
-import { sha256Hex } from "../domain";
+import { normalizeClaimText, sha256Hex } from "../domain";
+import { shouldAutoConfirmOfficialFact } from "../claim-policy";
 import {
   type ResearchAiProvider,
   ResearchAiDisabledError,
@@ -80,7 +81,11 @@ interface DocumentContext {
   ticker: string;
   sourceName: string;
   sourceType: string;
+  isPrimarySource: number;
 }
+
+type ExtractedClaimSuggestion = ResearchAiOperationOutput<"extractClaims">["claims"][number];
+type AutoConfirmDocumentContext = Pick<DocumentContext, "id" | "companyId" | "publishedAt" | "rawText" | "sourceLevel" | "isPrimarySource">;
 
 interface CompanyContext {
   id: string;
@@ -107,9 +112,9 @@ export interface RunResearchAiInput<O extends ResearchAiOperation = ResearchAiOp
 
 export interface RunResearchAiResult<O extends ResearchAiOperation = ResearchAiOperation> {
   recordId: string;
-  reviewTaskId: string;
+  reviewTaskId: string | null;
   operation: O;
-  status: "REVIEW_REQUIRED";
+  status: "REVIEW_REQUIRED" | "SUCCEEDED";
   provider: string;
   model: string;
   modelVersion: string | null;
@@ -135,7 +140,7 @@ function asCompanyId(input: Record<string, unknown> | undefined): string | undef
 async function loadDocument(d1: D1Database, documentId: string): Promise<DocumentContext> {
   const document = await d1.prepare(`SELECT d.id,d.company_id AS companyId,d.source_id AS sourceId,d.title,d.url,
       d.published_at AS publishedAt,d.raw_text AS rawText,d.source_level_snapshot AS sourceLevel,
-      c.company_name AS companyName,c.ticker,s.name AS sourceName,s.source_type AS sourceType
+      d.is_primary_source AS isPrimarySource,c.company_name AS companyName,c.ticker,s.name AS sourceName,s.source_type AS sourceType
     FROM research_documents d
     JOIN research_companies c ON c.id=d.company_id
     JOIN research_sources s ON s.id=d.source_id
@@ -265,6 +270,72 @@ function isInvalidOutputError(error: unknown): boolean {
     (error instanceof Error && error.name === "ZodError");
 }
 
+async function prepareAutoConfirmedOfficialFacts(
+  d1: D1Database,
+  document: AutoConfirmDocumentContext,
+  suggestions: readonly ExtractedClaimSuggestion[],
+  at: string,
+  aiRecordId: string | null,
+): Promise<{ pendingClaims: ExtractedClaimSuggestion[]; statements: D1PreparedStatement[]; autoConfirmedCount: number }> {
+  const pendingClaims: ExtractedClaimSuggestion[] = [];
+  const statements: D1PreparedStatement[] = [];
+  let autoConfirmedCount = 0;
+  for (const suggestion of suggestions) {
+    if (!shouldAutoConfirmOfficialFact({
+      claimType: suggestion.claimType,
+      confidence: suggestion.confidence,
+      evidenceQuote: suggestion.evidenceQuote,
+      rawText: document.rawText,
+      sourceLevel: document.sourceLevel,
+      isPrimarySource: document.isPrimarySource,
+    })) {
+      pendingClaims.push(suggestion);
+      continue;
+    }
+    const normalized = normalizeClaimText(suggestion.claimText);
+    const existing = await d1.prepare(`SELECT id FROM research_claims
+      WHERE document_id=? AND normalized_claim_text=? AND deleted_at IS NULL LIMIT 1`)
+      .bind(document.id, normalized).first<{ id: string }>();
+    const claimId = existing?.id ?? crypto.randomUUID();
+    if (existing) {
+      statements.push(d1.prepare(`UPDATE research_claims SET verification_status='VERIFIED',
+        review_status='CONFIRMED',evidence_quote=?,evidence_location=?,confidence=?,materiality=?,updated_at=? WHERE id=?`)
+        .bind(suggestion.evidenceQuote, suggestion.evidenceLocation, suggestion.confidence, suggestion.materiality, at, claimId));
+    } else {
+      statements.push(d1.prepare(`INSERT INTO research_claims
+        (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,
+         verification_status,review_status,evidence_quote,evidence_location,first_observed_at,last_observed_at,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'VERIFIED','CONFIRMED',?,?,?,?,?,?)`)
+        .bind(claimId, document.companyId, document.id, suggestion.claimText, normalized, suggestion.claimType,
+          suggestion.topic, suggestion.confidence, suggestion.materiality, suggestion.evidenceQuote,
+          suggestion.evidenceLocation, document.publishedAt ?? at, document.publishedAt ?? at, at, at));
+    }
+    statements.push(
+      d1.prepare(`INSERT INTO research_claim_sources
+        (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,created_at,updated_at)
+        VALUES (?,?,?,'ORIGINAL',1,1,?,?,?)
+        ON CONFLICT(claim_id,document_id) DO UPDATE SET source_role='ORIGINAL',is_independent_source=1,
+         is_original_source=1,updated_at=excluded.updated_at,deleted_at=NULL`)
+        .bind(crypto.randomUUID(), claimId, document.id, at, at, at),
+      d1.prepare(`UPDATE research_review_tasks SET status='CONFIRMED',resolved_at=?,updated_at=?
+        WHERE claim_id=? AND status IN ('PENDING','IN_PROGRESS','SNOOZED')`).bind(at, at, claimId),
+      d1.prepare(`INSERT INTO research_audit_logs
+        (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+        VALUES (?,'Claim',?,'OFFICIAL_FACT_AUTO_CONFIRMED',NULL,?,'SYSTEM','deterministic-source-verification',?)`)
+        .bind(crypto.randomUUID(), claimId, JSON.stringify({
+          documentId: document.id,
+          sourceLevel: document.sourceLevel,
+          isPrimarySource: true,
+          confidence: suggestion.confidence,
+          evidenceVerified: true,
+          aiRecordId,
+        }), at),
+    );
+    autoConfirmedCount += 1;
+  }
+  return { pendingClaims, statements, autoConfirmedCount };
+}
+
 export async function runResearchAiOperation<O extends ResearchAiOperation>(
   request: RunResearchAiInput<O>,
   provider: ResearchAiProvider,
@@ -314,34 +385,57 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
     rawOutput = providerResult.rawOutput;
     modelVersion = providerResult.modelVersion;
     const output = parseResearchAiOutput(request.operation, JSON.parse(rawOutput), { documentText: document?.rawText });
-    const parsedOutput = JSON.stringify(output);
-    const reviewTaskId = crypto.randomUUID();
+    let reviewOutput: ResearchAiOperationOutput<O> = output;
+    let autoConfirmStatements: D1PreparedStatement[] = [];
+    let autoConfirmedCount = 0;
+    if (request.operation === "extractClaims" && document) {
+      const extracted = output as ResearchAiOperationOutput<"extractClaims">;
+      const prepared = await prepareAutoConfirmedOfficialFacts(d1, document, extracted.claims, createdAt, recordId);
+      autoConfirmStatements = prepared.statements;
+      autoConfirmedCount = prepared.autoConfirmedCount;
+      reviewOutput = { ...extracted, claims: prepared.pendingClaims } as ResearchAiOperationOutput<O>;
+    }
+    const parsedOutput = JSON.stringify(reviewOutput);
     const completedAt = new Date().toISOString();
-    const materiality = outputMateriality(output);
+    const materiality = outputMateriality(reviewOutput);
     const priorityScore = materiality === "CRITICAL" ? 900 : materiality === "HIGH" ? 600 : materiality === "MEDIUM" ? 300 : 200;
     const priority = priorityScore >= 900 ? "CRITICAL" : priorityScore >= 600 ? "HIGH" : "MEDIUM";
-    await d1.batch([
+    const requiresReview = request.operation !== "extractClaims"
+      || (reviewOutput as ResearchAiOperationOutput<"extractClaims">).claims.length > 0;
+    const reviewTaskId = requiresReview ? crypto.randomUUID() : null;
+    const statements: D1PreparedStatement[] = [
       d1.prepare(`UPDATE research_ai_processing_records
-        SET raw_output=?,parsed_output=?,model_version=?,status='REVIEW_REQUIRED',error_message=NULL,generated_at=? WHERE id=?`)
-        .bind(rawOutput, parsedOutput, modelVersion, completedAt, recordId),
-      d1.prepare(`INSERT INTO research_review_tasks
+        SET raw_output=?,parsed_output=?,model_version=?,status=?,error_message=NULL,generated_at=? WHERE id=?`)
+        .bind(rawOutput, parsedOutput, modelVersion, requiresReview ? "REVIEW_REQUIRED" : "SUCCEEDED", completedAt, recordId),
+      ...autoConfirmStatements,
+    ];
+    if (requiresReview && reviewTaskId) {
+      statements.push(d1.prepare(`INSERT INTO research_review_tasks
         (id,company_id,document_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,priority,priority_score,status,
          due_at,snoozed_until,resolved_at,created_at,updated_at,deleted_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,'PENDING',NULL,NULL,NULL,?,?,NULL)`)
         .bind(reviewTaskId, company.id, document?.id ?? null, reviewTaskType[request.operation], reviewTitle[request.operation],
           parsedOutput, document?.rawText.slice(0, 4_000) ?? null, document?.sourceLevel ?? null, materiality, priority, priorityScore,
-          completedAt, completedAt),
+          completedAt, completedAt));
+    }
+    if (document && !requiresReview) {
+      statements.push(d1.prepare(`UPDATE research_documents SET processing_status='COMPLETED',updated_at=? WHERE id=?`)
+        .bind(completedAt, document.id));
+    }
+    statements.push(
       d1.prepare(`INSERT INTO research_audit_logs
         (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
-        VALUES (?,'AiProcessingRecord',?,'AI_SUGGESTION_CREATED',NULL,?,'AI',?,?)`)
-        .bind(crypto.randomUUID(), recordId, JSON.stringify({ operation: request.operation, reviewTaskId, status: "REVIEW_REQUIRED" }),
+        VALUES (?,'AiProcessingRecord',?,?,NULL,?,'AI',?,?)`)
+        .bind(crypto.randomUUID(), recordId, requiresReview ? "AI_SUGGESTION_CREATED" : "AI_RESULT_COMPLETED",
+          JSON.stringify({ operation: request.operation, reviewTaskId, status: requiresReview ? "REVIEW_REQUIRED" : "SUCCEEDED", autoConfirmedCount }),
           `${provider.name}:${provider.model}`, completedAt),
-    ]);
+    );
+    await d1.batch(statements);
     return {
       recordId,
       reviewTaskId,
       operation: request.operation,
-      status: "REVIEW_REQUIRED",
+      status: requiresReview ? "REVIEW_REQUIRED" : "SUCCEEDED",
       provider: provider.name,
       model: provider.model,
       modelVersion,
@@ -351,6 +445,73 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
     await updateFailure(d1, recordId, isInvalidOutputError(error) ? "INVALID_OUTPUT" : "FAILED", error, rawOutput, modelVersion);
     throw error;
   }
+}
+
+export async function reconcilePendingOfficialFactReviews(d1: D1Database): Promise<{
+  tasksChanged: number;
+  factsAutoConfirmed: number;
+}> {
+  const tasks = await d1.prepare(`SELECT t.id,t.document_id AS documentId,t.suggestion,
+      d.company_id AS companyId,d.published_at AS publishedAt,d.raw_text AS rawText,
+      d.source_level_snapshot AS sourceLevel,d.is_primary_source AS isPrimarySource
+    FROM research_review_tasks t
+    JOIN research_documents d ON d.id=t.document_id
+    WHERE t.task_type='CLAIM_REVIEW' AND t.claim_id IS NULL AND t.status='PENDING'
+      AND t.deleted_at IS NULL AND d.deleted_at IS NULL AND d.source_level_snapshot='A' AND d.is_primary_source=1
+    ORDER BY t.created_at ASC LIMIT 100`).all<{
+      id: string;
+      documentId: string;
+      suggestion: string | null;
+      companyId: string;
+      publishedAt: string | null;
+      rawText: string;
+      sourceLevel: string;
+      isPrimarySource: number;
+    }>();
+  let tasksChanged = 0;
+  let factsAutoConfirmed = 0;
+  for (const task of tasks.results) {
+    if (!task.suggestion) continue;
+    let parsed: ResearchAiOperationOutput<"extractClaims">;
+    try {
+      parsed = parseResearchAiOutput("extractClaims", JSON.parse(task.suggestion), { documentText: task.rawText });
+    } catch {
+      continue;
+    }
+    const at = new Date().toISOString();
+    const prepared = await prepareAutoConfirmedOfficialFacts(d1, {
+      id: task.documentId,
+      companyId: task.companyId,
+      publishedAt: task.publishedAt,
+      rawText: task.rawText,
+      sourceLevel: task.sourceLevel,
+      isPrimarySource: task.isPrimarySource,
+    }, parsed.claims, at, null);
+    if (!prepared.autoConfirmedCount) continue;
+    const remainingOutput: ResearchAiOperationOutput<"extractClaims"> = { ...parsed, claims: prepared.pendingClaims };
+    const remainingJson = JSON.stringify(remainingOutput);
+    const remainingMateriality = outputMateriality(remainingOutput);
+    const priorityScore = remainingMateriality === "CRITICAL" ? 900 : remainingMateriality === "HIGH" ? 600 : remainingMateriality === "MEDIUM" ? 300 : 200;
+    const complete = prepared.pendingClaims.length === 0;
+    await d1.batch([
+      ...prepared.statements,
+      d1.prepare(`UPDATE research_review_tasks SET suggestion=?,materiality=?,priority=?,priority_score=?,status=?,
+        resolved_at=?,updated_at=? WHERE id=?`)
+        .bind(remainingJson, remainingMateriality, priorityScore >= 900 ? "CRITICAL" : priorityScore >= 600 ? "HIGH" : "MEDIUM",
+          priorityScore, complete ? "COMPLETED" : "PENDING", complete ? at : null, at, task.id),
+      d1.prepare(`UPDATE research_ai_processing_records SET parsed_output=?,status=?,reviewed_at=CASE WHEN ? THEN ? ELSE reviewed_at END
+        WHERE document_id=? AND parsed_output=? AND status='REVIEW_REQUIRED'`)
+        .bind(remainingJson, complete ? "SUCCEEDED" : "REVIEW_REQUIRED", complete ? 1 : 0, at, task.documentId, task.suggestion),
+      d1.prepare(`INSERT INTO research_audit_logs
+        (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+        VALUES (?,'ReviewTask',?,'OFFICIAL_FACTS_RECONCILED',?,?,'SYSTEM','deterministic-source-verification',?)`)
+        .bind(crypto.randomUUID(), task.id, JSON.stringify({ claimCount: parsed.claims.length }),
+          JSON.stringify({ autoConfirmed: prepared.autoConfirmedCount, remaining: prepared.pendingClaims.length, status: complete ? "COMPLETED" : "PENDING" }), at),
+    ]);
+    tasksChanged += 1;
+    factsAutoConfirmed += prepared.autoConfirmedCount;
+  }
+  return { tasksChanged, factsAutoConfirmed };
 }
 
 export { PROMPT_VERSION };

@@ -54,7 +54,11 @@ AI 摘要、翻译和 Claims 都与原文分开保存，不会覆盖原始内容
 
 “原始文档”默认是当前研究阅读清单，而不是全部历史记录：最新 10-K、最近四个季度 10-Q / 财报 / Transcript、重大 8-K、近期 Presentation、监管材料和高质量报道优先；例行持股申报、过旧材料、D/E 级噪音和重复转述默认收起。用户收藏的文档始终保留，完整记录可切换到“全部历史档案”查看，列表按原始发布时间倒序。
 
-“待确认”只展示需要用户作出研究判断的结构化建议。采用摘要会写入独立摘要字段；采用 AI Claims 会建立已确认 Claim 和来源关系；拒绝只拒绝 AI 建议，不删除原文；稍后处理不改变任何研究数据。普通同步和手工导入不再自动制造摘要审核任务。
+“待确认”只展示需要用户作出研究判断的结构化建议。A 级原始文档中置信度至少 95、且证据逐字存在于原文的 FACT 会通过确定性规则自动确认；推断、观点、预测、传闻和其他事实建议仍需人工确认。正式 Claims 页面只显示 `CONFIRMED` / `EDITED`，待确认建议只在 Review Queue 中出现。采用摘要会写入独立摘要字段；拒绝只拒绝 AI 建议，不删除原文；稍后处理不改变任何研究数据。
+
+### 一键订阅公司
+
+在公司清单点击“添加公司”，只需输入 `MSFT` 这类 Ticker。系统会使用 SEC 官方 Ticker 映射精确识别法律实体、CIK 和交易所，可选使用 Massive 补充公司描述，并自动创建 SEC 与公司新闻发现订阅。官网和 IR 地址只在已验证的公司配置或可信资料可用时保存；无法确认的媒体来源不会被标记为 A 级。
 
 ### Live 来源
 
@@ -75,7 +79,7 @@ AI 摘要、翻译和 Claims 都与原文分开保存，不会覆盖原始内容
    - Reuters、Bloomberg、FT、WSJ、AP 等事实媒体可标为 B；评论和研究型媒体默认为 C；聚合器不会自动成为独立证据。
    - 聚合内容只保存可合法取得的摘录和原始跳转，不冒充发布者全文。
 
-同步失败不会影响交易数据，也不会自动确认 Claim、修改 Thesis 或调整 Scenario 概率。
+同步失败不会影响交易数据，也不会修改 Thesis 或调整 Scenario 概率；只有符合上述确定性验证规则的 A 级原始 FACT 才会自动成为正式 Claim。
 
 ### 手动添加 Feed
 
@@ -103,7 +107,7 @@ RESEARCH_SYNC_INTERVAL_SECONDS=900
 
 # 可选：Research AI、翻译和交易复盘 AI；仅服务端读取
 OPENCODE_ZEN_API_KEY=
-OPENCODE_ZEN_MODEL=deepseek-v4-flash-free
+OPENCODE_ZEN_MODEL=deepseek-v4-flash
 RESEARCH_AI_AUTO_DAILY_LIMIT=12
 
 # 可选：IBKR Flex
@@ -120,8 +124,8 @@ MASSIVE_API_KEY=
 
 不要把 `.dev.vars`、API Key 或 IBKR Token 提交到版本库。前端 API 不会返回密钥。
 
-Research AI 通过 OpenCode Zen 的 OpenAI-compatible Chat Completions 接口运行，默认模型为零模型费的
-`deepseek-v4-flash-free`。自动预加载每天最多执行 `RESEARCH_AI_AUTO_DAILY_LIMIT` 次操作，失败不会自动重试；
+Research AI 通过 OpenCode Zen 的 OpenAI-compatible Chat Completions 接口运行，默认模型为低成本的
+`deepseek-v4-flash`。自动预加载每天最多执行 `RESEARCH_AI_AUTO_DAILY_LIMIT` 次操作，失败不会自动重试；
 官方宏观数据（目前包括 BLS CPI）使用确定性解析，即使 AI 关闭也会保存实际值、预期差、来源和基础研究解读。
 
 ## Research 数据模型

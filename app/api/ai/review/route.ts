@@ -4,7 +4,7 @@ import { ensureDatabase } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { aiReviewJsonSchema, aiReviewSchema } from "../../../../lib/review";
 
-const defaultModel = "deepseek-v4-flash-free";
+const defaultModel = "deepseek-v4-flash";
 
 function extractOutputText(response: unknown) {
   const content = (response as { choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }> }).choices?.[0]?.message?.content;

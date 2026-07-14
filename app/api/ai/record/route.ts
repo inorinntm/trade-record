@@ -4,7 +4,7 @@ import { ensureDatabase } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { aiRecordJsonSchema, aiRecordSchema } from "../../../../lib/ai-record";
 
-const defaultModel = "deepseek-v4-flash-free";
+const defaultModel = "deepseek-v4-flash";
 
 export async function GET() {
   return Response.json({

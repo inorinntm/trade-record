@@ -35,9 +35,9 @@ export async function GET(): Promise<Response> {
     enabled: provider.configured,
     provider: provider.name,
     model: provider.model,
-    mode: provider.configured ? "review-only" : "disabled",
+    mode: provider.configured ? "verified-primary-facts-auto-confirmed" : "disabled",
     operations: researchAiOperations,
-    writes: ["research_ai_processing_records", "PENDING research_review_tasks", "research_audit_logs"],
+    writes: ["research_ai_processing_records", "verified FACT Claims from A-level primary documents", "PENDING research_review_tasks", "research_audit_logs"],
     protectedEntities: ["Claims", "Claim relations", "Scenarios", "probabilities", "Thesis", "Catalysts", "Risks"],
   });
 }

@@ -46,7 +46,7 @@ export async function translateResearchDocument(input: {
 }): Promise<ResearchTranslationResult> {
   const apiKey = input.apiKey?.trim();
   if (!apiKey) throw new ResearchTranslationDisabledError();
-  const model = input.model?.trim() || "deepseek-v4-flash-free";
+  const model = input.model?.trim() || "deepseek-v4-flash";
   const sourceText = input.rawText.slice(0, 120_000);
   const keyPoints = (input.keyPoints ?? []).slice(0, 30);
   const claims = (input.claims ?? []).slice(0, 100);

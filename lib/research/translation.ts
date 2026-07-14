@@ -15,7 +15,7 @@ const translationOutputSchema = z.object({
 export type ResearchTranslationOutput = z.infer<typeof translationOutputSchema>;
 
 export interface ResearchTranslationResult extends ResearchTranslationOutput {
-  provider: "OpenRouter";
+  provider: "OpenCode Zen";
   model: string;
   modelVersion: string | null;
   rawOutput: string;
@@ -23,7 +23,7 @@ export interface ResearchTranslationResult extends ResearchTranslationOutput {
 
 export class ResearchTranslationDisabledError extends Error {
   constructor() {
-    super("Translation is disabled. Configure OPENROUTER_API_KEY to enable one-click translation.");
+    super("Translation is disabled. Configure OPENCODE_ZEN_API_KEY to enable one-click translation.");
     this.name = "ResearchTranslationDisabledError";
   }
 }
@@ -46,36 +46,22 @@ export async function translateResearchDocument(input: {
 }): Promise<ResearchTranslationResult> {
   const apiKey = input.apiKey?.trim();
   if (!apiKey) throw new ResearchTranslationDisabledError();
-  const model = input.model?.trim() || "openai/gpt-5.6-luna-pro";
+  const model = input.model?.trim() || "deepseek-v4-flash-free";
   const sourceText = input.rawText.slice(0, 120_000);
   const keyPoints = (input.keyPoints ?? []).slice(0, 30);
   const claims = (input.claims ?? []).slice(0, 100);
-  const response = await (input.fetchImpl ?? fetch)("https://openrouter.ai/api/v1/chat/completions", {
+  const response = await (input.fetchImpl ?? fetch)("https://opencode.ai/zen/v1/chat/completions", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, "X-OpenRouter-Title": "Trade Record Research Translation" },
+    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({
       model,
       stream: false,
       provider: { require_parameters: true },
       messages: [
         { role: "system", content: "Translate public-equity research material into Simplified Chinese. Translate the title, AI summary, every key point, every claim, its evidence quote, and source text. Preserve names, figures, dates, uncertainty, claimKey values, quotations, headings and paragraph order. Do not add facts, analysis, recommendations or claims. Return only strict JSON." },
-        { role: "user", content: JSON.stringify({ targetLanguage: input.targetLanguage, title: input.title, summary: input.summary, keyPoints, claims, sourceText, sourceWasTruncated: input.rawText.length > sourceText.length }) },
+        { role: "user", content: `${JSON.stringify({ targetLanguage: input.targetLanguage, title: input.title, summary: input.summary, keyPoints, claims, sourceText, sourceWasTruncated: input.rawText.length > sourceText.length })}\n\nReturn a JSON object with translatedTitle, translatedSummary, translatedKeyPoints, translatedClaims and translatedText. Preserve every claimKey exactly.` },
       ],
-      response_format: { type: "json_schema", json_schema: { name: "research_document_translation", strict: true, schema: {
-        type: "object", additionalProperties: false,
-        properties: {
-          translatedTitle: { type: "string" },
-          translatedSummary: { anyOf: [{ type: "string" }, { type: "null" }] },
-          translatedKeyPoints: { type: "array", items: { type: "string" } },
-          translatedClaims: { type: "array", items: { type: "object", additionalProperties: false, properties: {
-            claimKey: { type: "string" },
-            translatedClaimText: { type: "string" },
-            translatedEvidenceQuote: { anyOf: [{ type: "string" }, { type: "null" }] },
-          }, required: ["claimKey", "translatedClaimText", "translatedEvidenceQuote"] } },
-          translatedText: { type: "string" },
-        },
-        required: ["translatedTitle", "translatedSummary", "translatedKeyPoints", "translatedClaims", "translatedText"],
-      } } },
+      response_format: { type: "json_object" },
     }),
   });
   const payload = await response.json() as unknown;
@@ -91,5 +77,5 @@ export async function translateResearchDocument(input: {
   const translatedClaimKeys = parsed.translatedClaims.map((claim) => claim.claimKey).sort();
   if (JSON.stringify(expectedClaimKeys) !== JSON.stringify(translatedClaimKeys)) throw new Error("Translation provider changed or omitted Claim identifiers.");
   const metadata = payload as { model?: string; system_fingerprint?: string; id?: string };
-  return { ...parsed, provider: "OpenRouter", model, modelVersion: metadata.system_fingerprint ?? metadata.model ?? metadata.id ?? null, rawOutput };
+  return { ...parsed, provider: "OpenCode Zen", model, modelVersion: metadata.system_fingerprint ?? metadata.model ?? metadata.id ?? null, rawOutput };
 }

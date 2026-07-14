@@ -9,8 +9,9 @@ declare namespace Cloudflare {
     IBKR_PAPER_FLEX_TOKEN?: string;
     IBKR_PAPER_FLEX_QUERY_ID?: string;
     IBKR_PAPER_FLEX_TIMEZONE?: string;
-    OPENROUTER_API_KEY?: string;
-    OPENROUTER_MODEL?: string;
+    OPENCODE_ZEN_API_KEY?: string;
+    OPENCODE_ZEN_MODEL?: string;
+    RESEARCH_AI_AUTO_DAILY_LIMIT?: string;
     MASSIVE_API_KEY?: string;
     SEC_USER_AGENT?: string;
     RESEARCH_SYNC_SECRET?: string;

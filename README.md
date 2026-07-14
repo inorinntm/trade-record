@@ -102,8 +102,9 @@ RESEARCH_AUTO_SYNC=false
 RESEARCH_SYNC_INTERVAL_SECONDS=900
 
 # 可选：Research AI、翻译和交易复盘 AI；仅服务端读取
-OPENROUTER_API_KEY=
-OPENROUTER_MODEL=openai/gpt-5.6-luna-pro
+OPENCODE_ZEN_API_KEY=
+OPENCODE_ZEN_MODEL=deepseek-v4-flash-free
+RESEARCH_AI_AUTO_DAILY_LIMIT=12
 
 # 可选：IBKR Flex
 IBKR_FLEX_TOKEN=
@@ -118,6 +119,10 @@ MASSIVE_API_KEY=
 ```
 
 不要把 `.dev.vars`、API Key 或 IBKR Token 提交到版本库。前端 API 不会返回密钥。
+
+Research AI 通过 OpenCode Zen 的 OpenAI-compatible Chat Completions 接口运行，默认模型为零模型费的
+`deepseek-v4-flash-free`。自动预加载每天最多执行 `RESEARCH_AI_AUTO_DAILY_LIMIT` 次操作，失败不会自动重试；
+官方宏观数据（目前包括 BLS CPI）使用确定性解析，即使 AI 关闭也会保存实际值、预期差、来源和基础研究解读。
 
 ## Research 数据模型
 

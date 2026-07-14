@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createResearchAiProvider, OpenRouterResearchAiProvider } from "../lib/research/ai/openrouter";
+import { createResearchAiProvider, OpenCodeZenResearchAiProvider } from "../lib/research/ai/zen";
 import { ResearchAiDisabledError } from "../lib/research/ai/provider";
 import {
   dedupeDailyBriefOutput,
@@ -59,7 +59,7 @@ describe("Research AI optional provider", () => {
     });
   });
 
-  it("degrades cleanly when OPENROUTER_API_KEY is absent", async () => {
+  it("degrades cleanly when OPENCODE_ZEN_API_KEY is absent", async () => {
     const provider = createResearchAiProvider({ apiKey: "", model: "test/model" });
     expect(provider.configured).toBe(false);
     expect(provider.name).toBe("disabled");
@@ -72,17 +72,15 @@ describe("Research AI optional provider", () => {
     })).rejects.toBeInstanceOf(ResearchAiDisabledError);
   });
 
-  it("requests strict JSON Schema output from OpenRouter", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+  it("requests JSON output from OpenCode Zen and supplies the strict schema in the prompt", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as {
-        provider: { require_parameters: boolean };
-        response_format: { type: string; json_schema: { strict: boolean; name: string } };
+        messages: Array<{ role: string; content: string }>;
+        response_format: { type: string };
       };
-      expect(body.provider.require_parameters).toBe(true);
-      expect(body.response_format).toMatchObject({
-        type: "json_schema",
-        json_schema: { strict: true, name: "research_summary" },
-      });
+      expect(String(input)).toBe("https://opencode.ai/zen/v1/chat/completions");
+      expect(body.response_format).toEqual({ type: "json_object" });
+      expect(body.messages[1]?.content).toContain("Required output JSON Schema (research_summary)");
       return new Response(JSON.stringify({
         id: "generation-1",
         model: "test/model:2026-07-14",
@@ -91,7 +89,7 @@ describe("Research AI optional provider", () => {
         }) } }],
       }), { status: 200, headers: { "content-type": "application/json" } });
     });
-    const provider = new OpenRouterResearchAiProvider({
+    const provider = new OpenCodeZenResearchAiProvider({
       apiKey: "secret",
       model: "test/model",
       fetchImpl: fetchMock as typeof fetch,
@@ -104,6 +102,7 @@ describe("Research AI optional provider", () => {
       userPrompt: "user",
     });
     expect(result.modelVersion).toBe("test/model:2026-07-14");
+    expect(provider.name).toBe("OpenCode Zen");
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 });

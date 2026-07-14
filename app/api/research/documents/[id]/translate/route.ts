@@ -51,7 +51,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   const variables = env as unknown as Record<string, string | undefined>;
   try {
-    const result = await translateResearchDocument({ apiKey: variables.OPENROUTER_API_KEY, model: variables.OPENROUTER_MODEL,
+    const result = await translateResearchDocument({ apiKey: variables.OPENCODE_ZEN_API_KEY, model: variables.OPENCODE_ZEN_MODEL,
       title: document.title, summary, keyPoints, claims, rawText: document.rawText, targetLanguage: input.targetLanguage });
     const now = new Date().toISOString();
     const translationId = typeof (existing as { id?: unknown } | null)?.id === "string" ? String((existing as { id: string }).id) : crypto.randomUUID();

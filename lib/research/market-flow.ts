@@ -1,5 +1,17 @@
 import { getD1 } from "../../db";
-import { sha256Hex } from "./connectors/sec";
+import { normalizeClaimText } from "./domain";
+import {
+  extractHtmlText,
+  normalizeExtractedText,
+  sha256Hex,
+  type FetchLike,
+} from "./connectors/sec";
+import {
+  buildCpiReleaseSummary,
+  CPI_JUNE_2026_OFFICIAL_EXCERPT,
+  parseCpiReleaseText,
+  type CpiReleaseSnapshot,
+} from "./macro-release";
 
 export const MARKET_HUB_COMPANY_ID = "research-system-market";
 export const MARKET_HUB_TAG = "system-market-hub";
@@ -17,6 +29,12 @@ type MarketEventPreset = {
   sourceDomain: string;
   sourceUrl: string;
   lastVerifiedAt: string;
+  release?: {
+    releasedAt: string;
+    title: string;
+    sourceUrl: string;
+    rawText: string;
+  };
 };
 
 const marketEvents: MarketEventPreset[] = [
@@ -27,6 +45,12 @@ const marketEvents: MarketEventPreset[] = [
     category: "INFLATION", importance: "CRITICAL", eventAt: "2026-07-14T12:30:00.000Z",
     sourceId: "research-source-bls", sourceName: "U.S. Bureau of Labor Statistics", sourceDomain: "bls.gov",
     sourceUrl: "https://www.bls.gov/schedule/news_release/cpi.htm", lastVerifiedAt: "2026-07-14T00:00:00.000Z",
+    release: {
+      releasedAt: "2026-07-14T12:30:00.000Z",
+      title: "美国 6 月 CPI：同比 3.5%，环比 -0.4%",
+      sourceUrl: "https://www.bls.gov/news.release/cpi.t01.htm",
+      rawText: CPI_JUNE_2026_OFFICIAL_EXCERPT,
+    },
   },
   {
     id: "us-ppi-2026-06",
@@ -117,7 +141,7 @@ const marketFeeds = [
   ["policy", "US%20economy%20Fed%20rates%20tariffs%20trade%20markets"],
 ] as const;
 
-function rawEventText(event: MarketEventPreset): string {
+function scheduledEventText(event: MarketEventPreset): string {
   return [
     "Official scheduled macro event.",
     event.summary,
@@ -128,6 +152,113 @@ function rawEventText(event: MarketEventPreset): string {
     `Official source: ${event.sourceUrl}`,
     `Last verified: ${event.lastVerifiedAt}`,
   ].filter(Boolean).join("\n");
+}
+
+type ResolvedMarketEvent = {
+  title: string;
+  sourceUrl: string;
+  rawText: string;
+  summary: string;
+  tags: string[];
+  accessMode: "LINK_ONLY" | "EXCERPT";
+  publishedAt: string | null;
+  cpiSnapshot: CpiReleaseSnapshot | null;
+};
+
+function resolveMarketEvent(event: MarketEventPreset, asOf: Date): ResolvedMarketEvent {
+  const released = event.release && asOf.getTime() >= Date.parse(event.release.releasedAt);
+  const snapshot = released ? parseCpiReleaseText(event.release?.rawText ?? "") : null;
+  if (released && event.release && snapshot) {
+    return {
+      title: event.release.title,
+      sourceUrl: event.release.sourceUrl,
+      rawText: event.release.rawText,
+      summary: buildCpiReleaseSummary(snapshot),
+      tags: ["live", "market-flow", "market-released", "macro-cpi", "system-analyzed",
+        `market-${event.category.toLowerCase()}`, `importance-${event.importance.toLowerCase()}`],
+      accessMode: "EXCERPT",
+      publishedAt: event.release.releasedAt,
+      cpiSnapshot: snapshot,
+    };
+  }
+  return {
+    title: event.title,
+    sourceUrl: event.sourceUrl,
+    rawText: scheduledEventText(event),
+    summary: event.summary,
+    tags: ["live", "market-flow", "market-scheduled", `market-${event.category.toLowerCase()}`,
+      `importance-${event.importance.toLowerCase()}`],
+    accessMode: "LINK_ONLY",
+    publishedAt: null,
+    cpiSnapshot: null,
+  };
+}
+
+async function upsertCpiClaims(documentId: string, snapshot: CpiReleaseSnapshot, now: string): Promise<void> {
+  const d1 = getD1();
+  const claims = [
+    {
+      key: "headline", type: "FACT", topic: "Headline CPI", materiality: "CRITICAL", confidence: 100,
+      text: `2026 年 6 月美国 headline CPI 同比上涨 ${snapshot.headlineYoY.value.toFixed(1)}%，季调后环比 ${snapshot.headlineMoM.value.toFixed(1)}%。`,
+      evidence: snapshot.headlineYoY.evidenceQuote,
+    },
+    {
+      key: "core", type: "FACT", topic: "Core CPI", materiality: "CRITICAL", confidence: 100,
+      text: `2026 年 6 月美国核心 CPI 同比上涨 ${snapshot.coreYoY.value.toFixed(1)}%，季调后环比 ${snapshot.coreMoM.value.toFixed(1)}%。`,
+      evidence: snapshot.coreYoY.evidenceQuote,
+    },
+    {
+      key: "energy", type: "FACT", topic: "Energy CPI", materiality: "HIGH", confidence: 100,
+      text: `2026 年 6 月美国能源 CPI 环比 ${snapshot.energyMoM.value.toFixed(1)}%，同比上涨 ${snapshot.energyYoY.value.toFixed(1)}%。`,
+      evidence: snapshot.energyMoM.evidenceQuote,
+    },
+    {
+      key: "gasoline", type: "FACT", topic: "Gasoline CPI", materiality: "HIGH", confidence: 100,
+      text: `2026 年 6 月美国汽油 CPI 环比 ${snapshot.gasolineMoM.value.toFixed(1)}%，同比上涨 ${snapshot.gasolineYoY.value.toFixed(1)}%。`,
+      evidence: snapshot.gasolineMoM.evidenceQuote,
+    },
+    {
+      key: "shelter", type: "FACT", topic: "Shelter CPI", materiality: "HIGH", confidence: 100,
+      text: `2026 年 6 月美国 shelter CPI 环比上涨 ${snapshot.shelterMoM.value.toFixed(1)}%，同比上涨 ${snapshot.shelterYoY.value.toFixed(1)}%。`,
+      evidence: snapshot.shelterMoM.evidenceQuote,
+    },
+    {
+      key: "policy-read", type: "INFERENCE", topic: "Monetary policy", materiality: "HIGH", confidence: 82,
+      text: "这组低于预期的 CPI 数据降低了短期进一步收紧货币政策的压力，但不足以证明通胀问题已经结束。",
+      evidence: null,
+    },
+  ] as const;
+  for (const claim of claims) {
+    const claimId = `research-market-claim:us-cpi-2026-06:${claim.key}`;
+    await d1.batch([
+      d1.prepare(`INSERT INTO research_claims
+        (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,
+         verification_status,review_status,evidence_quote,evidence_location,effective_date,first_observed_at,last_observed_at,
+         user_notes,created_at,updated_at,deleted_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'VERIFIED','PENDING',?,?,'2026-07-14T12:30:00.000Z',?,?,?, ?,?,NULL)
+        ON CONFLICT(id) DO UPDATE SET claim_text=excluded.claim_text,normalized_claim_text=excluded.normalized_claim_text,
+         confidence=excluded.confidence,materiality=excluded.materiality,verification_status=excluded.verification_status,
+         evidence_quote=excluded.evidence_quote,evidence_location=excluded.evidence_location,last_observed_at=excluded.last_observed_at,
+         user_notes=excluded.user_notes,updated_at=excluded.updated_at,deleted_at=NULL`)
+        .bind(claimId, MARKET_HUB_COMPANY_ID, documentId, claim.text, normalizeClaimText(claim.text), claim.type, claim.topic,
+          claim.confidence, claim.materiality, claim.evidence, claim.evidence ? "BLS Table 1" : null, now, now,
+          claim.type === "INFERENCE" ? "System research interpretation; not an official BLS conclusion." : null, now, now),
+      d1.prepare(`INSERT INTO research_claim_sources
+        (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,notes,created_at,updated_at,deleted_at)
+        VALUES (?,?,?,'ORIGINAL',1,1,?,'Official BLS CPI Table 1',?,?,NULL)
+        ON CONFLICT(claim_id,document_id) DO UPDATE SET source_role='ORIGINAL',is_independent_source=1,
+         is_original_source=1,updated_at=excluded.updated_at,deleted_at=NULL`)
+        .bind(`research-market-claim-source:${claim.key}`, claimId, documentId, now, now, now),
+      d1.prepare(`INSERT INTO research_review_tasks
+        (id,company_id,document_id,claim_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,
+         priority,priority_score,status,due_at,snoozed_until,resolved_at,created_at,updated_at,deleted_at)
+        VALUES (?,?,?,?,'CLAIM_REVIEW',?,?,?,'A',?,'CRITICAL',900,'PENDING',NULL,NULL,NULL,?,?,NULL)
+        ON CONFLICT(id) DO UPDATE SET suggestion=excluded.suggestion,evidence_snapshot=excluded.evidence_snapshot,
+         materiality=excluded.materiality,updated_at=excluded.updated_at,deleted_at=NULL`)
+        .bind(`research-market-review:us-cpi-2026-06:${claim.key}`, MARKET_HUB_COMPANY_ID, documentId, claimId,
+          `审核 CPI Claim：${claim.topic}`, claim.text, claim.evidence, claim.materiality, now, now),
+    ]);
+  }
 }
 
 export function isMarketFlowDocument(tags: string[] | string | null | undefined): boolean {
@@ -169,21 +300,23 @@ export async function ensureMarketInformationFlow(asOf = new Date()): Promise<vo
   }
 
   for (const event of marketEvents) {
-    const rawText = rawEventText(event);
-    const hash = await sha256Hex(rawText);
+    const resolved = resolveMarketEvent(event, asOf);
+    const hash = await sha256Hex(resolved.rawText);
     const documentId = `research-market-event:${event.id}`;
-    const tags = JSON.stringify(["live", "market-flow", "market-scheduled", `market-${event.category.toLowerCase()}`, `importance-${event.importance.toLowerCase()}`]);
+    const tags = JSON.stringify(resolved.tags);
     await d1.prepare(`INSERT INTO research_documents
       (id,company_id,source_id,title,url,canonical_url,author,published_at,event_at,event_end_at,activity_kind,date_confidence,
        imported_at,fetched_at,raw_text,summary,document_type,source_level_snapshot,language,content_hash,external_id,
        processing_status,review_status,is_primary_source,access_mode,tags,created_at,updated_at,deleted_at)
-      VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED','CONFIRMED',1,'LINK_ONLY',?,?,?,NULL)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'COMPLETED','CONFIRMED',1,?,?,?,?,NULL)
       ON CONFLICT(id) DO UPDATE SET title=excluded.title,url=excluded.url,canonical_url=excluded.canonical_url,
-       event_at=excluded.event_at,event_end_at=excluded.event_end_at,raw_text=excluded.raw_text,summary=excluded.summary,
-       content_hash=excluded.content_hash,tags=excluded.tags,deleted_at=NULL,updated_at=excluded.updated_at`)
-      .bind(documentId, MARKET_HUB_COMPANY_ID, event.sourceId, event.title, event.sourceUrl, event.sourceUrl, event.sourceName,
-        event.eventAt, event.eventEndAt ?? null, "OTHER", "CONFIRMED", now, now, rawText, event.summary,
-        "GOVERNMENT_DOCUMENT", "A", "zh-CN", hash, `market-event:${event.id}`, tags, now, now).run();
+       published_at=excluded.published_at,event_at=excluded.event_at,event_end_at=excluded.event_end_at,
+       fetched_at=excluded.fetched_at,raw_text=excluded.raw_text,summary=excluded.summary,content_hash=excluded.content_hash,
+       access_mode=excluded.access_mode,tags=excluded.tags,deleted_at=NULL,updated_at=excluded.updated_at`)
+      .bind(documentId, MARKET_HUB_COMPANY_ID, event.sourceId, resolved.title, resolved.sourceUrl, resolved.sourceUrl, event.sourceName,
+        resolved.publishedAt, event.eventAt, event.eventEndAt ?? null, "OTHER", "CONFIRMED", now, now, resolved.rawText,
+        resolved.summary, "GOVERNMENT_DOCUMENT", "A", "en", hash, `market-event:${event.id}`, resolved.accessMode, tags, now, now).run();
+    if (resolved.cpiSnapshot) await upsertCpiClaims(documentId, resolved.cpiSnapshot, now);
   }
 
   const discoverySourceId = "research-source-market-discovery";
@@ -206,4 +339,49 @@ export async function ensureMarketInformationFlow(asOf = new Date()): Promise<vo
   await d1.prepare(`UPDATE research_documents SET deleted_at=?,updated_at=?
     WHERE company_id=? AND deleted_at IS NULL AND COALESCE(event_at,published_at,imported_at)<?`)
     .bind(now, now, MARKET_HUB_COMPANY_ID, cutoff).run();
+}
+
+export type OfficialMarketReleaseSyncResult = {
+  release: "US_CPI";
+  synced: boolean;
+  sourceUrl: string;
+  error?: string;
+};
+
+export async function syncOfficialMarketReleases(
+  asOf = new Date(),
+  fetchImpl: FetchLike = fetch,
+): Promise<OfficialMarketReleaseSyncResult[]> {
+  const release = marketEvents.find((event) => event.id === "us-cpi-2026-06")?.release;
+  if (!release || asOf.getTime() < Date.parse(release.releasedAt)) return [];
+  const result: OfficialMarketReleaseSyncResult = { release: "US_CPI", synced: false, sourceUrl: release.sourceUrl };
+  try {
+    const response = await fetchImpl(release.sourceUrl, {
+      headers: {
+        accept: "text/html,application/xhtml+xml",
+        "user-agent": "Trade Record Research contact@trade-record.local",
+      },
+    });
+    if (!response.ok) throw new Error(`BLS CPI table returned ${response.status}.`);
+    const officialText = normalizeExtractedText(extractHtmlText(await response.text()));
+    const snapshot = parseCpiReleaseText(officialText);
+    if (!snapshot || !/June 2026/i.test(snapshot.releaseLabel)) throw new Error("BLS CPI table did not contain the June 2026 release.");
+    const now = asOf.toISOString();
+    const documentId = "research-market-event:us-cpi-2026-06";
+    await getD1().prepare(`UPDATE research_documents SET raw_text=?,summary=?,content_hash=?,access_mode='FULL_TEXT',
+      fetched_at=?,updated_at=?,url=?,canonical_url=?,tags=? WHERE id=?`)
+      .bind(officialText, buildCpiReleaseSummary(snapshot), await sha256Hex(officialText), now, now, release.sourceUrl,
+        release.sourceUrl, JSON.stringify(["live", "market-flow", "market-released", "macro-cpi", "system-analyzed",
+          "market-inflation", "importance-critical"]), documentId).run();
+    await upsertCpiClaims(documentId, snapshot, now);
+    await getD1().prepare(`INSERT OR IGNORE INTO research_audit_logs
+      (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+      VALUES (?,'Document',?,'OFFICIAL_MARKET_RELEASE_SYNCED',NULL,?,'SYSTEM','official-release-ingestion',?)`)
+      .bind("research-audit:us-cpi-2026-06:official-release", documentId,
+        JSON.stringify({ sourceUrl: release.sourceUrl, releaseLabel: snapshot.releaseLabel }), now).run();
+    result.synced = true;
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : "Official CPI sync failed.";
+  }
+  return [result];
 }

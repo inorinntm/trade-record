@@ -44,7 +44,7 @@ describe("research translation provider", () => {
       translatedTitle: "季度业绩",
       translatedKeyPoints: ["收入同比增长。"],
       translatedClaims: [{ claimKey: "claim:1", translatedClaimText: "收入增长。" }],
-      provider: "OpenRouter",
+      provider: "OpenCode Zen",
       model: "test-model",
     });
     expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer server-only-key");

@@ -23,8 +23,10 @@ export async function POST(request: Request): Promise<Response> {
   }
   try {
     const input = inputSchema.parse(await request.json());
-    const provider = createResearchAiProvider({ apiKey: runtime.OPENROUTER_API_KEY, model: runtime.OPENROUTER_MODEL });
-    return Response.json(await preloadRecentResearchAi(input, provider));
+    const provider = createResearchAiProvider({ apiKey: runtime.OPENCODE_ZEN_API_KEY, model: runtime.OPENCODE_ZEN_MODEL });
+    const configuredLimit = Number(runtime.RESEARCH_AI_AUTO_DAILY_LIMIT ?? 12);
+    const dailyOperationLimit = Number.isFinite(configuredLimit) ? Math.max(1, Math.min(50, Math.trunc(configuredLimit))) : 12;
+    return Response.json(await preloadRecentResearchAi({ ...input, dailyOperationLimit }, provider));
   } catch (error) {
     if (error instanceof z.ZodError) return Response.json({ error: "Invalid AI preload request.", issues: error.issues }, { status: 400 });
     return Response.json({ error: error instanceof Error ? error.message : "AI preload failed." }, { status: 502 });

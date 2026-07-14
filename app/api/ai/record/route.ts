@@ -4,13 +4,13 @@ import { ensureDatabase } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { aiRecordJsonSchema, aiRecordSchema } from "../../../../lib/ai-record";
 
-const defaultModel = "openai/gpt-5.6-luna-pro";
+const defaultModel = "deepseek-v4-flash-free";
 
 export async function GET() {
   return Response.json({
-    configured: Boolean(env.OPENROUTER_API_KEY),
-    provider: "OpenRouter",
-    model: env.OPENROUTER_MODEL || defaultModel,
+    configured: Boolean(env.OPENCODE_ZEN_API_KEY),
+    provider: "OpenCode Zen",
+    model: env.OPENCODE_ZEN_MODEL || defaultModel,
     mode: "preview-before-write",
   });
 }
@@ -28,8 +28,8 @@ function extractOutputText(response: unknown) {
 export async function POST(request: Request) {
   try {
     await ensureDatabase();
-    if (!env.OPENROUTER_API_KEY) {
-      return Response.json({ error: "AI 尚未配置：请设置 OPENROUTER_API_KEY" }, { status: 400 });
+    if (!env.OPENCODE_ZEN_API_KEY) {
+      return Response.json({ error: "AI 尚未配置：请设置 OPENCODE_ZEN_API_KEY" }, { status: 400 });
     }
 
     const input = z.object({
@@ -45,48 +45,38 @@ export async function POST(request: Request) {
       .map((trade) => `${trade.id} | ${trade.ticker} | ${trade.strategy} | ${trade.status}`)
       .join("\n");
 
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const response = await fetch("https://opencode.ai/zen/v1/chat/completions", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-        "HTTP-Referer": "https://trade-record-journal-2026.inorinnatsume.chatgpt.site",
-        "X-OpenRouter-Title": "Trade Record",
+        authorization: `Bearer ${env.OPENCODE_ZEN_API_KEY}`,
       },
       body: JSON.stringify({
-        model: env.OPENROUTER_MODEL || defaultModel,
+        model: env.OPENCODE_ZEN_MODEL || defaultModel,
         stream: false,
-        provider: { require_parameters: true },
         messages: [
           {
             role: "system",
             content:
-              "你是个人交易日志的数据录入助手。只把用户明确表达的事实整理成记录操作；不要提供交易建议，不要猜测价格或策略。优先用 ticker 匹配下方现有 Trade ID。若策略没有明确表达，保持 Unclassified。日期必须使用给定格式。",
+              `你是个人交易日志的数据录入助手。只把用户明确表达的事实整理成记录操作；不要提供交易建议，不要猜测价格或策略。优先用 ticker 匹配下方现有 Trade ID。若策略没有明确表达，保持 Unclassified。日期必须使用给定格式。只返回符合此 JSON Schema 的 JSON：${JSON.stringify(aiRecordJsonSchema)}`,
           },
           {
             role: "user",
             content: `当前账户：${input.accountMode === "paper" ? "PAPER 模拟账户" : "LIVE 实盘账户"}\n现有交易：\n${context || "暂无"}\n\n用户输入：\n${input.text}`,
           },
         ],
-        response_format: {
-          type: "json_schema",
-          json_schema: {
-            name: "trade_record_operations",
-            strict: true,
-            schema: aiRecordJsonSchema,
-          },
-        },
+        response_format: { type: "json_object" },
       }),
     });
 
     const payload = await response.json();
     if (!response.ok) {
       const apiError = payload as { error?: { message?: string } };
-      throw new Error(apiError.error?.message || `OpenRouter API ${response.status}`);
+      throw new Error(apiError.error?.message || `OpenCode Zen API ${response.status}`);
     }
 
     const output = extractOutputText(payload);
-    if (!output) throw new Error("OpenRouter 未返回可解析内容");
+    if (!output) throw new Error("OpenCode Zen 未返回可解析内容");
     return Response.json({ preview: aiRecordSchema.parse(JSON.parse(output)) });
   } catch (error) {
     if (error instanceof z.ZodError) {

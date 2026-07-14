@@ -55,6 +55,7 @@ import {
   parseReviewSuggestion,
   selectActionableReviewTasks,
 } from "../../lib/research/review-queue";
+import { cpiMetricRows, parseCpiReleaseText } from "../../lib/research/macro-release";
 import {
   companyLabel,
   emptyResearchPayload,
@@ -241,7 +242,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
       void fetch("/api/research/ai/preload", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(provider === "market" ? { marketOnly: true, limit: 3 } : { companyId: targetCompanyId, limit: 3 }),
+        body: JSON.stringify(provider === "market" ? { marketOnly: true, limit: 2 } : { companyId: targetCompanyId, limit: 2 }),
       }).catch(() => undefined);
     } catch (error) {
       setNotice({ tone: "error", message: error instanceof Error ? error.message : "同步失败" });
@@ -601,7 +602,7 @@ function CompanyTimeline({ company, data, mutate }: { company: ResearchCompany; 
     void fetch("/api/research/ai/preload", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ companyId: company.id, limit: 3 }),
+      body: JSON.stringify({ companyId: company.id, limit: 2 }),
     }).catch(() => undefined);
   }, [company.id]);
   const companyDocuments = data.documents.filter((item) => item.companyId === company.id && isOfficialDocument(item, data));
@@ -660,7 +661,6 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
-  const autoAiDocument = useRef<string | null>(null);
   const loadDetail = useCallback(async () => {
     try {
       const response = await fetch(`/api/research/documents/${encodeURIComponent(documentId)}`, { cache: "no-store" });
@@ -680,31 +680,6 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [onClose]);
-  useEffect(() => {
-    if (!detail?.document.rawText || autoAiDocument.current === detail.document.id) return;
-    const reviewReady = (status?: string) => ["REVIEW_REQUIRED", "SUCCEEDED", "COMPLETED"].includes(status || "");
-    const hasSummary = Boolean(detail.document.summary) || detail.aiRecords.some((item) => item.taskType === "summarizeDocument" && reviewReady(item.status));
-    const hasClaims = detail.claims.length > 0 || detail.aiRecords.some((item) => item.taskType === "extractClaims" && reviewReady(item.status));
-    if (hasSummary && hasClaims) return;
-    autoAiDocument.current = detail.document.id;
-    void (async () => {
-      try {
-        const statusResponse = await fetch("/api/research/ai", { cache: "no-store" });
-        const status = await statusResponse.json() as { configured?: boolean };
-        if (!status.configured) return;
-        setActionBusy("AI");
-        for (const operation of [hasSummary ? null : "summarizeDocument", hasClaims ? null : "extractClaims"].filter(Boolean)) {
-          const response = await fetch("/api/research/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation, documentId: detail.document.id }) });
-          if (!response.ok) {
-            const result = await response.json() as { error?: string };
-            throw new Error(result.error || `${operation} 处理失败`);
-          }
-        }
-        await loadDetail();
-      } catch (caught) { setError(caught instanceof Error ? caught.message : "AI 处理失败"); }
-      finally { setActionBusy(null); }
-    })();
-  }, [detail, loadDetail]);
   const reprocessClaims = async () => {
     setActionBusy("claims");
     try {
@@ -761,14 +736,20 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
   const displaySummary = showTranslation && translation ? translation.translatedSummary : (typeof visibleSummaryOutput?.summary === "string" ? visibleSummaryOutput.summary : document?.summary);
   const displayKeyPoints = showTranslation && translationComplete ? listValue(translation?.translatedKeyPoints) : stringList(visibleSummaryOutput?.keyPoints);
   const displayText = showTranslation && translation?.translatedText ? translation.translatedText : document?.rawText;
+  const documentTags = listValue(document?.tags);
+  const cpiSnapshot = documentTags.includes("macro-cpi") && document?.rawText
+    ? parseCpiReleaseText(document.rawText)
+    : null;
+  const macroMetrics = cpiSnapshot ? cpiMetricRows(cpiSnapshot) : [];
   const toggleTranslation = () => translationComplete ? setShowTranslation((value) => !value) : void translate();
   return <div className="research-activity-drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}><aside className="research-activity-drawer" aria-modal="true" role="dialog" aria-label="Activity 详情">
     <header className="research-activity-drawer-top"><div>{document && <><span className="research-eyebrow">{activityLabels[document.activityKind || "OTHER"] || document.documentType} · {document.ticker}</span><h2>{displayTitle || "Activity"}</h2><p>{document.activityKind?.startsWith("MEDIA") ? document.author || document.sourceName || "Unknown source" : document.sourceName || document.author || "Unknown source"} · 活动 {activityDateLabel(document)} · 发布 {dateText(document.publishedAt)}</p></>}</div><button type="button" onClick={onClose} aria-label="关闭"><X/></button></header>
     {loading && !detail ? <div className="research-activity-drawer-loading"><RefreshCw className="research-spin"/>正在读取原文与研究记录…</div> : error && !detail ? <div className="research-ai-unavailable"><AlertTriangle/><span>{error}</span></div> : document && detail ? <div className="research-activity-detail-body">
       {document.dateConfidence && document.dateConfidence !== "CONFIRMED" && <div className="research-activity-date-notice"><CalendarDays/><span><b>{dateConfidenceLabels[document.dateConfidence] || document.dateConfidence}：{activityDateLabel(document)}</b><small>{document.eventEndAt ? "这是一个日期窗口，不是官方确认的单日事件。官方公告发布后，系统会用确认日期替换该占位。" : "该日期尚未获得公司或监管机构正式确认。"}</small></span></div>}
-      <div className="research-activity-detail-actions"><button type="button" className={`research-translate-primary${showTranslation ? " active" : ""}`} disabled={actionBusy === "translation"} onClick={toggleTranslation} title="翻译标题、AI 摘要、Key Points、Claims、证据和原文"><Languages/>{actionBusy === "translation" ? "整页翻译中…" : showTranslation ? "查看英文原文" : translationComplete ? "显示中文" : "一键翻译全部"}</button><button type="button" className={detail.engagement.isFavorite ? "active" : ""} disabled={actionBusy === "isFavorite"} onClick={() => void toggleEngagement("isFavorite")}><Bookmark fill={detail.engagement.isFavorite ? "currentColor" : "none"}/>收藏</button><button type="button" className={detail.engagement.isLiked ? "active" : ""} disabled={actionBusy === "isLiked"} onClick={() => void toggleEngagement("isLiked")}><Heart fill={detail.engagement.isLiked ? "currentColor" : "none"}/>喜欢</button>{document.url && <a href={document.url} target="_blank" rel="noreferrer"><ExternalLink/>{listValue(document.tags).includes("expected-event") ? "官方日历" : "原始链接"}</a>}{document.transcriptUrl && <a href={document.transcriptUrl} target="_blank" rel="noreferrer"><Quote/>Transcript / Webcast</a>}{(detail.fileUrl || document.downloadUrl) && <a href={detail.fileUrl ? `${detail.fileUrl}?download=1` : document.downloadUrl || "#"} target="_blank" rel="noreferrer"><Download/>下载材料</a>}</div>
+      <div className="research-activity-detail-actions"><button type="button" className={`research-translate-primary${showTranslation ? " active" : ""}`} disabled={actionBusy === "translation"} onClick={toggleTranslation} title="翻译标题、AI 摘要、Key Points、Claims、证据和原文"><Languages/>{actionBusy === "translation" ? "整页翻译中…" : showTranslation ? "查看英文原文" : translationComplete ? "显示中文" : "一键翻译全部"}</button><button type="button" className={detail.engagement.isFavorite ? "active" : ""} disabled={actionBusy === "isFavorite"} onClick={() => void toggleEngagement("isFavorite")}><Bookmark fill={detail.engagement.isFavorite ? "currentColor" : "none"}/>收藏</button><button type="button" className={detail.engagement.isLiked ? "active" : ""} disabled={actionBusy === "isLiked"} onClick={() => void toggleEngagement("isLiked")}><Heart fill={detail.engagement.isLiked ? "currentColor" : "none"}/>喜欢</button>{document.url && <a href={document.url} target="_blank" rel="noreferrer"><ExternalLink/>{documentTags.includes("market-released") ? "官方数据" : documentTags.includes("expected-event") || documentTags.includes("market-scheduled") ? "官方日历" : "原始链接"}</a>}{document.transcriptUrl && <a href={document.transcriptUrl} target="_blank" rel="noreferrer"><Quote/>Transcript / Webcast</a>}{(detail.fileUrl || document.downloadUrl) && <a href={detail.fileUrl ? `${detail.fileUrl}?download=1` : document.downloadUrl || "#"} target="_blank" rel="noreferrer"><Download/>下载材料</a>}</div>
       {showTranslation && translationComplete && <div className="research-translation-active"><Languages/>正在显示中文：标题、AI 摘要、Key Points、Claims、证据摘录和原文已同步切换。</div>}
-      <section className="research-activity-detail-summary"><header><div><span>AI SUMMARY</span><h3>摘要与 Key points</h3></div><div className="research-activity-summary-actions"><button type="button" className="research-translate-primary" disabled={actionBusy === "translation"} onClick={toggleTranslation}><Languages/>{actionBusy === "translation" ? "翻译中…" : showTranslation ? "查看英文" : translationComplete ? "显示中文" : "翻译摘要与 Claims"}</button>{summaryRecord && <div className="research-activity-review-jump"><small>AI 生成 · {summaryRecord.status === "REVIEW_REQUIRED" ? "等待你确认" : summaryRecord.status === "SUCCEEDED" ? "已由用户采用" : summaryRecord.status === "REJECTED" ? "已由用户拒绝" : summaryRecord.status} · {summaryRecord.model}</small>{summaryRecord.status === "REVIEW_REQUIRED" && <Link href="/research/review" onClick={onClose}>去待确认<ChevronRight size={13}/></Link>}</div>}{actionBusy === "AI" && <small><RefreshCw className="research-spin"/>AI 正在整理原文…</small>}</div></header><p>{displaySummary || "尚无摘要。没有配置 API Key 时仍可在文档页手动填写摘要。"}</p>{displayKeyPoints.length > 0 && <div className="research-key-points">{displayKeyPoints.map((point, index) => <div key={`${index}-${point}`}><b>{index + 1}</b><span>{point}</span></div>)}</div>}{stringList(visibleSummaryOutput?.uncertainties).length > 0 && <details><summary>不确定性与缺失上下文</summary>{stringList(visibleSummaryOutput?.uncertainties).map((item) => <p key={item}>{item}</p>)}</details>}</section>
+      {cpiSnapshot && <section className="research-macro-release-card"><header><div><span>OFFICIAL RELEASE</span><h3>美国 CPI 发布快照</h3></div><small>A 级来源 · BLS Table 1</small></header><div className="research-macro-metrics">{macroMetrics.map((metric) => <article key={metric.label}><span>{metric.label}</span><strong className={metric.actual < metric.consensus ? "cooler" : "hotter"}>{metric.actual > 0 ? "+" : ""}{metric.actual.toFixed(1)}%</strong><small>预期 {metric.consensus > 0 ? "+" : ""}{metric.consensus.toFixed(1)}% · 前值 {metric.previous > 0 ? "+" : ""}{metric.previous.toFixed(1)}%</small></article>)}</div><div className="research-macro-drivers"><span>能源 MoM <b>{cpiSnapshot.energyMoM.value.toFixed(1)}%</b></span><span>汽油 MoM <b>{cpiSnapshot.gasolineMoM.value.toFixed(1)}%</b></span><span>住房 MoM <b>+{cpiSnapshot.shelterMoM.value.toFixed(1)}%</b></span></div><p><b>研究解读，不是官方结论：</b> 数据全面低于预期，能源回落是 headline 的主要拖累；核心 CPI 持平且住房放缓，说明降温不只来自汽油。短期降低进一步收紧压力，但同比通胀仍高于 2% 目标。</p></section>}
+      <section className="research-activity-detail-summary"><header><div><span>{summaryRecord ? "AI SUMMARY" : documentTags.includes("system-analyzed") ? "SOURCE-BACKED SUMMARY" : "SUMMARY"}</span><h3>{summaryRecord ? "摘要与 Key points" : "官方数据摘要与研究解读"}</h3></div><div className="research-activity-summary-actions"><button type="button" className="research-translate-primary" disabled={actionBusy === "translation"} onClick={toggleTranslation}><Languages/>{actionBusy === "translation" ? "翻译中…" : showTranslation ? "查看英文" : translationComplete ? "显示中文" : "翻译摘要与 Claims"}</button>{summaryRecord && <div className="research-activity-review-jump"><small>AI 生成 · {summaryRecord.status === "REVIEW_REQUIRED" ? "等待你确认" : summaryRecord.status === "SUCCEEDED" ? "已由用户采用" : summaryRecord.status === "REJECTED" ? "已由用户拒绝" : summaryRecord.status} · {summaryRecord.model}</small>{summaryRecord.status === "REVIEW_REQUIRED" && <Link href="/research/review" onClick={onClose}>去待确认<ChevronRight size={13}/></Link>}</div>}</div></header><p>{displaySummary || "尚无摘要。没有配置 API Key 时仍可在文档页手动填写摘要。"}</p>{displayKeyPoints.length > 0 && <div className="research-key-points">{displayKeyPoints.map((point, index) => <div key={`${index}-${point}`}><b>{index + 1}</b><span>{point}</span></div>)}</div>}{stringList(visibleSummaryOutput?.uncertainties).length > 0 && <details><summary>不确定性与缺失上下文</summary>{stringList(visibleSummaryOutput?.uncertainties).map((item) => <p key={item}>{item}</p>)}</details>}</section>
       <section className="research-activity-detail-section"><header><div><span>CLAIMS</span><h3>可验证陈述</h3></div><div className="research-activity-claims-status"><button type="button" className="research-translate-primary" disabled={actionBusy === "translation"} onClick={toggleTranslation}><Languages/>{actionBusy === "translation" ? "翻译中…" : showTranslation ? "查看英文" : translationComplete ? "显示中文" : "翻译全部 Claims"}</button><small>{detail.claims.length} 条已进入研究数据 · {suggestedClaims.length} 条 AI 待确认</small>{suggestedClaims.length > 0 && <Link href="/research/review" onClick={onClose}>去待确认<ChevronRight size={13}/></Link>}{claimRecord?.errorMessage && <button type="button" onClick={() => void reprocessClaims()} disabled={actionBusy === "claims"}><RefreshCw className={actionBusy === "claims" ? "research-spin" : ""}/>{actionBusy === "claims" ? "重新生成中…" : "重新生成 Claims"}</button>}</div></header>{claimRecord?.errorMessage && <div className="research-ai-unavailable"><AlertTriangle/><span><b>上次 AI 输出未通过严格验证</b><small>{claimRecord.errorMessage}</small></span></div>}<div className="research-activity-claims">{detail.claims.map((claim) => { const translated = showTranslation ? translatedClaimsByKey.get(`claim:${claim.id}`) : undefined; return <article key={claim.id}><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality}</span><span className={`research-pill research-review-${(claim.reviewStatus || "PENDING").toLowerCase()}`}>{claim.reviewStatus}</span></div><h4>{translated?.translatedClaimText || claim.claimText}</h4>{(translated?.translatedEvidenceQuote || claim.evidenceQuote) && <blockquote>{translated?.translatedEvidenceQuote || claim.evidenceQuote}</blockquote>}</article>; })}{suggestedClaims.map((claim, index) => { const translated = showTranslation ? translatedClaimsByKey.get(`suggestion:${index}`) : undefined; return <article className="research-activity-claim-suggestion" key={`suggestion-${index}`}><div><span className={`research-pill research-claim-${String(claim.claimType || "FACT").toLowerCase()}`}>{String(claim.claimType || "FACT")}</span><span className="research-pill research-review-pending">AI 生成 · 等待确认</span></div><h4>{translated?.translatedClaimText || String(claim.claimText || "")}</h4>{Boolean(translated?.translatedEvidenceQuote || claim.evidenceQuote) && <blockquote>{translated?.translatedEvidenceQuote || String(claim.evidenceQuote)}</blockquote>}</article>; })}{detail.claims.length === 0 && suggestedClaims.length === 0 && <p className="research-activity-inline-empty">尚无 Claims；AI 未启用时可从文档页手动创建。</p>}</div></section>
       <section className="research-activity-detail-section"><header><div><span>FULL TEXT</span><h3>{document.accessMode === "LINK_ONLY" ? "来源访问" : "保存的原始内容"}</h3></div><small>{document.language || "语言未知"} · 原始内容不会被 AI 覆盖</small></header>{displayText ? <pre className="research-activity-fulltext">{displayText}</pre> : <p className="research-activity-inline-empty">此来源仅保存链接或附件。请使用上方原始链接查看完整内容。</p>}</section>
       <section className="research-activity-detail-section"><header><div><span>PERSONAL NOTES</span><h3>笔记</h3></div><small>{detail.notes.length} 条</small></header><form className="research-activity-note-form" onSubmit={addNote}><textarea name="content" required placeholder="记录你对这份材料的判断、待验证问题或后续动作…"/><button type="submit" className="research-button research-button-primary" disabled={actionBusy === "note"}>{actionBusy === "note" ? "保存中…" : "添加笔记"}</button></form><div className="research-activity-notes">{detail.notes.map((note) => <article key={note.id}><p>{note.content}</p><time>{dateText(note.createdAt)}</time></article>)}</div></section>

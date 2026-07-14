@@ -8,9 +8,10 @@ export {
 export {
   createResearchAiProvider,
   DEFAULT_RESEARCH_AI_MODEL,
-  OpenRouterResearchAiProvider,
-  type OpenRouterResearchAiConfig,
-} from "./openrouter";
+  OpenCodeZenResearchAiProvider,
+  OPENCODE_ZEN_CHAT_COMPLETIONS_URL,
+  type OpenCodeZenResearchAiConfig,
+} from "./zen";
 export {
   dedupeDailyBriefOutput,
   parseResearchAiOutput,

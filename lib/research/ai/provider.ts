@@ -24,7 +24,7 @@ export interface ResearchAiProvider {
 }
 
 export class ResearchAiDisabledError extends Error {
-  constructor(message = "Research AI is disabled. Configure OPENROUTER_API_KEY to enable review-only suggestions.") {
+  constructor(message = "Research AI is disabled. Configure OPENCODE_ZEN_API_KEY to enable review-only suggestions.") {
     super(message);
     this.name = "ResearchAiDisabledError";
   }

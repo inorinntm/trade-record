@@ -15,6 +15,7 @@ import {
   ensureMarketInformationFlow,
   isImportantMarketHeadline,
   MARKET_HUB_COMPANY_ID,
+  syncOfficialMarketReleases,
 } from "./market-flow";
 
 export type ResearchSyncProvider = "SEC" | "IR" | "MEDIA";
@@ -731,13 +732,20 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
   return { ok: runs.every((run) => run.status === "SUCCEEDED" || run.status === "PARTIAL"), runs };
 }
 
-export async function runMarketResearchSync(options: ResearchSyncOptions = {}): Promise<{ ok: boolean; runs: ResearchSyncRunResult[] }> {
+export async function runMarketResearchSync(options: ResearchSyncOptions = {}): Promise<{
+  ok: boolean;
+  runs: ResearchSyncRunResult[];
+  officialReleases: Awaited<ReturnType<typeof syncOfficialMarketReleases>>;
+}> {
   await ensureResearchDatabase();
-  await ensureMarketInformationFlow(options.now?.() ?? new Date());
-  return runResearchSync({ provider: "MEDIA", companyId: MARKET_HUB_COMPANY_ID }, {
+  const now = options.now?.() ?? new Date();
+  await ensureMarketInformationFlow(now);
+  const officialReleases = await syncOfficialMarketReleases(now, options.fetchImpl);
+  const result = await runResearchSync({ provider: "MEDIA", companyId: MARKET_HUB_COMPANY_ID }, {
     ...options,
     maxDocuments: options.maxDocuments ?? 6,
   });
+  return { ...result, officialReleases };
 }
 
 export async function getResearchSyncStatus(secUserAgentConfigured: boolean): Promise<{

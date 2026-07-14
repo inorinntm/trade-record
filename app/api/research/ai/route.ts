@@ -23,8 +23,8 @@ function runtimeVariables(): Record<string, string | undefined> {
 function providerFromEnvironment() {
   const variables = runtimeVariables();
   return createResearchAiProvider({
-    apiKey: variables.OPENROUTER_API_KEY,
-    model: variables.OPENROUTER_MODEL,
+    apiKey: variables.OPENCODE_ZEN_API_KEY,
+    model: variables.OPENCODE_ZEN_MODEL,
   });
 }
 
@@ -46,7 +46,7 @@ export async function POST(request: Request): Promise<Response> {
   const provider = providerFromEnvironment();
   if (!provider.configured) {
     return Response.json({
-      error: "Research AI is disabled. Configure OPENROUTER_API_KEY to enable review-only suggestions; manual research remains available.",
+      error: "Research AI is disabled. Configure OPENCODE_ZEN_API_KEY to enable review-only suggestions; manual research remains available.",
       code: "RESEARCH_AI_DISABLED",
     }, { status: 400 });
   }

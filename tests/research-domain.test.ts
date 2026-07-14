@@ -14,6 +14,7 @@ import {
   curateCurrentResearchDocuments,
   sortResearchDocumentsNewestFirst,
 } from "../lib/research/document-curation";
+import { selectActionableReviewTasks } from "../lib/research/review-queue";
 
 describe("research action validation", () => {
   it("accepts bounded source-level changes and requires at least one changed dimension", () => {
@@ -131,5 +132,18 @@ describe("current research document curation", () => {
       { ...base, id: "favorite", title: "Old but important to me", sourceLevel: "E", publishedAt: "2020-01-01T00:00:00Z", isFavorite: true },
     ], new Date("2026-07-14T12:00:00Z"));
     expect(curated[0]).toMatchObject({ document: { id: "favorite" }, reason: "你已收藏" });
+  });
+});
+
+describe("actionable research review count", () => {
+  it("does not count legacy import tasks that the queue does not display", () => {
+    const current = new Set(["current-document"]);
+    const selected = selectActionableReviewTasks([
+      { id: "legacy-summary", documentId: "current-document", taskType: "SUMMARY_REVIEW", suggestion: "source excerpt", status: "PENDING", priorityScore: 500 },
+      { id: "old-duplicate", documentId: "old-document", taskType: "DUPLICATE_REVIEW", suggestion: "duplicate", status: "PENDING", priorityScore: 500 },
+      { id: "ai-summary", documentId: "current-document", taskType: "SUMMARY_REVIEW", suggestion: JSON.stringify({ summary: "Useful summary", keyPoints: [] }), status: "PENDING", priorityScore: 300 },
+      { id: "manual-claim", documentId: "current-document", claimId: "claim-1", taskType: "CLAIM_REVIEW", status: "PENDING", priorityScore: 800 },
+    ], current, { now: new Date("2026-07-14T12:00:00Z") });
+    expect(selected.map((item) => item.id)).toEqual(["manual-claim", "ai-summary"]);
   });
 });

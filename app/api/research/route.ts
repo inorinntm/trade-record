@@ -39,8 +39,9 @@ import {
   extractClaimsOutputSchema,
   summarizeDocumentOutputSchema,
 } from "../../../lib/research/ai/schemas";
+import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
+import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
 
-const activeTaskStatuses = new Set(["PENDING", "IN_PROGRESS", "SNOOZED"]);
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
 
 function nowIso() { return new Date().toISOString(); }
@@ -121,7 +122,15 @@ async function readResearchState() {
     rawTextPreview: rawText.slice(0, 4_000),
     rawTextLength: rawText.length,
   }));
-  const reviewTasks = rawReviewTasks.map((task) => ({
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
+  const favoriteDocumentIds = new Set(documentEngagements.filter((item) => item.isFavorite).map((item) => item.documentId));
+  const currentDocumentIds = new Set(curateCurrentResearchDocuments(rawDocuments.map((document) => ({
+    ...document,
+    sourceLevel: document.sourceLevelSnapshot ?? sourceById.get(document.sourceId)?.credibilityLevel ?? "C",
+    isFavorite: favoriteDocumentIds.has(document.id),
+  }))).map((item) => item.document.id));
+  const actionableReviewTaskRows = selectActionableReviewTasks(rawReviewTasks, currentDocumentIds);
+  const reviewTasks = actionableReviewTaskRows.map((task) => ({
     ...task,
     aiSuggestion: task.suggestion,
     evidence: task.evidenceSnapshot,
@@ -169,7 +178,7 @@ async function readResearchState() {
     generatedAt: end.toISOString(), windowStart: windowStart.toISOString(),
     metrics: {
       companies: companies.length, documents: rawDocuments.length, claims: claims.length,
-      pendingReviews: rawReviewTasks.filter((task) => activeTaskStatuses.has(task.status)).length,
+      pendingReviews: actionableReviewTaskRows.length,
       upcomingCatalysts: catalysts.filter((item) => item.status === "UPCOMING" && item.expectedDate && new Date(item.expectedDate) <= upcomingLimit).length,
       failedFetchRuns: fetchRuns.filter((run) => ["FAILED", "RATE_LIMITED"].includes(run.status)).length,
     },

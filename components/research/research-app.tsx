@@ -51,6 +51,10 @@ import {
   sortResearchDocumentsNewestFirst,
 } from "../../lib/research/document-curation";
 import {
+  parseReviewSuggestion,
+  selectActionableReviewTasks,
+} from "../../lib/research/review-queue";
+import {
   companyLabel,
   emptyResearchPayload,
   listValue,
@@ -127,15 +131,6 @@ function sourceLevel(document: ResearchDocument, sources: ResearchSource[]): Sou
   return document.sourceLevelSnapshot || sources.find((item) => item.id === document.sourceId)?.credibilityLevel || "C";
 }
 
-function activeReviewTasks(data: ResearchPayload): ResearchReviewTask[] {
-  const now = Date.now();
-  return data.reviewTasks.filter((task) => {
-    if (!task.status || ["PENDING", "IN_PROGRESS", "ACTIVE"].includes(task.status)) return true;
-    if (task.status !== "SNOOZED") return false;
-    return !task.snoozedUntil || new Date(task.snoozedUntil).getTime() <= now;
-  });
-}
-
 function actionableReviewTasks(data: ResearchPayload, companyId?: string): ResearchReviewTask[] {
   const favoriteIds = new Set(data.documentEngagements.filter((item) => item.isFavorite).map((item) => item.documentId));
   const currentDocumentIds = new Set(curateCurrentResearchDocuments(data.documents.map((document) => ({
@@ -143,16 +138,7 @@ function actionableReviewTasks(data: ResearchPayload, companyId?: string): Resea
     sourceLevel: sourceLevel(document, data.sources),
     isFavorite: favoriteIds.has(document.id),
   }))).map((item) => item.document.id));
-  return activeReviewTasks(data).filter((task) => {
-    if (companyId && task.companyId !== companyId) return false;
-    const parsed = parseReviewSuggestion(task.aiSuggestion);
-    const structuredSummary = typeof parsed?.summary === "string";
-    const structuredClaims = Array.isArray(parsed?.claims);
-    if (task.documentId && !currentDocumentIds.has(task.documentId) && !structuredSummary && !structuredClaims && !task.claimId) return false;
-    if (task.taskType === "SUMMARY_REVIEW") return structuredSummary;
-    if (task.taskType === "CLAIM_REVIEW") return Boolean(task.claimId) || structuredClaims;
-    return true;
-  }).sort((a, b) => (b.priorityScore ?? 0) - (a.priorityScore ?? 0) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  return selectActionableReviewTasks(data.reviewTasks, currentDocumentIds, { companyId });
 }
 
 function companyFor(companyId: string | null | undefined, companies: ResearchCompany[]): ResearchCompany | undefined {
@@ -253,7 +239,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   return <div className="research-shell">
     <aside className={`research-sidebar ${mobileNav ? "research-sidebar-open" : ""}`}>
       <Link className="research-brand" href="/research"><span className="research-brand-mark">RI</span><span><b>Research Intelligence</b><small>Verified information flow</small></span></Link>
-      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => <Link key={key} href={href} className={view === key || (view === "company" && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{key === "review" && data.reviewTasks.filter((item) => !item.status || ["PENDING", "ACTIVE"].includes(item.status)).length > 0 && <em>{data.reviewTasks.filter((item) => !item.status || ["PENDING", "ACTIVE"].includes(item.status)).length}</em>}</Link>)}</nav>
+      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const reviewCount = key === "review" ? actionableReviewTasks(data).length : 0; return <Link key={key} href={href} className={view === key || (view === "company" && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{reviewCount > 0 && <em>{reviewCount}</em>}</Link>; })}</nav>
       <div className="research-sidebar-status"><span className={`research-live-dot ${latestRun?.status === "FAILED" ? "research-live-dot-error" : ""}`}/><div><b>Live source pipeline</b><small>{relativeFreshness(freshestAt)}</small></div></div>
       <Link className="research-back-link" href="/"><ArrowLeft size={16}/>返回 Trade Record</Link>
     </aside>
@@ -770,16 +756,6 @@ const reviewTaskLabels: Record<string, { label: string; action: string; explanat
   FAILED_PROCESSING: { label: "处理失败", action: "标记已处理", explanation: "检查失败原因后关闭任务，原文仍然保留。" },
 };
 
-function parseReviewSuggestion(value?: string | null): Record<string, unknown> | null {
-  if (!value) return null;
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-  } catch {
-    return null;
-  }
-}
-
 function ReviewSuggestionPreview({ task }: { task: ResearchReviewTask }) {
   const parsed = parseReviewSuggestion(task.aiSuggestion);
   const summary = typeof parsed?.summary === "string" ? parsed.summary : null;
@@ -791,8 +767,7 @@ function ReviewSuggestionPreview({ task }: { task: ResearchReviewTask }) {
 
 function ReviewView({ data, mutate }: { data: ResearchPayload; mutate: ResearchMutation }) {
   const tasks = actionableReviewTasks(data);
-  const hiddenCount = Math.max(0, activeReviewTasks(data).length - tasks.length);
-  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">YOU DECIDE WHAT BECOMES RESEARCH</span><h2>待确认</h2><p>这里不是让你检查 AI 有没有“答对题”，而是决定 AI 建议是否可以进入正式研究数据。</p></div><div className="research-review-summary"><b>{tasks.length}</b><span>项等待决定</span></div></section><section className="research-review-how"><article><b>1</b><div><strong>AI 先提出建议</strong><p>摘要、Claims 或关系仍是草稿，不会自动改变 Thesis。</p></div></article><ChevronRight/><article><b>2</b><div><strong>你核对原文证据</strong><p>重点检查数字、日期、FACT 类型和逐字引用。</p></div></article><ChevronRight/><article><b>3</b><div><strong>采用、拒绝或稍后</strong><p>采用才写入正式数据；拒绝不删除原始文档。</p></div></article></section>{hiddenCount > 0 && <div className="research-review-hidden"><LibraryBig size={15}/><span>已自动收起 {hiddenCount} 项旧文档、例行导入或非结构化待办，避免它们占满你的工作台。</span></div>}<div className="research-review-priority"><span><i className="research-priority-critical"/>A级 Critical 最先</span><span><i className="research-priority-conflict"/>冲突 / 纠正其次</span><span><i className="research-priority-normal"/>普通建议最后</span></div>{tasks.length ? <div className="research-review-list">{tasks.map((task) => { const claim = data.claims.find((item) => item.id === (task.claimId || task.entityId)); const document = data.documents.find((item) => item.id === (task.documentId || (task.entityType === "DOCUMENT" ? task.entityId : null))); const config = reviewTaskLabels[task.taskType || ""] || { label: "研究建议待确认", action: "标记已处理", explanation: "确认后关闭这项待办；原始记录保持不变。" }; return <article key={task.id}><div className="research-review-rank"><b>{task.priority || "—"}</b><span>优先级</span></div><div className="research-review-body"><header><div><span className="research-pill">{config.label}</span>{task.sourceLevel && <SourceBadge level={task.sourceLevel}/>} {task.materiality && <span className={`research-pill research-material-${task.materiality.toLowerCase()}`}>{task.materiality}</span>}</div><time>{dateText(task.createdAt)}</time></header><h3>{document?.title || claim?.claimText || task.title || "待确认研究项目"}</h3><p className="research-review-explanation">{config.explanation}</p><ReviewSuggestionPreview task={task}/>{(task.evidence || claim?.evidenceQuote) && <details className="research-review-evidence"><summary>查看原始证据</summary><blockquote className="research-evidence"><Quote size={15}/><p>{task.evidence || claim?.evidenceQuote}</p></blockquote></details>}<footer><span>{companyFor(task.companyId || claim?.companyId, data.companies)?.ticker || "GLOBAL"} · 尚未采用</span><div><button className="research-button research-button-quiet" onClick={() => void mutate("reviewTask", { id: task.id, status: "SNOOZED" }, "已移到稍后处理；研究数据未改变")}>稍后再看</button><button className="research-button research-button-quiet" onClick={() => void mutate("reviewTask", { id: task.id, status: "REJECTED" }, "建议已拒绝；原始文档仍保留")}>拒绝建议</button><button className="research-button research-button-primary" onClick={() => void mutate("reviewTask", { id: task.id, status: "CONFIRMED" }, `${config.action}成功`) }><Check size={14}/>{config.action}</button></div></footer></div></article>; })}</div> : <ResearchEmptyPage icon={<CheckCircle2/>} title="没有需要你决定的事项" text="新的 AI 摘要、Claims、重复候选或冲突会在这里等待；没有待办时，AI 不会偷偷修改研究数据。"/>}</div>;
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">YOU DECIDE WHAT BECOMES RESEARCH</span><h2>待确认</h2><p>这里不是让你检查 AI 有没有“答对题”，而是决定 AI 建议是否可以进入正式研究数据。</p></div><div className="research-review-summary"><b>{tasks.length}</b><span>项等待决定</span></div></section><section className="research-review-how"><article><b>1</b><div><strong>AI 先提出建议</strong><p>摘要、Claims 或关系仍是草稿，不会自动改变 Thesis。</p></div></article><ChevronRight/><article><b>2</b><div><strong>你核对原文证据</strong><p>重点检查数字、日期、FACT 类型和逐字引用。</p></div></article><ChevronRight/><article><b>3</b><div><strong>采用、拒绝或稍后</strong><p>采用才写入正式数据；拒绝不删除原始文档。</p></div></article></section><div className="research-review-priority"><span><i className="research-priority-critical"/>A级 Critical 最先</span><span><i className="research-priority-conflict"/>冲突 / 纠正其次</span><span><i className="research-priority-normal"/>普通建议最后</span></div>{tasks.length ? <div className="research-review-list">{tasks.map((task) => { const claim = data.claims.find((item) => item.id === (task.claimId || task.entityId)); const document = data.documents.find((item) => item.id === (task.documentId || (task.entityType === "DOCUMENT" ? task.entityId : null))); const config = reviewTaskLabels[task.taskType || ""] || { label: "研究建议待确认", action: "标记已处理", explanation: "确认后关闭这项待办；原始记录保持不变。" }; return <article key={task.id}><div className="research-review-rank"><b>{task.priority || "—"}</b><span>优先级</span></div><div className="research-review-body"><header><div><span className="research-pill">{config.label}</span>{task.sourceLevel && <SourceBadge level={task.sourceLevel}/>} {task.materiality && <span className={`research-pill research-material-${task.materiality.toLowerCase()}`}>{task.materiality}</span>}</div><time>{dateText(task.createdAt)}</time></header><h3>{document?.title || claim?.claimText || task.title || "待确认研究项目"}</h3><p className="research-review-explanation">{config.explanation}</p><ReviewSuggestionPreview task={task}/>{(task.evidence || claim?.evidenceQuote) && <details className="research-review-evidence"><summary>查看原始证据</summary><blockquote className="research-evidence"><Quote size={15}/><p>{task.evidence || claim?.evidenceQuote}</p></blockquote></details>}<footer><span>{companyFor(task.companyId || claim?.companyId, data.companies)?.ticker || "GLOBAL"} · 尚未采用</span><div><button className="research-button research-button-quiet" onClick={() => void mutate("reviewTask", { id: task.id, status: "SNOOZED" }, "已移到稍后处理；研究数据未改变")}>稍后再看</button><button className="research-button research-button-quiet" onClick={() => void mutate("reviewTask", { id: task.id, status: "REJECTED" }, "建议已拒绝；原始文档仍保留")}>拒绝建议</button><button className="research-button research-button-primary" onClick={() => void mutate("reviewTask", { id: task.id, status: "CONFIRMED" }, `${config.action}成功`) }><Check size={14}/>{config.action}</button></div></footer></div></article>; })}</div> : <ResearchEmptyPage icon={<CheckCircle2/>} title="没有需要你决定的事项" text="新的 AI 摘要、Claims、重复候选或冲突会在这里等待；没有待办时，AI 不会偷偷修改研究数据。"/>}</div>;
 }
 
 type GlobalSearchResult = { id: string; kind: "Companies" | "Sources" | "Documents" | "Claims" | "Catalysts" | "Risks" | "Notes"; title: string; snippet: string; companyId?: string | null; meta?: string; href?: string; originalUrl?: string | null };

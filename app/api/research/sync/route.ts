@@ -18,16 +18,16 @@ function isLocalHostname(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
 
-function canSynchronize(request: Request, secret: string | undefined): boolean {
-  if (secret) {
-    const authorization = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
-    return request.headers.get("x-research-sync-secret") === secret || authorization === secret;
-  }
+export function canSynchronize(request: Request, secret: string | undefined): boolean {
   const requestUrl = new URL(request.url);
   if (isLocalHostname(requestUrl.hostname)) return true;
   const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try { return new URL(origin).origin === requestUrl.origin; } catch { return false; }
+  if (origin) {
+    try { if (new URL(origin).origin === requestUrl.origin) return true; } catch { /* fall through to scheduled-secret auth */ }
+  }
+  if (!secret) return false;
+  const authorization = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+  return request.headers.get("x-research-sync-secret") === secret || authorization === secret;
 }
 
 function errorResponse(error: unknown): Response {

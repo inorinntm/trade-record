@@ -103,7 +103,7 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
-import { POST } from "../app/api/research/sync/route";
+import { canSynchronize, POST } from "../app/api/research/sync/route";
 import { runResearchSync } from "../lib/research/ingestion";
 
 describe("SEC ingestion preflight failure persistence", () => {
@@ -170,5 +170,28 @@ describe("SEC ingestion preflight failure persistence", () => {
     });
     expect(fixtures.state.runs).toHaveLength(1);
     expect(fixtures.state.runs[0]?.status).toBe("FAILED");
+  });
+});
+
+describe("research sync authorization", () => {
+  it("allows a signed-in same-origin browser request even when a scheduler secret exists", () => {
+    const request = new Request("https://private.example.com/api/research/sync", {
+      method: "POST",
+      headers: { origin: "https://private.example.com" },
+    });
+    expect(canSynchronize(request, "scheduler-only-secret")).toBe(true);
+  });
+
+  it("keeps cross-origin requests blocked and permits secret-authenticated schedulers", () => {
+    const crossOrigin = new Request("https://private.example.com/api/research/sync", {
+      method: "POST",
+      headers: { origin: "https://attacker.example.net" },
+    });
+    const scheduler = new Request("https://private.example.com/api/research/sync", {
+      method: "POST",
+      headers: { authorization: "Bearer scheduler-only-secret" },
+    });
+    expect(canSynchronize(crossOrigin, "scheduler-only-secret")).toBe(false);
+    expect(canSynchronize(scheduler, "scheduler-only-secret")).toBe(true);
   });
 });

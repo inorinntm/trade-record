@@ -10,6 +10,10 @@ import {
   validateFactEvidence,
 } from "../lib/research/domain";
 import { researchActionSchema } from "../lib/research/validation";
+import {
+  curateCurrentResearchDocuments,
+  sortResearchDocumentsNewestFirst,
+} from "../lib/research/document-curation";
 
 describe("research action validation", () => {
   it("accepts bounded source-level changes and requires at least one changed dimension", () => {
@@ -96,5 +100,36 @@ describe("research queue and Daily Brief", () => {
       { id: "noise", itemType: "REVIEW_REQUIRED", entityType: "ReviewTask", entityId: "noise", headline: "noise", occurredAt: "2026-07-14T10:00:00Z", isMeaningfulChange: false },
     ], end);
     expect(result.map((item) => item.id)).toEqual(["primary"]);
+  });
+});
+
+describe("current research document curation", () => {
+  const base = { companyId: "nvda", sourceLevel: "A" as const, isPrimarySource: true };
+
+  it("sorts by published time rather than import time", () => {
+    const sorted = sortResearchDocumentsNewestFirst([
+      { ...base, id: "old", title: "Old", publishedAt: "2026-01-01T00:00:00Z", importedAt: "2026-07-14T00:00:00Z" },
+      { ...base, id: "new", title: "New", publishedAt: "2026-07-10T00:00:00Z", importedAt: "2026-07-10T00:00:00Z" },
+    ]);
+    expect(sorted.map((item) => item.id)).toEqual(["new", "old"]);
+  });
+
+  it("keeps current investor essentials while hiding routine, stale, duplicate, and low-confidence noise", () => {
+    const curated = curateCurrentResearchDocuments([
+      { ...base, id: "10k", title: "Form 10-K", documentType: "FILING", publishedAt: "2026-02-20T00:00:00Z" },
+      { ...base, id: "earnings", title: "Q1 Financial Results", documentType: "EARNINGS_RELEASE", publishedAt: "2026-05-20T00:00:00Z" },
+      { ...base, id: "form4", title: "Form 4 - Statement of Changes in Beneficial Ownership", documentType: "FILING", publishedAt: "2026-07-13T00:00:00Z" },
+      { ...base, id: "stale-release", title: "Old product release", documentType: "PRESS_RELEASE", publishedAt: "2025-01-01T00:00:00Z" },
+      { ...base, id: "duplicate", title: "Repeated report", documentType: "PRESS_RELEASE", publishedAt: "2026-07-12T00:00:00Z", originalSourceDocumentId: "earnings", isPrimarySource: false },
+      { ...base, id: "sns", title: "SNS rumor", sourceLevel: "D", documentType: "SNS_POST", publishedAt: "2026-07-14T00:00:00Z", isPrimarySource: false },
+    ], new Date("2026-07-14T12:00:00Z"));
+    expect(curated.map((item) => item.document.id)).toEqual(["earnings", "10k"]);
+  });
+
+  it("always keeps a user-favorited document in the current reading list", () => {
+    const curated = curateCurrentResearchDocuments([
+      { ...base, id: "favorite", title: "Old but important to me", sourceLevel: "E", publishedAt: "2020-01-01T00:00:00Z", isFavorite: true },
+    ], new Date("2026-07-14T12:00:00Z"));
+    expect(curated[0]).toMatchObject({ document: { id: "favorite" }, reason: "你已收藏" });
   });
 });

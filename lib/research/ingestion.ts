@@ -423,7 +423,6 @@ async function persistDocument(input: PersistedDocumentInput): Promise<"imported
   const indexed = utf8Prefix(input.text, MAX_INDEXED_TEXT_BYTES);
   const chunks = chunkResearchText(indexed.text);
   const documentId = crypto.randomUUID();
-  const reviewId = crypto.randomUUID();
   const tags = [...input.tags, ...(indexed.truncated ? ["text-truncated"] : [])];
   const rawText = chunks[0] ?? input.summary ?? "";
   const firstStatements: D1PreparedStatement[] = [];
@@ -444,19 +443,20 @@ async function persistDocument(input: PersistedDocumentInput): Promise<"imported
         null, duplicateGroupId, "UNPROCESSED", "PENDING", input.isPrimarySource ? 1 : 0, input.rawObjectKey, input.previewImageUrl,
         input.transcriptUrl, input.downloadUrl, input.accessMode, input.mimeType, input.rawBytes.byteLength, input.etag, input.lastModified,
         JSON.stringify(tags), input.fetchedAt, input.fetchedAt),
-    d1.prepare(`INSERT INTO research_review_tasks
-      (id,company_id,document_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,priority,priority_score,status,
-       due_at,snoozed_until,resolved_at,created_at,updated_at,deleted_at)
-      VALUES (?,?,?,?,?,?,?,?,?,'HIGH',80,'PENDING',NULL,NULL,NULL,?,?,NULL)`)
-      .bind(reviewId, input.companyId, documentId, exactDuplicate ? "DUPLICATE_REVIEW" : "SUMMARY_REVIEW",
-        exactDuplicate ? "Review imported duplicate and provenance" : "Review newly imported primary-source document",
-        input.summary, rawText.slice(0, 2_000), input.sourceLevel, null, input.fetchedAt, input.fetchedAt),
     d1.prepare(`INSERT INTO research_audit_logs
       (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at) VALUES (?,?,?,?,NULL,?,'SYSTEM','live-ingestion',?)`)
       .bind(crypto.randomUUID(), "Document", documentId, "LIVE_IMPORTED", JSON.stringify({
         externalId: input.externalId, contentHash: input.contentHash, rawObjectKey: input.rawObjectKey,
       }), input.fetchedAt),
   );
+  if (exactDuplicate) {
+    firstStatements.push(d1.prepare(`INSERT INTO research_review_tasks
+      (id,company_id,document_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,priority,priority_score,status,
+       due_at,snoozed_until,resolved_at,created_at,updated_at,deleted_at)
+      VALUES (?,?,?,?,?,?,?,?,?,'HIGH',80,'PENDING',NULL,NULL,NULL,?,?,NULL)`)
+      .bind(crypto.randomUUID(), input.companyId, documentId, "DUPLICATE_REVIEW", "Review imported duplicate and provenance",
+        input.summary, rawText.slice(0, 2_000), input.sourceLevel, null, input.fetchedAt, input.fetchedAt));
+  }
 
   try {
     await d1.batch(firstStatements);

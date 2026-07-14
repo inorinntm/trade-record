@@ -219,6 +219,7 @@ export type ResearchReviewTask = {
   documentId?: string | null;
   title?: string | null;
   priority?: number | string;
+  priorityScore?: number;
   status?: string;
   sourceLevel?: SourceLevel | null;
   materiality?: Materiality | null;

@@ -35,6 +35,10 @@ import {
 import type { DailyBriefCandidate } from "../../../lib/research/domain";
 import type { CredibilityLevel, Materiality } from "../../../lib/research/types";
 import { researchActionSchema, type ResearchAction } from "../../../lib/research/validation";
+import {
+  extractClaimsOutputSchema,
+  summarizeDocumentOutputSchema,
+} from "../../../lib/research/ai/schemas";
 
 const activeTaskStatuses = new Set(["PENDING", "IN_PROGRESS", "SNOOZED"]);
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
@@ -352,15 +356,102 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
 
   if (body.action === "reviewTask") {
     const input = body.data;
-    const old = await one<Record<string, unknown>>(d1, "SELECT * FROM research_review_tasks WHERE id=? AND deleted_at IS NULL", input.id);
+    const old = await one<{
+      id: string;
+      companyId: string;
+      documentId: string | null;
+      claimId: string | null;
+      taskType: string;
+      suggestion: string | null;
+      status: string;
+    }>(d1, `SELECT id,company_id AS companyId,document_id AS documentId,claim_id AS claimId,
+      task_type AS taskType,suggestion,status FROM research_review_tasks WHERE id=? AND deleted_at IS NULL`, input.id);
     if (!old) throw new Error("Review task not found.");
     const resolvedAt = finalTaskStatuses.has(input.status) ? now : null;
-    await d1.batch([
+    const statements: D1PreparedStatement[] = [
       d1.prepare("UPDATE research_review_tasks SET status=?,snoozed_until=?,resolved_at=?,updated_at=? WHERE id=?")
         .bind(input.status, input.status === "SNOOZED" ? iso(input.snoozedUntil) ?? new Date(Date.now() + 3 * 86_400_000).toISOString() : null, resolvedAt, now, input.id),
       auditStatement(d1, "ReviewTask", input.id, input.status, old, { status: input.status, resolvedAt }),
-    ]);
-    return ok({ id: input.id, status: input.status });
+    ];
+    let appliedItems = 0;
+
+    if (old.claimId && (input.status === "CONFIRMED" || input.status === "REJECTED")) {
+      const reviewStatus = input.status;
+      statements.push(
+        d1.prepare("UPDATE research_claims SET review_status=?,updated_at=? WHERE id=? AND deleted_at IS NULL")
+          .bind(reviewStatus, now, old.claimId),
+        auditStatement(d1, "Claim", old.claimId, reviewStatus === "CONFIRMED" ? "CONFIRMED_FROM_QUEUE" : "REJECTED_FROM_QUEUE", null, { reviewStatus }),
+      );
+      appliedItems = 1;
+    }
+
+    if (old.documentId && old.taskType === "SUMMARY_REVIEW" && input.status === "CONFIRMED") {
+      let acceptedSummary: string | null = null;
+      if (old.suggestion) {
+        try {
+          const parsed = summarizeDocumentOutputSchema.safeParse(JSON.parse(old.suggestion));
+          if (parsed.success) acceptedSummary = parsed.data.summary;
+        } catch {
+          if (!old.suggestion.startsWith("Review ")) acceptedSummary = old.suggestion.trim();
+        }
+      }
+      statements.push(
+        d1.prepare(`UPDATE research_documents SET summary=COALESCE(?,summary),processing_status='COMPLETED',
+          review_status='CONFIRMED',updated_at=? WHERE id=? AND deleted_at IS NULL`)
+          .bind(acceptedSummary, now, old.documentId),
+        auditStatement(d1, "Document", old.documentId, "SUMMARY_ACCEPTED", null, { summary: acceptedSummary, reviewTaskId: old.id }),
+      );
+      appliedItems = acceptedSummary ? 1 : 0;
+    }
+
+    if (old.documentId && old.taskType === "CLAIM_REVIEW" && !old.claimId && input.status === "CONFIRMED" && old.suggestion) {
+      const parsed = extractClaimsOutputSchema.safeParse(JSON.parse(old.suggestion));
+      if (!parsed.success) throw new Error("Claim suggestion is no longer valid; please reprocess the document.");
+      const document = await one<{
+        companyId: string;
+        rawText: string;
+        isPrimarySource: number;
+        sourceType: string;
+      }>(d1, `SELECT d.company_id AS companyId,d.raw_text AS rawText,d.is_primary_source AS isPrimarySource,
+        s.source_type AS sourceType FROM research_documents d JOIN research_sources s ON s.id=d.source_id
+        WHERE d.id=? AND d.deleted_at IS NULL`, old.documentId);
+      if (!document) throw new Error("Research document not found.");
+      for (const suggestion of parsed.data.claims) {
+        assertFactEvidence({ claimType: suggestion.claimType, evidenceQuote: suggestion.evidenceQuote, rawText: document.rawText });
+        const normalized = normalizeClaimText(suggestion.claimText);
+        const duplicate = await one<{ id: string }>(d1, "SELECT id FROM research_claims WHERE document_id=? AND normalized_claim_text=? AND deleted_at IS NULL LIMIT 1", old.documentId, normalized);
+        if (duplicate) continue;
+        const claimId = id();
+        const original = Boolean(document.isPrimarySource);
+        const sourceRole = original ? "ORIGINAL" : document.sourceType === "SNS" ? "COMMENTARY" : "SECONDARY_REPORT";
+        statements.push(
+          d1.prepare(`INSERT INTO research_claims
+            (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,verification_status,
+             review_status,evidence_quote,evidence_location,first_observed_at,last_observed_at,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,'UNVERIFIED','CONFIRMED',?,?,?,?,?,?,?)`)
+            .bind(claimId, document.companyId, old.documentId, suggestion.claimText, normalized, suggestion.claimType,
+              suggestion.topic, suggestion.confidence, suggestion.materiality, suggestion.evidenceQuote, suggestion.evidenceLocation,
+              now, now, now, now),
+          d1.prepare(`INSERT INTO research_claim_sources
+            (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)`)
+            .bind(id(), claimId, old.documentId, sourceRole, original ? 1 : 0, original ? 1 : 0, now, now, now),
+          auditStatement(d1, "Claim", claimId, "AI_SUGGESTION_ACCEPTED", null, {
+            reviewTaskId: old.id, claimText: suggestion.claimText, claimType: suggestion.claimType,
+          }),
+        );
+        appliedItems += 1;
+      }
+      statements.push(d1.prepare("UPDATE research_documents SET processing_status='COMPLETED',updated_at=? WHERE id=?").bind(now, old.documentId));
+    }
+
+    if (old.documentId && old.suggestion && finalTaskStatuses.has(input.status)) {
+      statements.push(d1.prepare(`UPDATE research_ai_processing_records SET status=?,reviewed_at=?,reviewed_by_user=1
+        WHERE document_id=? AND parsed_output=? AND status='REVIEW_REQUIRED'`)
+        .bind(input.status === "REJECTED" ? "REJECTED" : "SUCCEEDED", now, old.documentId, old.suggestion));
+    }
+    await d1.batch(statements);
+    return ok({ id: input.id, status: input.status, appliedItems });
   }
 
   if (body.action === "softDelete" || body.action === "restore") {
@@ -542,18 +633,19 @@ export async function POST(request: Request) {
       const documentId = id();
       const duplicateGroupId = duplicate?.duplicateGroupId ?? (duplicate ? `hash:${contentHash.slice(0, 20)}` : null);
       const sourceLevel = input.sourceLevelSnapshot ?? source.credibilityLevel;
-      const score = calculateReviewPriority({ taskType: duplicate ? "DUPLICATE_REVIEW" : "SUMMARY_REVIEW", sourceLevel });
-      const taskId = id();
       const statements: D1PreparedStatement[] = [
         d1.prepare(`INSERT INTO research_documents
           (id,company_id,source_id,feed_subscription_id,title,url,canonical_url,author,published_at,event_at,event_end_at,activity_kind,date_confidence,imported_at,fetched_at,raw_text,summary,document_type,source_level_snapshot,language,content_hash,external_id,accession_number,original_source_document_id,duplicate_group_id,processing_status,review_status,is_primary_source,raw_object_key,preview_image_url,transcript_url,download_url,access_mode,mime_type,size_bytes,etag,last_modified,tags,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .bind(documentId, input.companyId, source.id, input.feedSubscriptionId ?? null, input.title, nullable(input.url), nullable(input.canonicalUrl), nullable(input.author), iso(input.publishedAt), iso(input.eventAt), iso(input.eventEndAt), input.activityKind, input.dateConfidence, now, iso(input.fetchedAt), input.rawText, nullable(input.summary), input.documentType, sourceLevel, input.language, contentHash, nullable(input.externalId), nullable(input.accessionNumber), input.originalSourceDocumentId ?? null, duplicateGroupId, input.summary ? "REVIEW_REQUIRED" : "UNPROCESSED", "PENDING", input.isPrimarySource ? 1 : 0, nullable(input.rawObjectKey), nullable(input.previewImageUrl), nullable(input.transcriptUrl), nullable(input.downloadUrl), input.accessMode, nullable(input.mimeType), input.sizeBytes ?? null, nullable(input.etag), nullable(input.lastModified), json(input.tags), now, now),
-        d1.prepare("INSERT INTO research_review_tasks (id,company_id,document_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,priority,priority_score,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
-          .bind(taskId, input.companyId, documentId, duplicate ? "DUPLICATE_REVIEW" : "SUMMARY_REVIEW", duplicate ? "Review exact-content duplicate" : "Review imported document", duplicate ? `Exact content matches ${duplicate.id}; preserve both records and link provenance.` : nullable(input.summary), input.rawText.slice(0, 2_000), sourceLevel, priorityBand(score), score, "PENDING", now, now),
+          .bind(documentId, input.companyId, source.id, input.feedSubscriptionId ?? null, input.title, nullable(input.url), nullable(input.canonicalUrl), nullable(input.author), iso(input.publishedAt), iso(input.eventAt), iso(input.eventEndAt), input.activityKind, input.dateConfidence, now, iso(input.fetchedAt), input.rawText, nullable(input.summary), input.documentType, sourceLevel, input.language, contentHash, nullable(input.externalId), nullable(input.accessionNumber), input.originalSourceDocumentId ?? null, duplicateGroupId, input.summary ? "COMPLETED" : "UNPROCESSED", "CONFIRMED", input.isPrimarySource ? 1 : 0, nullable(input.rawObjectKey), nullable(input.previewImageUrl), nullable(input.transcriptUrl), nullable(input.downloadUrl), input.accessMode, nullable(input.mimeType), input.sizeBytes ?? null, nullable(input.etag), nullable(input.lastModified), json(input.tags), now, now),
         auditStatement(d1, "Document", documentId, "IMPORTED", null, { title: input.title, companyId: input.companyId, sourceId: source.id, contentHash, rawTextLength: input.rawText.length }),
       ];
-      if (duplicate && !duplicate.duplicateGroupId) statements.push(d1.prepare("UPDATE research_documents SET duplicate_group_id=?,updated_at=? WHERE id=?").bind(duplicateGroupId, now, duplicate.id));
+      if (duplicate) {
+        const score = calculateReviewPriority({ taskType: "DUPLICATE_REVIEW", sourceLevel });
+        statements.push(d1.prepare("INSERT INTO research_review_tasks (id,company_id,document_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,priority,priority_score,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(id(), input.companyId, documentId, "DUPLICATE_REVIEW", "Review exact-content duplicate", `Exact content matches ${duplicate.id}; preserve both records and link provenance.`, input.rawText.slice(0, 2_000), sourceLevel, priorityBand(score), score, "PENDING", now, now));
+        if (!duplicate.duplicateGroupId) statements.push(d1.prepare("UPDATE research_documents SET duplicate_group_id=?,updated_at=? WHERE id=?").bind(duplicateGroupId, now, duplicate.id));
+      }
       for (let offset = 0, chunkIndex = 0; offset < input.rawText.length; offset += 50_000, chunkIndex += 1) {
         const content = input.rawText.slice(offset, offset + 50_000);
         statements.push(d1.prepare("INSERT INTO research_document_chunks (id,document_id,chunk_index,content,content_hash,created_at) VALUES (?,?,?,?,?,?)")

@@ -385,7 +385,7 @@ export const researchAiProcessingRecords = sqliteTable("research_ai_processing_r
   inputHash: text("input_hash").notNull(),
   rawOutput: text("raw_output"),
   parsedOutput: text("parsed_output"),
-  status: text("status", { enum: ["PENDING", "PROCESSING", "REVIEW_REQUIRED", "SUCCEEDED", "FAILED", "INVALID_OUTPUT", "DISABLED"] }).notNull(),
+    status: text("status", { enum: ["PENDING", "PROCESSING", "REVIEW_REQUIRED", "SUCCEEDED", "REJECTED", "FAILED", "INVALID_OUTPUT", "DISABLED"] }).notNull(),
   errorMessage: text("error_message"),
   generatedAt: text("generated_at"),
   reviewedAt: text("reviewed_at"),

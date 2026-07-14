@@ -1,3 +1,5 @@
+import { isEquityResearchRelevantClaim } from "./claim-policy";
+
 export interface ReviewQueueTaskLike {
   id: string;
   companyId?: string | null;
@@ -36,7 +38,16 @@ export function isActionableReviewTask(
   if (!isActiveReviewTask(task, now)) return false;
   const parsed = parseReviewSuggestion(task.aiSuggestion ?? task.suggestion);
   const structuredSummary = typeof parsed?.summary === "string";
-  const structuredClaims = Array.isArray(parsed?.claims);
+  const structuredClaims = Array.isArray(parsed?.claims) && parsed.claims.some((claim) => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim)) return false;
+    const record = claim as Record<string, unknown>;
+    return isEquityResearchRelevantClaim({
+      claimText: typeof record.claimText === "string" ? record.claimText : null,
+      evidenceQuote: typeof record.evidenceQuote === "string" ? record.evidenceQuote : null,
+      topic: typeof record.topic === "string" ? record.topic : null,
+      materiality: typeof record.materiality === "string" ? record.materiality : null,
+    });
+  });
   if (task.documentId && !currentDocumentIds.has(task.documentId) && !structuredSummary && !structuredClaims && !task.claimId) return false;
   if (task.taskType === "SUMMARY_REVIEW") return structuredSummary;
   if (task.taskType === "CLAIM_REVIEW") return Boolean(task.claimId) || structuredClaims;

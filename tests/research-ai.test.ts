@@ -15,7 +15,6 @@ const baseClaim: ResearchAiOperationOutputs["extractClaims"]["claims"][number] =
   evidenceQuote: "Revenue was $10 million in 2025.",
   evidenceLocation: "Results section",
   topic: "Revenue",
-  confidence: 95,
   materiality: "HIGH",
   rationale: "The filing directly reports the historical amount.",
 };
@@ -47,6 +46,22 @@ describe("Research AI evidence guardrails", () => {
     expect(parseResearchAiOutput("extractClaims", {
       claims: [{ ...futureClaim, claimType: "FORECAST" }], notes: [],
     }, { documentText: futureText }).claims[0]?.claimType).toBe("FORECAST");
+  });
+
+  it("drops immaterial marketing claims and accepts legacy stored confidence fields without using them", () => {
+    const promotion = "Members can save $35 on a 12-month gaming membership.";
+    const output = parseResearchAiOutput("extractClaims", {
+      claims: [{
+        ...baseClaim,
+        claimText: promotion,
+        evidenceQuote: promotion,
+        topic: "Membership promotion",
+        materiality: "MEDIUM",
+        confidence: 98,
+      }],
+      notes: [],
+    }, { documentText: promotion });
+    expect(output.claims).toEqual([]);
   });
 });
 

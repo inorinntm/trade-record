@@ -126,7 +126,7 @@ export const createClaimSchema = z.object({
   claimText: z.string().trim().min(4).max(16_000),
   claimType: z.enum(claimTypes),
   topic: optionalText(240),
-  confidence: z.coerce.number().int().min(0).max(100),
+  confidence: z.coerce.number().int().min(0).max(100).optional().default(0),
   materiality: z.enum(materialities),
   verificationStatus: z.enum(verificationStatuses).default("UNVERIFIED"),
   evidenceQuote: optionalText(30_000),

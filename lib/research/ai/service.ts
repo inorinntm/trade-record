@@ -14,7 +14,7 @@ import {
   ResearchAiOutputValidationError,
 } from "./schemas";
 
-const PROMPT_VERSION = "research-ai-review-v2-zh";
+const PROMPT_VERSION = "research-ai-equity-materiality-v3-zh";
 const MAX_INPUT_JSON_CHARS = 50_000;
 const MAX_DOCUMENT_PROMPT_CHARS = 120_000;
 
@@ -28,8 +28,8 @@ const documentRequiredOperations = new Set<ResearchAiOperation>([
 
 const operationInstructions: Record<ResearchAiOperation, string> = {
   summarizeDocument: "Summarize the supplied document, separating key points, uncertainties, and source limitations.",
-  extractClaims: "Extract reviewable claims from the supplied document. Evidence quotes must be exact substrings of the preserved text.",
-  classifyClaims: "Classify the supplied or related claims. A future-looking statement is FORECAST, never FACT. Preserve exact evidence quotes.",
+  extractClaims: "Extract only claims that could plausibly change a public-equity investor's view of revenue, earnings, cash flow, capital allocation, competitive position, regulation, major products, customers, management, risks, or catalysts. Ignore ordinary promotions, discounts, giveaways, routine game/content availability, community news, and other immaterial marketing details. Returning an empty claims array is correct when the document contains no market-relevant statement. Evidence quotes must be exact substrings of the preserved text.",
+  classifyClaims: "Classify only market-relevant supplied or related claims. Exclude ordinary promotions and immaterial product-marketing details. A future-looking statement is FORECAST, never FACT. Preserve exact evidence quotes.",
   identifyDuplicateClaims: "Identify likely duplicate claims from the supplied and related claim records. Do not merge or mutate them.",
   findOriginalSource: "Suggest the most likely original source document for each candidate, using only the supplied provenance data.",
   compareClaims: "Compare specified or related claims and describe consistency, conflict, updates, or uncertainty.",
@@ -179,7 +179,7 @@ async function loadRelatedContext(d1: D1Database, companyId?: string): Promise<R
       published_at AS publishedAt,original_source_document_id AS originalSourceDocumentId,duplicate_group_id AS duplicateGroupId,url
       FROM research_documents WHERE company_id ${companyFilter} AND deleted_at IS NULL ORDER BY COALESCE(published_at,imported_at) DESC LIMIT 80`))),
     allRows(bind(d1.prepare(`SELECT id,company_id AS companyId,document_id AS documentId,canonical_claim_id AS canonicalClaimId,
-      claim_text AS claimText,claim_type AS claimType,topic,confidence,materiality,verification_status AS verificationStatus,
+      claim_text AS claimText,claim_type AS claimType,topic,materiality,verification_status AS verificationStatus,
       evidence_quote AS evidenceQuote,last_observed_at AS lastObservedAt
       FROM research_claims WHERE company_id ${companyFilter} AND deleted_at IS NULL ORDER BY last_observed_at DESC LIMIT 120`))),
     allRows(bind(d1.prepare(`SELECT id,company_id AS companyId,scenario_type AS scenarioType,title,thesis,probability,status,
@@ -219,6 +219,8 @@ function buildPrompts(
       "Do not fabricate IDs, quotations, dates, sources, or certainty. Every evidence quote must be copied verbatim.",
       "Write summaries, key points, claimText, explanations, rationales, warnings and other research narrative in Simplified Chinese. Keep evidenceQuote verbatim in the source language so users can verify it against the preserved original text.",
       "FACT means a verifiable statement about a past or current state. Guidance, plans, expectations, targets, and other future-looking statements are FORECAST, never FACT.",
+      "Do not output a confidence score. Materiality is about plausible effect on company fundamentals or valuation, not whether a sentence is easy to verify.",
+      "Exclude low-signal product marketing such as discounts, coupons, giveaways, routine game availability, awards, and community announcements unless the document explicitly establishes a material financial, competitive, regulatory, or operational effect.",
       "Your output is a suggestion for human review. Never claim to have changed a Claim, relation, Scenario, probability, Thesis, Catalyst, or Risk.",
       operationInstructions[operation],
     ].join(" "),
@@ -283,7 +285,6 @@ async function prepareAutoConfirmedOfficialFacts(
   for (const suggestion of suggestions) {
     if (!shouldAutoConfirmOfficialFact({
       claimType: suggestion.claimType,
-      confidence: suggestion.confidence,
       evidenceQuote: suggestion.evidenceQuote,
       rawText: document.rawText,
       sourceLevel: document.sourceLevel,
@@ -300,14 +301,14 @@ async function prepareAutoConfirmedOfficialFacts(
     if (existing) {
       statements.push(d1.prepare(`UPDATE research_claims SET verification_status='VERIFIED',
         review_status='CONFIRMED',evidence_quote=?,evidence_location=?,confidence=?,materiality=?,updated_at=? WHERE id=?`)
-        .bind(suggestion.evidenceQuote, suggestion.evidenceLocation, suggestion.confidence, suggestion.materiality, at, claimId));
+        .bind(suggestion.evidenceQuote, suggestion.evidenceLocation, 0, suggestion.materiality, at, claimId));
     } else {
       statements.push(d1.prepare(`INSERT INTO research_claims
         (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,
          verification_status,review_status,evidence_quote,evidence_location,first_observed_at,last_observed_at,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,'VERIFIED','CONFIRMED',?,?,?,?,?,?)`)
         .bind(claimId, document.companyId, document.id, suggestion.claimText, normalized, suggestion.claimType,
-          suggestion.topic, suggestion.confidence, suggestion.materiality, suggestion.evidenceQuote,
+          suggestion.topic, 0, suggestion.materiality, suggestion.evidenceQuote,
           suggestion.evidenceLocation, document.publishedAt ?? at, document.publishedAt ?? at, at, at));
     }
     statements.push(
@@ -326,7 +327,6 @@ async function prepareAutoConfirmedOfficialFacts(
           documentId: document.id,
           sourceLevel: document.sourceLevel,
           isPrimarySource: true,
-          confidence: suggestion.confidence,
           evidenceVerified: true,
           aiRecordId,
         }), at),

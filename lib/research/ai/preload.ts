@@ -64,13 +64,13 @@ export async function preloadRecentResearchAi(
     ? await d1.prepare(`SELECT id,company_id AS companyId,activity_kind AS activityKind,tags,
         COALESCE(event_at,published_at,imported_at,created_at) AS sortAt
       FROM research_documents WHERE company_id=? AND deleted_at IS NULL AND LENGTH(TRIM(raw_text))>=80
-        AND tags NOT LIKE '%market-scheduled%' AND tags NOT LIKE '%expected-event%'
+        AND tags NOT LIKE '%market-scheduled%' AND tags NOT LIKE '%expected-event%' AND tags NOT LIKE '%ai-preprocessed%'
       ORDER BY CASE WHEN activity_kind='EARNINGS' THEN 0 WHEN tags LIKE '%market-news%' THEN 1 ELSE 2 END,
         COALESCE(event_at,published_at,imported_at,created_at) DESC LIMIT 20`).bind(targetCompanyId).all<Candidate>()
     : await d1.prepare(`SELECT id,company_id AS companyId,activity_kind AS activityKind,tags,
         COALESCE(event_at,published_at,imported_at,created_at) AS sortAt
       FROM research_documents WHERE company_id<>? AND deleted_at IS NULL AND LENGTH(TRIM(raw_text))>=80
-        AND tags NOT LIKE '%market-scheduled%' AND tags NOT LIKE '%expected-event%'
+        AND tags NOT LIKE '%market-scheduled%' AND tags NOT LIKE '%expected-event%' AND tags NOT LIKE '%ai-preprocessed%'
       ORDER BY CASE WHEN activity_kind='EARNINGS' THEN 0 ELSE 1 END,
         COALESCE(event_at,published_at,imported_at,created_at) DESC LIMIT 40`).bind(MARKET_HUB_COMPANY_ID).all<Candidate>();
 

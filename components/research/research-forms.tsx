@@ -113,7 +113,6 @@ export function ResearchFormModal({
           claimType,
           topic: textValue(form, "topic") || null,
           materiality: textValue(form, "materiality"),
-          confidence: Number(textValue(form, "confidence") || 70),
           evidenceQuote: evidenceQuote || null,
           evidenceLocation: textValue(form, "evidenceLocation") || null,
           verificationStatus: claimType === "FACT" ? "UNVERIFIED" : "UNVERIFIED",
@@ -220,7 +219,7 @@ export function ResearchFormModal({
             <div className="research-form-grid"><label>公司<select name="companyId" required defaultValue={initialCompanyId || ""}><option value="" disabled>选择公司</option>{companies.map((company) => <option key={company.id} value={company.id}>{company.ticker} · {companyLabel(company)}</option>)}</select></label><label>关联文档<select name="documentId" required defaultValue=""><option value="" disabled>选择原始文档</option>{documents.map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}</select></label></div>
             <label>Claim<textarea name="claimText" required rows={4} maxLength={5000}/></label>
             <div className="research-form-grid"><label>类型<select name="claimType" defaultValue="FACT"><option value="FACT">Fact</option><option value="INFERENCE">Inference</option><option value="OPINION">Opinion</option><option value="RUMOR">Rumor</option><option value="FORECAST">Forecast</option></select></label><label>Materiality<select name="materiality" defaultValue="MEDIUM"><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select></label></div>
-            <div className="research-form-grid"><label>Topic<input name="topic" maxLength={160}/></label><label>置信度<input name="confidence" type="number" min={0} max={100} defaultValue={70}/></label></div>
+            <label>Topic<input name="topic" maxLength={160}/></label>
             <label>原文证据摘录<textarea name="evidenceQuote" rows={5} placeholder="FACT 必填；必须逐字来自所选原文。"/></label>
             <label>证据位置<input name="evidenceLocation" maxLength={300} placeholder="例如 Item 2.02 / 第 4 页 / 第 12 段"/></label>
           </>}

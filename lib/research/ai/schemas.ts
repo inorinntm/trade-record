@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { dailyBriefDedupeKey, validateFactEvidence } from "../domain";
+import { isEquityResearchRelevantClaim } from "../claim-policy";
 
 export const researchAiOperations = [
   "summarizeDocument",
@@ -30,7 +31,6 @@ export const claimSuggestionSchema = z.object({
   evidenceQuote: z.string().trim().min(1).nullable(),
   evidenceLocation: z.string().trim().min(1).nullable(),
   topic: z.string().trim().min(1).nullable(),
-  confidence: confidenceSchema,
   materiality: materialitySchema,
   rationale: z.string().trim().min(1),
 }).strict();
@@ -214,6 +214,22 @@ export const researchAiJsonSchemas = Object.fromEntries(
   researchAiOperations.map((operation) => [operation, z.toJSONSchema(researchAiOutputSchemas[operation])]),
 ) as unknown as Record<ResearchAiOperation, Record<string, unknown>>;
 
+/** Removes the retired, ungrounded Claim confidence field from stored v1/v2 AI suggestions. */
+export function normalizeStoredClaimOutput(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.claims)) return value;
+  return {
+    ...record,
+    claims: record.claims.map((claim) => {
+      if (!claim || typeof claim !== "object" || Array.isArray(claim)) return claim;
+      const normalized = { ...(claim as Record<string, unknown>) };
+      delete normalized.confidence;
+      return normalized;
+    }),
+  };
+}
+
 export class ResearchAiOutputValidationError extends Error {
   constructor(message: string, readonly issues: string[]) {
     super(message);
@@ -289,9 +305,17 @@ export function parseResearchAiOutput<O extends ResearchAiOperation>(
   value: unknown,
   context: { documentText?: string } = {},
 ): ResearchAiOperationOutput<O> {
-  const parsed = researchAiOutputSchemas[operation].parse(value);
+  const normalizedValue = operation === "extractClaims" || operation === "classifyClaims"
+    ? normalizeStoredClaimOutput(value)
+    : value;
+  const parsed = researchAiOutputSchemas[operation].parse(normalizedValue);
   if (operation === "extractClaims" || operation === "classifyClaims") {
-    validateClaimSuggestions((parsed as ResearchAiOperationOutputs["extractClaims"]).claims, context.documentText);
+    const claimOutput = parsed as ResearchAiOperationOutputs["extractClaims"];
+    validateClaimSuggestions(claimOutput.claims, context.documentText);
+    return {
+      ...claimOutput,
+      claims: claimOutput.claims.filter((claim) => isEquityResearchRelevantClaim(claim)),
+    } as ResearchAiOperationOutput<O>;
   } else if (operation === "extractCatalysts") {
     validateDocumentQuotes((parsed as ResearchAiOperationOutputs["extractCatalysts"]).catalysts, context.documentText, "catalysts");
   } else if (operation === "extractRisks") {

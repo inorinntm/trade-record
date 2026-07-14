@@ -38,6 +38,7 @@ import type { CredibilityLevel, Materiality } from "../../../lib/research/types"
 import { researchActionSchema, type ResearchAction } from "../../../lib/research/validation";
 import {
   extractClaimsOutputSchema,
+  normalizeStoredClaimOutput,
   summarizeDocumentOutputSchema,
 } from "../../../lib/research/ai/schemas";
 import { reconcilePendingOfficialFactReviews } from "../../../lib/research/ai/service";
@@ -430,7 +431,7 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
     }
 
     if (old.documentId && old.taskType === "CLAIM_REVIEW" && !old.claimId && input.status === "CONFIRMED" && old.suggestion) {
-      const parsed = extractClaimsOutputSchema.safeParse(JSON.parse(old.suggestion));
+      const parsed = extractClaimsOutputSchema.safeParse(normalizeStoredClaimOutput(JSON.parse(old.suggestion)));
       if (!parsed.success) throw new Error("Claim suggestion is no longer valid; please reprocess the document.");
       const document = await one<{
         companyId: string;
@@ -455,7 +456,7 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
              review_status,evidence_quote,evidence_location,first_observed_at,last_observed_at,created_at,updated_at)
             VALUES (?,?,?,?,?,?,?,?,?,'UNVERIFIED','CONFIRMED',?,?,?,?,?,?,?)`)
             .bind(claimId, document.companyId, old.documentId, suggestion.claimText, normalized, suggestion.claimType,
-              suggestion.topic, suggestion.confidence, suggestion.materiality, suggestion.evidenceQuote, suggestion.evidenceLocation,
+              suggestion.topic, 0, suggestion.materiality, suggestion.evidenceQuote, suggestion.evidenceLocation,
               now, now, now, now),
           d1.prepare(`INSERT INTO research_claim_sources
             (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,created_at,updated_at)

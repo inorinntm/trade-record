@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ensureResearchDatabase } from "../../../../../../db/research-bootstrap";
 import { getD1 } from "../../../../../../db";
 import { ResearchTranslationDisabledError, translateResearchDocument } from "../../../../../../lib/research/translation";
-import { extractClaimsOutputSchema, summarizeDocumentOutputSchema } from "../../../../../../lib/research/ai/schemas";
+import { extractClaimsOutputSchema, normalizeStoredClaimOutput, summarizeDocumentOutputSchema } from "../../../../../../lib/research/ai/schemas";
 
 const inputSchema = z.object({ targetLanguage: z.literal("zh-CN").default("zh-CN"), force: z.boolean().optional().default(false) }).strict();
 
@@ -43,7 +43,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const claims = formalClaims.results.map((claim) => ({ claimKey: `claim:${claim.id}`, claimText: claim.claimText, evidenceQuote: claim.evidenceQuote }));
   if (claimRecord?.status === "REVIEW_REQUIRED" && claimRecord.parsedOutput) {
     try {
-      const parsed = extractClaimsOutputSchema.safeParse(JSON.parse(claimRecord.parsedOutput));
+      const parsed = extractClaimsOutputSchema.safeParse(normalizeStoredClaimOutput(JSON.parse(claimRecord.parsedOutput)));
       if (parsed.success) parsed.data.claims.forEach((claim, index) => claims.push({
         claimKey: `suggestion:${index}`, claimText: claim.claimText, evidenceQuote: claim.evidenceQuote,
       }));

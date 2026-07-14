@@ -42,6 +42,8 @@ import {
 import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
 import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
 import { ensureExpectedResearchActivities } from "../../../lib/research/expected-activities";
+import { ensureMarketInformationFlow, MARKET_HUB_COMPANY_ID } from "../../../lib/research/market-flow";
+import { ensureKnownCompanyFinancials } from "../../../lib/research/company-financials";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
 
@@ -123,6 +125,7 @@ async function readResearchState() {
     rawTextPreview: rawText.slice(0, 4_000),
     rawTextLength: rawText.length,
   }));
+  const visibleCompanies = companies.filter((company) => company.id !== MARKET_HUB_COMPANY_ID);
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const favoriteDocumentIds = new Set(documentEngagements.filter((item) => item.isFavorite).map((item) => item.documentId));
   const currentDocumentIds = new Set(curateCurrentResearchDocuments(rawDocuments.map((document) => ({
@@ -178,7 +181,7 @@ async function readResearchState() {
   const dashboard = {
     generatedAt: end.toISOString(), windowStart: windowStart.toISOString(),
     metrics: {
-      companies: companies.length, documents: rawDocuments.length, claims: claims.length,
+      companies: visibleCompanies.length, documents: rawDocuments.length, claims: claims.length,
       pendingReviews: actionableReviewTaskRows.length,
       upcomingCatalysts: catalysts.filter((item) => item.status === "UPCOMING" && item.expectedDate && new Date(item.expectedDate) <= upcomingLimit).length,
       failedFetchRuns: fetchRuns.filter((run) => ["FAILED", "RATE_LIMITED"].includes(run.status)).length,
@@ -187,13 +190,13 @@ async function readResearchState() {
     dailyBrief,
   };
 
-  return { companies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief };
+  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief };
 }
 
 export async function GET() {
   try {
     await ensureResearchDatabase();
-    await ensureExpectedResearchActivities();
+    await Promise.all([ensureExpectedResearchActivities(), ensureMarketInformationFlow(), ensureKnownCompanyFinancials()]);
     return Response.json(await readResearchState());
   } catch (error) {
     return apiError(error);

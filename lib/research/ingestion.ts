@@ -11,6 +11,11 @@ import {
   type SecFiling,
 } from "./connectors/sec";
 import { classifyFeedDocument } from "./activity-classification";
+import {
+  ensureMarketInformationFlow,
+  isImportantMarketHeadline,
+  MARKET_HUB_COMPANY_ID,
+} from "./market-flow";
 
 export type ResearchSyncProvider = "SEC" | "IR" | "MEDIA";
 
@@ -82,6 +87,7 @@ const knownCompanyFeeds: Record<string, {
       { sourceId: "research-source-nvda-ir", sourceName: "NVIDIA Investor Relations", domain: "investor.nvidia.com", connectorType: "IR_EVENT_RSS", feedUrl: "https://investor.nvidia.com/rss/Event.aspx?LanguageId=1" },
       { sourceId: "research-source-nvda-ir", sourceName: "NVIDIA Investor Relations", domain: "investor.nvidia.com", connectorType: "IR_PRESENTATION_RSS", feedUrl: "https://investor.nvidia.com/rss/Presentation.aspx?LanguageId=1" },
       { sourceId: "research-source-nvda-newsroom", sourceName: "NVIDIA Newsroom", domain: "nvidianews.nvidia.com", connectorType: "IR_RSS", feedUrl: "https://nvidianews.nvidia.com/releases.xml" },
+      { sourceId: "research-source-nvda-newsroom", sourceName: "NVIDIA Newsroom", domain: "nvidianews.nvidia.com", connectorType: "IR_RSS", feedUrl: "https://nvidianews.nvidia.com/cats/press_release.xml" },
     ],
   },
 };
@@ -126,7 +132,8 @@ async function ensureKnownCompanyFeeds(d1: D1Database, company: CompanyRow, now:
     statements.push(d1.prepare(`INSERT OR IGNORE INTO research_feed_subscriptions
       (id,company_id,source_id,connector_type,feed_url,poll_interval_minutes,is_enabled,consecutive_failures,next_poll_at,created_at,updated_at,deleted_at)
       VALUES (?,?,?,?,?,30,1,0,?,?,?,NULL)`)
-      .bind(`research-sub-${company.id}-${feed.connectorType.toLowerCase()}`, company.id, feed.sourceId, feed.connectorType, feed.feedUrl, now, now, now));
+      .bind(`research-sub-${company.id}-${feed.connectorType.toLowerCase()}-${safeSegment(feed.feedUrl).slice(-48)}`,
+        company.id, feed.sourceId, feed.connectorType, feed.feedUrl, now, now, now));
   }
   await d1.batch(statements);
 }
@@ -204,6 +211,7 @@ function secPublishedAt(filing: SecFiling): string | null {
 }
 
 function isRelevantMediaItem(company: CompanyRow, item: { title: string; summary: string | null; author?: string | null }): boolean {
+  if (company.id === MARKET_HUB_COMPANY_ID) return isImportantMarketHeadline(item.title, item.summary ?? "");
   if (/^nvidia(?:\s+(?:blog|developer))?$/i.test(item.author?.trim() || "")) return false;
   const text = `${item.title} ${item.summary || ""}`.toLowerCase();
   const ticker = company.ticker.toLowerCase();
@@ -578,7 +586,13 @@ async function syncIrSubscription(
       httpMetadata: { contentType: feed.contentType },
       customMetadata: { contentHash: feed.snapshotHash, fetchedAt: now },
     });
-    const relevantItems = provider === "MEDIA" ? feed.items.filter((item) => isRelevantMediaItem(company, item)) : feed.items;
+    const marketCutoff = Date.parse(now) - 7 * 86_400_000;
+    const relevantItems = provider === "MEDIA" ? feed.items.filter((item) => {
+      if (!isRelevantMediaItem(company, item)) return false;
+      if (company.id !== MARKET_HUB_COMPANY_ID) return true;
+      const published = item.publishedAt ? Date.parse(item.publishedAt) : Number.NaN;
+      return Number.isFinite(published) && published >= marketCutoff && published <= Date.parse(now) + 3_600_000;
+    }) : feed.items;
     const existing = await existingExternalIds(d1, source.id);
     const missing = relevantItems.filter((item) => !existing.has(item.externalId));
     const existingMetadata = await d1.prepare(`SELECT external_id AS externalId,preview_image_url AS previewImageUrl,
@@ -600,7 +614,28 @@ async function syncIrSubscription(
 
     for (const item of selected) {
       try {
-        const fetched = await client.fetchDocument(item.url);
+        let fetched: Awaited<ReturnType<IrClient["fetchDocument"]>>;
+        try {
+          fetched = await client.fetchDocument(item.url);
+        } catch (fetchError) {
+          if (provider !== "MEDIA" || !item.summary) throw fetchError;
+          const bytes = new TextEncoder().encode(item.summary);
+          const hash = await sha256Hex(bytes);
+          fetched = {
+            url: item.url,
+            contentType: "text/plain; charset=utf-8",
+            bytes,
+            body: item.summary,
+            text: item.summary,
+            rawContentHash: hash,
+            contentHash: await sha256Hex(item.summary),
+            etag: null,
+            lastModified: null,
+            previewImageUrl: null,
+            transcriptUrl: null,
+            downloadUrl: null,
+          };
+        }
         const official = provider === "IR" && isOfficialIrUrl(subscription.feed_url, [company.website, company.investor_relations_url]) &&
           isOfficialIrUrl(item.url, [company.website, company.investor_relations_url, subscription.feed_url]);
         const sourceLevel = official ? "A" : provider === "MEDIA"
@@ -622,7 +657,8 @@ async function syncIrSubscription(
             ? (item.summary ? "EXCERPT" : "LINK_ONLY")
             : fetched.text ? "FULL_TEXT" : item.summary ? "EXCERPT" : "LINK_ONLY",
           mimeType: fetched.contentType, etag: fetched.etag, lastModified: fetched.lastModified,
-          tags: ["live", provider.toLowerCase(), classification.activityKind.toLowerCase()], fetchedAt: now,
+          tags: ["live", provider.toLowerCase(), classification.activityKind.toLowerCase(),
+            ...(company.id === MARKET_HUB_COMPANY_ID ? ["market-flow", "market-news"] : [])], fetchedAt: now,
         });
         if (outcome === "imported") importedCount += 1;
       } catch (error) {
@@ -693,6 +729,15 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
     runs.push(...(input.provider === "SEC" ? await syncSec(company, options, secClient) : await syncFeedProvider(company, options, input.provider)));
   }
   return { ok: runs.every((run) => run.status === "SUCCEEDED" || run.status === "PARTIAL"), runs };
+}
+
+export async function runMarketResearchSync(options: ResearchSyncOptions = {}): Promise<{ ok: boolean; runs: ResearchSyncRunResult[] }> {
+  await ensureResearchDatabase();
+  await ensureMarketInformationFlow(options.now?.() ?? new Date());
+  return runResearchSync({ provider: "MEDIA", companyId: MARKET_HUB_COMPANY_ID }, {
+    ...options,
+    maxDocuments: options.maxDocuments ?? 6,
+  });
 }
 
 export async function getResearchSyncStatus(secUserAgentConfigured: boolean): Promise<{

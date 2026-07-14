@@ -53,6 +53,8 @@ export type ResearchDocument = {
   dateConfidence?: string | null;
   importedAt?: string | null;
   rawText?: string | null;
+  rawTextPreview?: string | null;
+  rawTextLength?: number;
   summary?: string | null;
   documentType?: string;
   sourceLevelSnapshot?: SourceLevel;
@@ -250,9 +252,11 @@ export type ResearchFeedSubscription = {
   id: string;
   companyId: string;
   sourceId?: string | null;
+  connectorType?: string;
   feedUrl: string;
   provider?: string;
   isActive?: boolean;
+  isEnabled?: boolean;
   healthStatus?: string;
   lastSyncedAt?: string | null;
   lastSuccessAt?: string | null;
@@ -284,6 +288,19 @@ export type ResearchAuditLog = {
   oldValue?: unknown;
   newValue?: unknown;
   actorType?: "USER" | "AI" | "SYSTEM" | string;
+  createdAt?: string;
+};
+
+export type ResearchAiProcessingRecord = {
+  id: string;
+  documentId?: string | null;
+  taskType: string;
+  provider?: string;
+  model?: string;
+  parsedOutput?: unknown;
+  status?: string;
+  errorMessage?: string | null;
+  generatedAt?: string | null;
   createdAt?: string;
 };
 
@@ -321,11 +338,12 @@ export type ResearchPayload = {
   feedSubscriptions: ResearchFeedSubscription[];
   notes: ResearchNote[];
   auditLogs: ResearchAuditLog[];
+  aiProcessingRecords: ResearchAiProcessingRecord[];
   dashboard?: Record<string, unknown> | null;
   dailyBrief?: ResearchDailyBrief | null;
 };
 
-export type ResearchView = "dashboard" | "companies" | "company" | "documents" | "claims" | "review" | "sources" | "search";
+export type ResearchView = "dashboard" | "market" | "companies" | "company" | "documents" | "claims" | "review" | "sources" | "search";
 
 export const emptyResearchPayload: ResearchPayload = {
   companies: [],
@@ -345,6 +363,7 @@ export const emptyResearchPayload: ResearchPayload = {
   feedSubscriptions: [],
   notes: [],
   auditLogs: [],
+  aiProcessingRecords: [],
   dashboard: null,
   dailyBrief: null,
 };

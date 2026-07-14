@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
-import { getResearchSyncStatus, runResearchSync } from "../../../../lib/research/ingestion";
+import { getResearchSyncStatus, runMarketResearchSync, runResearchSync } from "../../../../lib/research/ingestion";
 
 const syncInputSchema = z.object({
   provider: z.preprocess(
     (value) => typeof value === "string" ? value.trim().toUpperCase() : value,
-    z.enum(["SEC", "IR", "MEDIA"]),
+    z.enum(["SEC", "IR", "MEDIA", "MARKET"]),
   ),
   companyId: z.string().trim().min(1).max(200).optional(),
 }).strict();
@@ -53,10 +53,10 @@ export async function POST(request: Request): Promise<Response> {
   }
   try {
     const input = syncInputSchema.parse(await request.json());
-    const result = await runResearchSync(input, {
-      secUserAgent: variables.SEC_USER_AGENT,
-      irUserAgent: variables.SEC_USER_AGENT,
-    });
+    const syncOptions = { secUserAgent: variables.SEC_USER_AGENT, irUserAgent: variables.SEC_USER_AGENT };
+    const result = input.provider === "MARKET"
+      ? await runMarketResearchSync(syncOptions)
+      : await runResearchSync({ provider: input.provider, companyId: input.companyId }, syncOptions);
     return Response.json(result);
   } catch (error) {
     return errorResponse(error);

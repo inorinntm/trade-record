@@ -476,8 +476,9 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
   }, [onClose]);
   useEffect(() => {
     if (!detail?.document.rawText || autoAiDocument.current === detail.document.id) return;
-    const hasSummary = Boolean(detail.document.summary) || detail.aiRecords.some((item) => item.taskType === "summarizeDocument" && item.status !== "FAILED");
-    const hasClaims = detail.claims.length > 0 || detail.aiRecords.some((item) => item.taskType === "extractClaims" && item.status !== "FAILED");
+    const reviewReady = (status?: string) => ["REVIEW_REQUIRED", "SUCCEEDED", "COMPLETED"].includes(status || "");
+    const hasSummary = Boolean(detail.document.summary) || detail.aiRecords.some((item) => item.taskType === "summarizeDocument" && reviewReady(item.status));
+    const hasClaims = detail.claims.length > 0 || detail.aiRecords.some((item) => item.taskType === "extractClaims" && reviewReady(item.status));
     if (hasSummary && hasClaims) return;
     autoAiDocument.current = detail.document.id;
     void (async () => {
@@ -487,12 +488,28 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
         if (!status.configured) return;
         setActionBusy("AI");
         for (const operation of [hasSummary ? null : "summarizeDocument", hasClaims ? null : "extractClaims"].filter(Boolean)) {
-          await fetch("/api/research/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation, documentId: detail.document.id }) });
+          const response = await fetch("/api/research/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation, documentId: detail.document.id }) });
+          if (!response.ok) {
+            const result = await response.json() as { error?: string };
+            throw new Error(result.error || `${operation} 处理失败`);
+          }
         }
         await loadDetail();
-      } finally { setActionBusy(null); }
+      } catch (caught) { setError(caught instanceof Error ? caught.message : "AI 处理失败"); }
+      finally { setActionBusy(null); }
     })();
   }, [detail, loadDetail]);
+  const reprocessClaims = async () => {
+    setActionBusy("claims");
+    try {
+      const response = await fetch("/api/research/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation: "extractClaims", documentId }) });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Claims 重新生成失败");
+      await loadDetail();
+      setError(null);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "Claims 重新生成失败"); }
+    finally { setActionBusy(null); }
+  };
   const toggleEngagement = async (field: "isFavorite" | "isLiked") => {
     if (!detail) return;
     setActionBusy(field);
@@ -539,7 +556,7 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
     {loading && !detail ? <div className="research-activity-drawer-loading"><RefreshCw className="research-spin"/>正在读取原文与研究记录…</div> : error && !detail ? <div className="research-ai-unavailable"><AlertTriangle/><span>{error}</span></div> : document && detail ? <div className="research-activity-detail-body">
       <div className="research-activity-detail-actions"><button type="button" className={detail.engagement.isFavorite ? "active" : ""} disabled={actionBusy === "isFavorite"} onClick={() => void toggleEngagement("isFavorite")}><Bookmark fill={detail.engagement.isFavorite ? "currentColor" : "none"}/>收藏</button><button type="button" className={detail.engagement.isLiked ? "active" : ""} disabled={actionBusy === "isLiked"} onClick={() => void toggleEngagement("isLiked")}><Heart fill={detail.engagement.isLiked ? "currentColor" : "none"}/>喜欢</button><button type="button" className={showTranslation ? "active" : ""} disabled={actionBusy === "translation"} onClick={() => translation ? setShowTranslation((value) => !value) : void translate()}><Languages/>{actionBusy === "translation" ? "翻译中…" : translation ? showTranslation ? "查看原文" : "中文翻译" : "一键翻译"}</button>{document.url && <a href={document.url} target="_blank" rel="noreferrer"><ExternalLink/>原始链接</a>}{document.transcriptUrl && <a href={document.transcriptUrl} target="_blank" rel="noreferrer"><Quote/>Transcript / Webcast</a>}{(detail.fileUrl || document.downloadUrl) && <a href={detail.fileUrl ? `${detail.fileUrl}?download=1` : document.downloadUrl || "#"} target="_blank" rel="noreferrer"><Download/>下载材料</a>}</div>
       <section className="research-activity-detail-summary"><header><div><span>AI SUMMARY</span><h3>摘要与 Key points</h3></div>{summaryRecord && <small>AI Generated · Pending Review · {summaryRecord.model}</small>}{actionBusy === "AI" && <small><RefreshCw className="research-spin"/>AI 正在整理原文…</small>}</header><p>{displaySummary || "尚无摘要。没有配置 API Key 时仍可在文档页手动填写摘要。"}</p>{stringList(summaryOutput?.keyPoints).length > 0 && <div className="research-key-points">{stringList(summaryOutput?.keyPoints).map((point, index) => <div key={`${index}-${point}`}><b>{index + 1}</b><span>{point}</span></div>)}</div>}{stringList(summaryOutput?.uncertainties).length > 0 && <details><summary>不确定性与缺失上下文</summary>{stringList(summaryOutput?.uncertainties).map((item) => <p key={item}>{item}</p>)}</details>}</section>
-      <section className="research-activity-detail-section"><header><div><span>CLAIMS</span><h3>可验证陈述</h3></div><small>{detail.claims.length} 条已进入研究数据 · {suggestedClaims.length} 条 AI 待审核</small></header><div className="research-activity-claims">{detail.claims.map((claim) => <article key={claim.id}><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality}</span><span className={`research-pill research-review-${(claim.reviewStatus || "PENDING").toLowerCase()}`}>{claim.reviewStatus}</span></div><h4>{claim.claimText}</h4>{claim.evidenceQuote && <blockquote>{claim.evidenceQuote}</blockquote>}</article>)}{suggestedClaims.map((claim, index) => <article className="research-activity-claim-suggestion" key={`suggestion-${index}`}><div><span className={`research-pill research-claim-${String(claim.claimType || "FACT").toLowerCase()}`}>{String(claim.claimType || "FACT")}</span><span className="research-pill research-review-pending">AI Generated · Pending Review</span></div><h4>{String(claim.claimText || "")}</h4>{Boolean(claim.evidenceQuote) && <blockquote>{String(claim.evidenceQuote)}</blockquote>}</article>)}{detail.claims.length === 0 && suggestedClaims.length === 0 && <p className="research-activity-inline-empty">尚无 Claims；AI 未启用时可从文档页手动创建。</p>}</div></section>
+      <section className="research-activity-detail-section"><header><div><span>CLAIMS</span><h3>可验证陈述</h3></div><div className="research-activity-claims-status"><small>{detail.claims.length} 条已进入研究数据 · {suggestedClaims.length} 条 AI 待审核</small>{claimRecord?.errorMessage && <button type="button" onClick={() => void reprocessClaims()} disabled={actionBusy === "claims"}><RefreshCw className={actionBusy === "claims" ? "research-spin" : ""}/>{actionBusy === "claims" ? "重新生成中…" : "重新生成 Claims"}</button>}</div></header>{claimRecord?.errorMessage && <div className="research-ai-unavailable"><AlertTriangle/><span><b>上次 AI 输出未通过严格验证</b><small>{claimRecord.errorMessage}</small></span></div>}<div className="research-activity-claims">{detail.claims.map((claim) => <article key={claim.id}><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality}</span><span className={`research-pill research-review-${(claim.reviewStatus || "PENDING").toLowerCase()}`}>{claim.reviewStatus}</span></div><h4>{claim.claimText}</h4>{claim.evidenceQuote && <blockquote>{claim.evidenceQuote}</blockquote>}</article>)}{suggestedClaims.map((claim, index) => <article className="research-activity-claim-suggestion" key={`suggestion-${index}`}><div><span className={`research-pill research-claim-${String(claim.claimType || "FACT").toLowerCase()}`}>{String(claim.claimType || "FACT")}</span><span className="research-pill research-review-pending">AI Generated · Pending Review</span></div><h4>{String(claim.claimText || "")}</h4>{Boolean(claim.evidenceQuote) && <blockquote>{String(claim.evidenceQuote)}</blockquote>}</article>)}{detail.claims.length === 0 && suggestedClaims.length === 0 && <p className="research-activity-inline-empty">尚无 Claims；AI 未启用时可从文档页手动创建。</p>}</div></section>
       <section className="research-activity-detail-section"><header><div><span>FULL TEXT</span><h3>{document.accessMode === "LINK_ONLY" ? "来源访问" : "保存的原始内容"}</h3></div><small>{document.language || "语言未知"} · 原始内容不会被 AI 覆盖</small></header>{displayText ? <pre className="research-activity-fulltext">{displayText}</pre> : <p className="research-activity-inline-empty">此来源仅保存链接或附件。请使用上方原始链接查看完整内容。</p>}</section>
       <section className="research-activity-detail-section"><header><div><span>PERSONAL NOTES</span><h3>笔记</h3></div><small>{detail.notes.length} 条</small></header><form className="research-activity-note-form" onSubmit={addNote}><textarea name="content" required placeholder="记录你对这份材料的判断、待验证问题或后续动作…"/><button type="submit" className="research-button research-button-primary" disabled={actionBusy === "note"}>{actionBusy === "note" ? "保存中…" : "添加笔记"}</button></form><div className="research-activity-notes">{detail.notes.map((note) => <article key={note.id}><p>{note.content}</p><time>{dateText(note.createdAt)}</time></article>)}</div></section>
     </div> : null}

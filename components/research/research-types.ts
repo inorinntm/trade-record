@@ -69,6 +69,7 @@ export type ResearchDocument = {
   downloadUrl?: string | null;
   accessMode?: string | null;
   mimeType?: string | null;
+  tags?: string[] | string | null;
   isDemo?: boolean;
   createdAt?: string;
   updatedAt?: string;

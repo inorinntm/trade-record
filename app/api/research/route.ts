@@ -41,6 +41,7 @@ import {
 } from "../../../lib/research/ai/schemas";
 import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
 import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
+import { ensureExpectedResearchActivities } from "../../../lib/research/expected-activities";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
 
@@ -192,6 +193,7 @@ async function readResearchState() {
 export async function GET() {
   try {
     await ensureResearchDatabase();
+    await ensureExpectedResearchActivities();
     return Response.json(await readResearchState());
   } catch (error) {
     return apiError(error);

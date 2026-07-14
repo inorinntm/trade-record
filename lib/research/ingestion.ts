@@ -10,6 +10,7 @@ import {
   type FetchLike,
   type SecFiling,
 } from "./connectors/sec";
+import { classifyFeedDocument } from "./activity-classification";
 
 export type ResearchSyncProvider = "SEC" | "IR" | "MEDIA";
 
@@ -200,29 +201,6 @@ function addMinutes(iso: string, minutes: number): string {
 
 function secPublishedAt(filing: SecFiling): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(filing.filingDate) ? `${filing.filingDate}T00:00:00.000Z` : null;
-}
-
-function irDocumentType(title: string, url: string): "PRESS_RELEASE" | "EARNINGS_RELEASE" {
-  return /earnings|quarter(?:ly)? results|financial results|results for the/i.test(`${title} ${url}`) ? "EARNINGS_RELEASE" : "PRESS_RELEASE";
-}
-
-function classifyFeedDocument(connectorType: string, title: string, url: string): {
-  documentType: PersistedDocumentInput["documentType"];
-  activityKind: PersistedDocumentInput["activityKind"];
-} {
-  const value = `${title} ${url}`.toLowerCase();
-  if (connectorType.startsWith("MEDIA_")) {
-    return /analysis|opinion|column|research|outlook|deep dive|prediction|should|\bwhy\b|could|best stock|buy or sell|walk away|double down/.test(value)
-      ? { documentType: "RESEARCH_REPORT", activityKind: "MEDIA_ANALYSIS" }
-      : { documentType: "NEWS", activityKind: "MEDIA_NEWS" };
-  }
-  if (/transcript|prepared remarks/.test(value)) return { documentType: "TRANSCRIPT", activityKind: "TRANSCRIPT" };
-  if (/presentation|slides|\.pdf(?:$|\?)/.test(value) || connectorType === "IR_PRESENTATION_RSS") return { documentType: "PRESENTATION", activityKind: "PRESENTATION" };
-  if (/annual meeting|shareholder meeting|stockholder meeting/.test(value)) return { documentType: "INVESTOR_EVENT", activityKind: "ANNUAL_MEETING" };
-  if (/conference|fireside|investor day|analyst day|webcast|keynote/.test(value) || connectorType === "IR_EVENT_RSS") return { documentType: "CONFERENCE", activityKind: "CONFERENCE" };
-  if (/earnings|quarter(?:ly)? results|financial results|results for the/.test(value)) return { documentType: "EARNINGS_RELEASE", activityKind: "EARNINGS" };
-  if (/launch|gtc|product|platform/.test(value)) return { documentType: "PRESS_RELEASE", activityKind: "PRODUCT_EVENT" };
-  return { documentType: irDocumentType(title, url), activityKind: "PRESS_RELEASE" };
 }
 
 function isRelevantMediaItem(company: CompanyRow, item: { title: string; summary: string | null; author?: string | null }): boolean {

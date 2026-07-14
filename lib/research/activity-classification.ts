@@ -1,0 +1,22 @@
+export type FeedDocumentClassification = {
+  documentType: "FILING" | "PRESS_RELEASE" | "EARNINGS_RELEASE" | "PRESENTATION" | "CONFERENCE" | "INVESTOR_EVENT" | "TRANSCRIPT" | "NEWS" | "RESEARCH_REPORT";
+  activityKind: "EARNINGS" | "PRESENTATION" | "CONFERENCE" | "ANNUAL_MEETING" | "INVESTOR_EVENT" | "PRODUCT_EVENT" | "PRESS_RELEASE" | "SEC_FILING" | "TRANSCRIPT" | "MEDIA_NEWS" | "MEDIA_ANALYSIS" | "OTHER";
+};
+
+export function classifyFeedDocument(connectorType: string, title: string, url: string): FeedDocumentClassification {
+  const value = `${title} ${url}`.toLowerCase();
+  if (connectorType.startsWith("MEDIA_")) {
+    return /analysis|opinion|column|research|outlook|deep dive|prediction|should|\bwhy\b|could|best stock|buy or sell|walk away|double down/.test(value)
+      ? { documentType: "RESEARCH_REPORT", activityKind: "MEDIA_ANALYSIS" }
+      : { documentType: "NEWS", activityKind: "MEDIA_NEWS" };
+  }
+  if (/transcript|prepared remarks/.test(value)) return { documentType: "TRANSCRIPT", activityKind: "TRANSCRIPT" };
+  if (/presentation|slides|\.pdf(?:$|\?)/.test(value) || connectorType === "IR_PRESENTATION_RSS") return { documentType: "PRESENTATION", activityKind: "PRESENTATION" };
+  if (/annual meeting|shareholder meeting|stockholder meeting/.test(value)) return { documentType: "INVESTOR_EVENT", activityKind: "ANNUAL_MEETING" };
+  if (/earnings|quarter(?:ly)? results|financial results|results for the/.test(value)) return { documentType: "EARNINGS_RELEASE", activityKind: "EARNINGS" };
+  if (/conference|fireside|investor day|analyst day|webcast|keynote/.test(value) || connectorType === "IR_EVENT_RSS") return { documentType: "CONFERENCE", activityKind: "CONFERENCE" };
+  if (/launch|gtc|product|platform/.test(value)) return { documentType: "PRESS_RELEASE", activityKind: "PRODUCT_EVENT" };
+  return /earnings|quarter(?:ly)? results|financial results|results for the/i.test(`${title} ${url}`)
+    ? { documentType: "EARNINGS_RELEASE", activityKind: "PRESS_RELEASE" }
+    : { documentType: "PRESS_RELEASE", activityKind: "PRESS_RELEASE" };
+}

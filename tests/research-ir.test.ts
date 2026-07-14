@@ -5,6 +5,7 @@ import {
   isOfficialIrUrl,
   parseIrFeed,
 } from "../lib/research/connectors/ir";
+import { classifyFeedDocument } from "../lib/research/activity-classification";
 
 describe("IR RSS/Atom connector", () => {
   it("parses RSS, preserves GUID identity and canonicalizes tracking URLs", () => {
@@ -86,5 +87,10 @@ describe("IR RSS/Atom connector", () => {
       transcriptUrl: "https://investor.example.com/webcast/replay",
       downloadUrl: "https://cdn.example.com/deck.pdf",
     });
+  });
+
+  it("classifies an earnings conference call as earnings, not a generic conference", () => {
+    expect(classifyFeedDocument("IR_EVENT_RSS", "NVIDIA Sets Conference Call for Second-Quarter Financial Results", "https://investor.example.com/event"))
+      .toEqual({ documentType: "EARNINGS_RELEASE", activityKind: "EARNINGS" });
   });
 });

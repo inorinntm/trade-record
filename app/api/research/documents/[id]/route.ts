@@ -69,6 +69,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     accessMode: document.access_mode,
     mimeType: document.mime_type,
     rawObjectKey: document.raw_object_key,
+    tags: parseJson(document.tags as string | null),
   };
   return Response.json({
     document: documentView,

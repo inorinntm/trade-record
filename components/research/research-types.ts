@@ -89,6 +89,8 @@ export type ResearchDocumentTranslation = {
   targetLanguage: string;
   translatedTitle: string;
   translatedSummary?: string | null;
+  translatedKeyPoints?: string[] | string | null;
+  translatedClaims?: Array<{ claimKey: string; translatedClaimText: string; translatedEvidenceQuote?: string | null }> | string | null;
   translatedText?: string | null;
   provider: string;
   model: string;

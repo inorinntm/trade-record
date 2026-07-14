@@ -23,6 +23,8 @@ describe("research translation provider", () => {
         choices: [{ message: { content: JSON.stringify({
           translatedTitle: "季度业绩",
           translatedSummary: "收入增长。",
+          translatedKeyPoints: ["收入同比增长。"],
+          translatedClaims: [{ claimKey: "claim:1", translatedClaimText: "收入增长。", translatedEvidenceQuote: "收入增长。" }],
           translatedText: "收入增长。",
         }) } }],
       }), { status: 200, headers: { "content-type": "application/json" } });
@@ -32,11 +34,19 @@ describe("research translation provider", () => {
       model: "test-model",
       title: "Quarterly results",
       summary: "Revenue increased.",
+      keyPoints: ["Revenue grew year over year."],
+      claims: [{ claimKey: "claim:1", claimText: "Revenue increased.", evidenceQuote: "Revenue increased." }],
       rawText: "Revenue increased.",
       targetLanguage: "zh-CN",
       fetchImpl: fetchMock,
     });
-    expect(result).toMatchObject({ translatedTitle: "季度业绩", provider: "OpenRouter", model: "test-model" });
+    expect(result).toMatchObject({
+      translatedTitle: "季度业绩",
+      translatedKeyPoints: ["收入同比增长。"],
+      translatedClaims: [{ claimKey: "claim:1", translatedClaimText: "收入增长。" }],
+      provider: "OpenRouter",
+      model: "test-model",
+    });
     expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer server-only-key");
   });
 });

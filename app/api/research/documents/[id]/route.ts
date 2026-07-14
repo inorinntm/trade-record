@@ -29,7 +29,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     d1.prepare(`SELECT id,document_id AS documentId,is_favorite AS isFavorite,is_liked AS isLiked,
       created_at AS createdAt,updated_at AS updatedAt FROM research_document_engagements WHERE document_id=? LIMIT 1`).bind(id).first(),
     d1.prepare(`SELECT id,document_id AS documentId,target_language AS targetLanguage,translated_title AS translatedTitle,
-      translated_summary AS translatedSummary,translated_text AS translatedText,provider,model,status,
+      translated_summary AS translatedSummary,translated_key_points AS translatedKeyPoints,
+      translated_claims AS translatedClaims,translated_text AS translatedText,provider,model,status,
       created_at AS createdAt,updated_at AS updatedAt FROM research_document_translations WHERE document_id=? ORDER BY updated_at DESC`).bind(id).all(),
     d1.prepare(`SELECT id,task_type AS taskType,provider,model,parsed_output AS parsedOutput,status,error_message AS errorMessage,
       generated_at AS generatedAt,created_at AS createdAt FROM research_ai_processing_records
@@ -74,7 +75,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     claims: claims.results,
     notes: notes.results,
     engagement: engagement ?? { documentId: id, isFavorite: false, isLiked: false },
-    translations: translations.results,
+    translations: translations.results.map((translation) => ({
+      ...translation,
+      translatedKeyPoints: parseJson((translation as { translatedKeyPoints?: string | null }).translatedKeyPoints ?? null),
+      translatedClaims: parseJson((translation as { translatedClaims?: string | null }).translatedClaims ?? null),
+    })),
     aiRecords: aiRecords.results.map((record) => ({ ...record, parsedOutput: parseJson(record.parsedOutput as string | null) })),
     fileUrl: document.raw_object_key ? `/api/research/documents/${encodeURIComponent(id)}/file` : null,
   });

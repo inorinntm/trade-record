@@ -428,6 +428,8 @@ export const researchDocumentTranslations = sqliteTable("research_document_trans
   targetLanguage: text("target_language").notNull(),
   translatedTitle: text("translated_title").notNull(),
   translatedSummary: text("translated_summary"),
+  translatedKeyPoints: text("translated_key_points"),
+  translatedClaims: text("translated_claims"),
   translatedText: text("translated_text"),
   provider: text("provider").notNull(),
   model: text("model").notNull(),

@@ -3,7 +3,13 @@ import { z } from "zod";
 const translationOutputSchema = z.object({
   translatedTitle: z.string().trim().min(1).max(2_000),
   translatedSummary: z.string().trim().max(40_000).nullable(),
-  translatedText: z.string().trim().min(1).max(160_000),
+  translatedKeyPoints: z.array(z.string().trim().min(1).max(10_000)).max(30),
+  translatedClaims: z.array(z.object({
+    claimKey: z.string().trim().min(1).max(200),
+    translatedClaimText: z.string().trim().min(1).max(20_000),
+    translatedEvidenceQuote: z.string().trim().max(20_000).nullable(),
+  }).strict()).max(100),
+  translatedText: z.string().trim().max(160_000),
 }).strict();
 
 export type ResearchTranslationOutput = z.infer<typeof translationOutputSchema>;
@@ -32,6 +38,8 @@ export async function translateResearchDocument(input: {
   model?: string;
   title: string;
   summary: string | null;
+  keyPoints?: string[];
+  claims?: Array<{ claimKey: string; claimText: string; evidenceQuote: string | null }>;
   rawText: string;
   targetLanguage: "zh-CN";
   fetchImpl?: typeof fetch;
@@ -40,6 +48,8 @@ export async function translateResearchDocument(input: {
   if (!apiKey) throw new ResearchTranslationDisabledError();
   const model = input.model?.trim() || "openai/gpt-5.6-luna-pro";
   const sourceText = input.rawText.slice(0, 120_000);
+  const keyPoints = (input.keyPoints ?? []).slice(0, 30);
+  const claims = (input.claims ?? []).slice(0, 100);
   const response = await (input.fetchImpl ?? fetch)("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}`, "X-OpenRouter-Title": "Trade Record Research Translation" },
@@ -48,17 +58,23 @@ export async function translateResearchDocument(input: {
       stream: false,
       provider: { require_parameters: true },
       messages: [
-        { role: "system", content: "Translate public-equity research material into Simplified Chinese. Preserve names, figures, dates, uncertainty, quotations, headings and paragraph order. Do not add facts, analysis, recommendations or claims. Return only strict JSON." },
-        { role: "user", content: JSON.stringify({ targetLanguage: input.targetLanguage, title: input.title, summary: input.summary, sourceText, sourceWasTruncated: input.rawText.length > sourceText.length }) },
+        { role: "system", content: "Translate public-equity research material into Simplified Chinese. Translate the title, AI summary, every key point, every claim, its evidence quote, and source text. Preserve names, figures, dates, uncertainty, claimKey values, quotations, headings and paragraph order. Do not add facts, analysis, recommendations or claims. Return only strict JSON." },
+        { role: "user", content: JSON.stringify({ targetLanguage: input.targetLanguage, title: input.title, summary: input.summary, keyPoints, claims, sourceText, sourceWasTruncated: input.rawText.length > sourceText.length }) },
       ],
       response_format: { type: "json_schema", json_schema: { name: "research_document_translation", strict: true, schema: {
         type: "object", additionalProperties: false,
         properties: {
           translatedTitle: { type: "string" },
           translatedSummary: { anyOf: [{ type: "string" }, { type: "null" }] },
+          translatedKeyPoints: { type: "array", items: { type: "string" } },
+          translatedClaims: { type: "array", items: { type: "object", additionalProperties: false, properties: {
+            claimKey: { type: "string" },
+            translatedClaimText: { type: "string" },
+            translatedEvidenceQuote: { anyOf: [{ type: "string" }, { type: "null" }] },
+          }, required: ["claimKey", "translatedClaimText", "translatedEvidenceQuote"] } },
           translatedText: { type: "string" },
         },
-        required: ["translatedTitle", "translatedSummary", "translatedText"],
+        required: ["translatedTitle", "translatedSummary", "translatedKeyPoints", "translatedClaims", "translatedText"],
       } } },
     }),
   });
@@ -70,6 +86,10 @@ export async function translateResearchDocument(input: {
   const rawOutput = extractText(payload);
   if (!rawOutput) throw new Error("Translation provider returned no output.");
   const parsed = translationOutputSchema.parse(JSON.parse(rawOutput));
+  if (parsed.translatedKeyPoints.length !== keyPoints.length) throw new Error("Translation provider returned an incomplete key-point translation.");
+  const expectedClaimKeys = claims.map((claim) => claim.claimKey).sort();
+  const translatedClaimKeys = parsed.translatedClaims.map((claim) => claim.claimKey).sort();
+  if (JSON.stringify(expectedClaimKeys) !== JSON.stringify(translatedClaimKeys)) throw new Error("Translation provider changed or omitted Claim identifiers.");
   const metadata = payload as { model?: string; system_fingerprint?: string; id?: string };
   return { ...parsed, provider: "OpenRouter", model, modelVersion: metadata.system_fingerprint ?? metadata.model ?? metadata.id ?? null, rawOutput };
 }

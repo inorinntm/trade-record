@@ -13,7 +13,7 @@ import {
   ResearchAiOutputValidationError,
 } from "./schemas";
 
-const PROMPT_VERSION = "research-ai-review-v1";
+const PROMPT_VERSION = "research-ai-review-v2-zh";
 const MAX_INPUT_JSON_CHARS = 50_000;
 const MAX_DOCUMENT_PROMPT_CHARS = 120_000;
 
@@ -212,6 +212,7 @@ function buildPrompts(
       "You are a review-only public-equity research assistant.",
       "Return only JSON matching the supplied schema. Use only the supplied D1 context and preserved document text.",
       "Do not fabricate IDs, quotations, dates, sources, or certainty. Every evidence quote must be copied verbatim.",
+      "Write summaries, key points, claimText, explanations, rationales, warnings and other research narrative in Simplified Chinese. Keep evidenceQuote verbatim in the source language so users can verify it against the preserved original text.",
       "FACT means a verifiable statement about a past or current state. Guidance, plans, expectations, targets, and other future-looking statements are FORECAST, never FACT.",
       "Your output is a suggestion for human review. Never claim to have changed a Claim, relation, Scenario, probability, Thesis, Catalyst, or Risk.",
       operationInstructions[operation],

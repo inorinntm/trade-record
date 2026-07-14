@@ -152,7 +152,8 @@ const researchSchemaStatements = [
   )`,
   `CREATE TABLE IF NOT EXISTS research_document_translations (
     id TEXT PRIMARY KEY NOT NULL, document_id TEXT NOT NULL REFERENCES research_documents(id) ON DELETE CASCADE,
-    target_language TEXT NOT NULL, translated_title TEXT NOT NULL, translated_summary TEXT, translated_text TEXT,
+    target_language TEXT NOT NULL, translated_title TEXT NOT NULL, translated_summary TEXT,
+    translated_key_points TEXT, translated_claims TEXT, translated_text TEXT,
     provider TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(document_id, target_language)
   )`,
@@ -205,6 +206,11 @@ async function initializeResearchDatabase() {
   ] as const;
   for (const [name, definition] of additions) {
     if (!existing.has(name)) await d1.prepare(`ALTER TABLE research_documents ADD COLUMN ${name} ${definition}`).run();
+  }
+  const translationColumns = await d1.prepare("PRAGMA table_info(research_document_translations)").all<{ name: string }>();
+  const existingTranslationColumns = new Set(translationColumns.results.map((column) => column.name));
+  for (const [name, definition] of [["translated_key_points", "TEXT"], ["translated_claims", "TEXT"]] as const) {
+    if (!existingTranslationColumns.has(name)) await d1.prepare(`ALTER TABLE research_document_translations ADD COLUMN ${name} ${definition}`).run();
   }
   await d1.prepare("CREATE INDEX IF NOT EXISTS research_documents_company_event_idx ON research_documents(company_id, event_at)").run();
 }

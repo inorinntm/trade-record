@@ -59,6 +59,19 @@ describe("IR RSS/Atom connector", () => {
     });
   });
 
+  it("unwraps Bing discovery links to the original HTTPS publisher", () => {
+    const original = "https://www.reuters.com/technology/nvidia-story";
+    const rss = `<?xml version="1.0"?><rss version="2.0"><channel><item>
+      <guid>bing-story</guid><title>NVIDIA update</title>
+      <link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=${encodeURIComponent(original)}</link>
+      <News:Source xmlns:News="https://bing.com/news">Reuters</News:Source>
+      <description>NVIDIA announced an update.</description></item></channel></rss>`;
+    expect(parseIrFeed(rss, "https://www.bing.com/news/search?q=NVIDIA&format=rss")[0]).toMatchObject({
+      url: original,
+      author: "Reuters",
+    });
+  });
+
   it("prefers the actual PDF and captures preview and webcast links", async () => {
     const html = `<html><head><meta property="og:image" content="/cover.jpg"></head><body>
       <a href="/events/default.aspx">Presentations</a>

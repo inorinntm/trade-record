@@ -94,12 +94,12 @@ const knownMediaFeeds: Record<string, Array<{
   feedUrl: string;
 }>> = {
   NVDA: [{
-    sourceId: "research-source-google-news-nvda",
-    sourceName: "Google News · NVIDIA discovery",
-    domain: "news.google.com",
+    sourceId: "research-source-bing-news-nvda",
+    sourceName: "Bing News · NVIDIA discovery",
+    domain: "bing.com",
     credibilityLevel: "C",
     connectorType: "MEDIA_RSS",
-    feedUrl: "https://news.google.com/rss/search?q=NVIDIA%20OR%20NVDA%20when%3A7d&hl=en-US&gl=US&ceid=US%3Aen",
+    feedUrl: "https://www.bing.com/news/search?q=NVIDIA%20OR%20NVDA&format=rss&mkt=en-US&setlang=en-US",
   }],
 };
 

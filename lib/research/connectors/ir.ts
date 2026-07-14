@@ -106,6 +106,19 @@ function parseDate(value: string | null): string | null {
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
+function unwrapDiscoveryUrl(value: string, base: string): string {
+  try {
+    const candidate = new URL(value, base);
+    if (/(?:^|\.)bing\.com$/i.test(candidate.hostname) && /\/news\/apiclick\.aspx$/i.test(candidate.pathname)) {
+      const original = candidate.searchParams.get("url");
+      if (original) return original;
+    }
+  } catch {
+    // The normal URL validation below will reject malformed values.
+  }
+  return value;
+}
+
 export function canonicalizeIrUrl(value: string, base?: string): string {
   const url = new URL(value, base);
   url.hash = "";
@@ -192,8 +205,9 @@ export function parseIrFeed(xml: string, feedUrl: string): IrFeedItem[] {
 
   for (const block of blocks) {
     const title = normalizeExtractedText(firstTag(block, ["title"]) ?? "");
-    const rawLink = atom ? atomLink(block) ?? firstTag(block, ["link"]) : firstTag(block, ["link"]);
-    if (!title || !rawLink) continue;
+    const discoveredLink = atom ? atomLink(block) ?? firstTag(block, ["link"]) : firstTag(block, ["link"]);
+    if (!title || !discoveredLink) continue;
+    const rawLink = unwrapDiscoveryUrl(discoveredLink, feedUrl);
     let url: string;
     try {
       url = canonicalizeIrUrl(assertSafeIrUrl(rawLink, feedUrl).toString());

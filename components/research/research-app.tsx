@@ -1,0 +1,758 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import Image from "next/image";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Bookmark,
+  BookOpenCheck,
+  Building2,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleGauge,
+  ExternalLink,
+  FileSearch,
+  FileText,
+  Heart,
+  GitBranch,
+  History,
+  Inbox,
+  LibraryBig,
+  Languages,
+  Link2,
+  Menu,
+  MessageSquareQuote,
+  Moon,
+  Plus,
+  Presentation,
+  Quote,
+  Radio,
+  RefreshCw,
+  Rss,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  StickyNote,
+  Newspaper,
+  Download,
+  X,
+} from "lucide-react";
+import { ResearchFormModal, type ResearchFormKind, type ResearchMutation } from "./research-forms";
+import {
+  companyLabel,
+  emptyResearchPayload,
+  listValue,
+  type Materiality,
+  type ResearchCatalyst,
+  type ResearchClaim,
+  type ResearchCompany,
+  type ResearchDocument,
+  type ResearchDocumentEngagement,
+  type ResearchDocumentTranslation,
+  type ResearchNote,
+  type ResearchPayload,
+  type ResearchRisk,
+  type ResearchScenario,
+  type ResearchSource,
+  type ResearchView,
+  type SourceLevel,
+} from "./research-types";
+
+type Notice = { tone: "success" | "error"; message: string } | null;
+
+const researchNav = [
+  ["dashboard", "变化总览", BookOpenCheck, "/research"],
+  ["companies", "公司清单", Building2, "/research/companies"],
+  ["documents", "原始文档", FileText, "/research/documents"],
+  ["claims", "Claims", MessageSquareQuote, "/research/claims"],
+  ["review", "审核队列", Inbox, "/research/review"],
+  ["sources", "来源管理", Rss, "/research/sources"],
+  ["search", "全局搜索", Search, "/research/search"],
+] as const;
+
+const sourceLabels: Record<SourceLevel, string> = { A: "Primary", B: "Fact News", C: "Research", D: "SNS Lead", E: "Low Confidence" };
+const materialityOrder: Record<Materiality, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+
+function normalizePayload(input: unknown): ResearchPayload {
+  const value = input && typeof input === "object" ? input as Partial<ResearchPayload> : {};
+  const array = <T,>(candidate: T[] | undefined): T[] => Array.isArray(candidate) ? candidate : [];
+  return {
+    companies: array(value.companies), sources: array(value.sources), documents: array(value.documents),
+    documentEngagements: array(value.documentEngagements), documentTranslations: array(value.documentTranslations), claims: array(value.claims),
+    claimSources: array(value.claimSources), claimRelations: array(value.claimRelations), scenarios: array(value.scenarios),
+    scenarioEvidence: array(value.scenarioEvidence), catalysts: array(value.catalysts), risks: array(value.risks),
+    reviewTasks: array(value.reviewTasks), fetchRuns: array(value.fetchRuns), dashboard: value.dashboard ?? null, dailyBrief: value.dailyBrief ?? null,
+    feedSubscriptions: array(value.feedSubscriptions), notes: array(value.notes), auditLogs: array(value.auditLogs),
+  };
+}
+
+function dateText(value?: string | null, compact = false): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("zh-CN", compact
+    ? { month: "short", day: "numeric", timeZone: "Asia/Tokyo" }
+    : { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Tokyo" }).format(date);
+}
+
+function relativeFreshness(value?: string | null): string {
+  if (!value) return "尚未同步";
+  const elapsed = Date.now() - new Date(value).getTime();
+  if (!Number.isFinite(elapsed)) return "时间未知";
+  const minutes = Math.max(0, Math.round(elapsed / 60_000));
+  if (minutes < 2) return "刚刚更新";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} 小时前`;
+  return `${Math.round(hours / 24)} 天前`;
+}
+
+function tags(value: ResearchCompany["tags"]): string[] { return listValue(value); }
+function scenarioItems(value: ResearchScenario["assumptions"]): string[] { return listValue(value); }
+
+function sourceLevel(document: ResearchDocument, sources: ResearchSource[]): SourceLevel {
+  return document.sourceLevelSnapshot || sources.find((item) => item.id === document.sourceId)?.credibilityLevel || "C";
+}
+
+function companyFor(companyId: string | null | undefined, companies: ResearchCompany[]): ResearchCompany | undefined {
+  return companies.find((company) => company.id === companyId);
+}
+
+function cleanLivePayload(payload: ResearchPayload): { data: ResearchPayload; hiddenDemo: number } {
+  const companies = payload.companies.filter((company) => !company.isDemo);
+  const companyIds = new Set(companies.map((company) => company.id));
+  const documents = payload.documents.filter((document) => !document.isDemo && (!document.companyId || companyIds.has(document.companyId)));
+  const documentIds = new Set(documents.map((document) => document.id));
+  const claims = payload.claims.filter((claim) => !claim.isDemo && (!claim.companyId || companyIds.has(claim.companyId)) && (!claim.documentId || documentIds.has(claim.documentId)));
+  const claimIds = new Set(claims.map((claim) => claim.id));
+  const scenarios = payload.scenarios.filter((scenario) => !scenario.isDemo && companyIds.has(scenario.companyId));
+  const scenarioIds = new Set(scenarios.map((scenario) => scenario.id));
+  const hiddenDemo = payload.companies.length - companies.length + payload.documents.length - documents.length + payload.claims.length - claims.length + payload.scenarios.length - scenarios.length;
+  return { hiddenDemo, data: {
+    ...payload,
+    companies,
+    documents,
+    documentEngagements: payload.documentEngagements.filter((item) => documentIds.has(item.documentId)),
+    documentTranslations: payload.documentTranslations.filter((item) => documentIds.has(item.documentId)),
+    claims,
+    claimSources: payload.claimSources.filter((item) => claimIds.has(item.claimId) && documentIds.has(item.documentId)),
+    claimRelations: payload.claimRelations.filter((item) => claimIds.has(item.sourceClaimId) && claimIds.has(item.targetClaimId)),
+    scenarios,
+    scenarioEvidence: payload.scenarioEvidence.filter((item) => scenarioIds.has(item.scenarioId) && claimIds.has(item.claimId)),
+    catalysts: payload.catalysts.filter((item) => companyIds.has(item.companyId)),
+    risks: payload.risks.filter((item) => companyIds.has(item.companyId)),
+    reviewTasks: payload.reviewTasks.filter((item) => !item.companyId || companyIds.has(item.companyId)),
+    fetchRuns: payload.fetchRuns.filter((item) => !item.companyId || companyIds.has(item.companyId)),
+    feedSubscriptions: payload.feedSubscriptions.filter((item) => companyIds.has(item.companyId)),
+    notes: payload.notes.filter((item) => !item.companyId || companyIds.has(item.companyId)),
+    auditLogs: payload.auditLogs.filter((item) => !item.companyId || companyIds.has(item.companyId)),
+  }};
+}
+
+export function ResearchApp({ view, companyId }: { view: ResearchView; companyId?: string }) {
+  const [rawData, setRawData] = useState<ResearchPayload>(emptyResearchPayload);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState<"sec" | "ir" | "media" | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [dark, setDark] = useState(true);
+  const [form, setForm] = useState<ResearchFormKind | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await fetch("/api/research", { cache: "no-store" });
+      const result = await response.json() as unknown;
+      if (!response.ok) throw new Error(typeof result === "object" && result && "error" in result ? String((result as { error: unknown }).error) : "研究数据读取失败");
+      setRawData(normalizePayload(result));
+    } catch (error) {
+      setNotice({ tone: "error", message: error instanceof Error ? error.message : "研究数据读取失败" });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Initial API hydration runs once; subsequent refreshes are user actions.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+  useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
+
+  const { data, hiddenDemo } = useMemo(() => cleanLivePayload(rawData), [rawData]);
+  const latestRun = useMemo(() => [...data.fetchRuns].sort((a, b) => String(b.completedAt || b.startedAt || "").localeCompare(String(a.completedAt || a.startedAt || "")))[0], [data.fetchRuns]);
+  const latestDocument = useMemo(() => [...data.documents].sort((a, b) => String(b.importedAt || b.createdAt || "").localeCompare(String(a.importedAt || a.createdAt || "")))[0], [data.documents]);
+  const freshestAt = [latestRun?.completedAt, latestRun?.startedAt, latestDocument?.importedAt, latestDocument?.createdAt].filter(Boolean).sort().at(-1) || null;
+  const title = view === "company" ? companyLabel(data.companies.find((company) => company.id === companyId) || { id: "", ticker: "公司研究" }) : researchNav.find(([key]) => key === view)?.[1] || "研究信息流";
+
+  const mutate: ResearchMutation = async (action, payload, successMessage) => {
+    const response = await fetch("/api/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data: payload }) });
+    const result = await response.json() as { error?: unknown };
+    if (!response.ok) throw new Error(String(result.error || "保存失败"));
+    setNotice({ tone: "success", message: successMessage });
+    await load();
+  };
+
+  const sync = async (provider: "sec" | "ir" | "media", targetCompanyId?: string) => {
+    setSyncing(provider);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/research/sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, companyId: targetCompanyId }) });
+      const result = await response.json() as { error?: unknown; message?: unknown; importedDocuments?: number };
+      if (!response.ok) throw new Error(String(result.error || `${provider.toUpperCase()} 同步失败`));
+      setNotice({ tone: "success", message: String(result.message || `${provider.toUpperCase()} 同步完成${typeof result.importedDocuments === "number" ? `，新增 ${result.importedDocuments} 份文档` : ""}`) });
+      await load();
+    } catch (error) {
+      setNotice({ tone: "error", message: error instanceof Error ? error.message : "同步失败" });
+    } finally {
+      setSyncing(null);
+    }
+  };
+
+  return <div className="research-shell">
+    <aside className={`research-sidebar ${mobileNav ? "research-sidebar-open" : ""}`}>
+      <Link className="research-brand" href="/research"><span className="research-brand-mark">RI</span><span><b>Research Intelligence</b><small>Verified information flow</small></span></Link>
+      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => <Link key={key} href={href} className={view === key || (view === "company" && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{key === "review" && data.reviewTasks.filter((item) => !item.status || ["PENDING", "ACTIVE"].includes(item.status)).length > 0 && <em>{data.reviewTasks.filter((item) => !item.status || ["PENDING", "ACTIVE"].includes(item.status)).length}</em>}</Link>)}</nav>
+      <div className="research-sidebar-status"><span className={`research-live-dot ${latestRun?.status === "FAILED" ? "research-live-dot-error" : ""}`}/><div><b>Live source pipeline</b><small>{relativeFreshness(freshestAt)}</small></div></div>
+      <Link className="research-back-link" href="/"><ArrowLeft size={16}/>返回 Trade Record</Link>
+    </aside>
+    {mobileNav && <button className="research-nav-backdrop" onClick={() => setMobileNav(false)} aria-label="关闭导航"/>}
+    <main className="research-main">
+      <header className="research-topbar">
+        <button className="research-icon-button research-mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={19}/></button>
+        <div className="research-title"><span>INSTITUTIONAL RESEARCH WORKFLOW</span><h1>{title}</h1></div>
+        <div className="research-top-actions">
+          <div className="research-freshness"><Radio size={14}/><span><b>{latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "Live sources" : "Awaiting setup"}</b><small>{relativeFreshness(freshestAt)}</small></span></div>
+          <button className="research-icon-button" onClick={() => setDark((current) => !current)} aria-label="切换主题">{dark ? <Sun size={17}/> : <Moon size={17}/>}</button>
+          <button className="research-button research-button-secondary" disabled={Boolean(syncing) || !data.companies.length} onClick={() => void sync("sec", companyId)} title={!data.companies.length ? "先添加公司" : "同步 SEC 原始文件"}>{syncing === "sec" ? <RefreshCw className="research-spin" size={15}/> : <ShieldCheck size={15}/>}SEC Sync</button>
+          <button className="research-button research-button-secondary research-ir-sync" disabled={Boolean(syncing) || !data.companies.length} onClick={() => void sync("ir", companyId)} title={!data.companies.length ? "先添加公司" : "同步公司 IR feed"}>{syncing === "ir" ? <RefreshCw className="research-spin" size={15}/> : <Rss size={15}/>}IR Sync</button>
+        </div>
+      </header>
+      <div className="research-quick-create" aria-label="快速创建"><button onClick={() => setForm("company")}><Building2 size={14}/>公司</button><button onClick={() => setForm("source")}><Rss size={14}/>来源</button><button onClick={() => setForm("document")} disabled={!data.companies.length}><FileText size={14}/>文档</button><button onClick={() => setForm("claim")} disabled={!data.companies.length}><MessageSquareQuote size={14}/>Claim</button></div>
+      {notice && <div className={`research-notice research-notice-${notice.tone}`}><span>{notice.tone === "success" ? <CheckCircle2 size={16}/> : <AlertTriangle size={16}/>} {notice.message}</span><button onClick={() => setNotice(null)} aria-label="关闭提示"><X size={15}/></button></div>}
+      {hiddenDemo > 0 && <div className="research-demo-hidden"><ShieldCheck size={15}/>已隐藏 {hiddenDemo} 条 Demo 记录；本模块只显示 Live 数据。</div>}
+      {loading ? <ResearchLoading/> : <>
+        {view === "dashboard" && <ResearchDashboard data={data} setForm={setForm} mutate={mutate}/>} 
+        {view === "companies" && <CompaniesView data={data} setForm={setForm} mutate={mutate}/>} 
+        {view === "company" && <CompanyView data={data} companyId={companyId || ""} setForm={setForm} mutate={mutate} sync={sync}/>} 
+        {view === "documents" && <DocumentsView data={data} setForm={setForm} refresh={load}/>} 
+        {view === "claims" && <ClaimsView data={data} setForm={setForm} mutate={mutate}/>} 
+        {view === "review" && <ReviewView data={data} mutate={mutate}/>} 
+        {view === "sources" && <SourcesView data={data} setForm={setForm} mutate={mutate}/>} 
+        {view === "search" && <SearchView data={data}/>} 
+      </>}
+    </main>
+    {form && <ResearchFormModal kind={form} companies={data.companies} sources={data.sources} documents={data.documents} mutate={mutate} onClose={() => setForm(null)} initialCompanyId={companyId}/>} 
+  </div>;
+}
+
+function ResearchLoading() { return <div className="research-loading"><div/><div/><div/><div className="research-loading-wide"/></div>; }
+
+function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
+  const pendingTasks = data.reviewTasks.filter((item) => !item.status || ["PENDING", "ACTIVE"].includes(item.status));
+  const materialClaims = data.claims.filter((claim) => claim.materiality === "CRITICAL" || claim.materiality === "HIGH");
+  const primaryDocuments = data.documents.filter((document) => sourceLevel(document, data.sources) === "A");
+  const upcoming = [...data.catalysts].filter((item) => !item.status || ["UPCOMING", "UNKNOWN"].includes(item.status)).sort((a, b) => String(a.expectedDate || "9999").localeCompare(String(b.expectedDate || "9999"))).slice(0, 6);
+  const latestClaims = [...materialClaims].sort((a, b) => String(b.lastObservedAt || b.createdAt || "").localeCompare(String(a.lastObservedAt || a.createdAt || ""))).slice(0, 5);
+  const briefItems = data.dailyBrief?.items?.slice(0, 6) || [];
+
+  if (!data.companies.length) return <EmptyOnboarding setForm={setForm} mutate={mutate}/>;
+  return <div className="research-page-stack">
+    <section className="research-hero"><div><span className="research-eyebrow">WHAT CHANGED · NOT A NEWS FEED</span><h2>只处理真正改变研究状态的信息</h2><p>原始来源、独立确认、Claim 关系和人工审核被放在同一条可追溯信息链中。</p></div><div className="research-hero-signal"><Radio size={22}/><span><b>{data.fetchRuns[0]?.status === "FAILED" ? "同步需要处理" : "来源管道已连接"}</b><small>{data.fetchRuns.length ? `${data.fetchRuns.length} 次抓取记录` : "等待首次 SEC / IR 同步"}</small></span></div></section>
+    <section className="research-metric-grid"><ResearchMetric label="Live 公司" value={data.companies.length} hint={`${data.companies.filter((item) => item.researchStatus === "REVIEW_REQUIRED").length} 家需要复查`} icon={<Building2/>}/><ResearchMetric label="A级原始文件" value={primaryDocuments.length} hint={`${data.documents.length} 份总文档`} icon={<ShieldCheck/>}/><ResearchMetric label="高重要性 Claims" value={materialClaims.length} hint={`${data.claims.filter((item) => item.reviewStatus === "PENDING").length} 条待确认`} icon={<MessageSquareQuote/>}/><ResearchMetric label="审核队列" value={pendingTasks.length} hint={`${data.reviewTasks.filter((item) => item.taskType === "CONFLICT_REVIEW").length} 项冲突`} icon={<Inbox/>}/></section>
+    <section className="research-dashboard-grid">
+      <ResearchPanel title="今日重要变化" subtitle={briefItems.length ? `${briefItems.length} 条已去重变化` : "只显示新增、更新、纠正与反驳"} className="research-panel-wide">
+        {briefItems.length ? <div className="research-change-list">{briefItems.map((item, index) => <article key={item.id || `${item.title}-${index}`}><span className={`research-change-icon research-material-${(item.importance || "MEDIUM").toLowerCase()}`}><Activity size={15}/></span><div><b>{item.title || item.type || "研究状态变化"}</b><p>{item.summary || "已进入研究信息流。"}</p><small>{companyFor(item.companyId, data.companies)?.ticker || "GLOBAL"} · {dateText(item.occurredAt, true)}</small></div></article>)}</div> : <ResearchEmpty icon={<Activity/>} title="过去 24 小时没有已确认的重要变化" text="同步 SEC 或公司 IR 后，新增事实和纠正会在这里出现。"/>}
+      </ResearchPanel>
+      <ResearchPanel title="Review Queue" subtitle="AI 和自动匹配不能绕过人工审核"><div className="research-task-mini-list">{pendingTasks.slice(0, 6).map((task) => <Link href="/research/review" key={task.id}><span className="research-priority-dot"/><div><b>{task.title || task.taskType || "待审核研究项目"}</b><small>{companyFor(task.companyId, data.companies)?.ticker || "GLOBAL"} · {task.sourceLevel || "—"} · {task.materiality || "NORMAL"}</small></div><ChevronRight size={15}/></Link>)}{!pendingTasks.length && <ResearchEmpty icon={<Check/>} title="审核队列已清空" text="新的摘要、Claim 或关系建议会等待你的确认。"/>}</div></ResearchPanel>
+      <ResearchPanel title="新增高重要性 Claims" subtitle="按最近观察时间排序"><div className="research-claim-mini-list">{latestClaims.map((claim) => <Link href="/research/claims" key={claim.id}><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType || "FACT"}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality || "MEDIUM"}</span></div><b>{claim.claimText}</b><small>{companyFor(claim.companyId, data.companies)?.ticker || "—"} · {dateText(claim.lastObservedAt || claim.createdAt, true)}</small></Link>)}{!latestClaims.length && <ResearchEmpty icon={<Quote/>} title="尚无高重要性 Claim" text="可以手动创建，或从新文档的处理结果中审核确认。"/>}</div></ResearchPanel>
+      <ResearchPanel title="Upcoming Catalysts" subtitle="业务事件，不包含价格触发条件"><div className="research-catalyst-list">{upcoming.map((item) => <article key={item.id}><CalendarDays size={16}/><div><b>{item.title}</b><small>{companyFor(item.companyId, data.companies)?.ticker || "—"} · {item.catalystType || "OTHER"}</small></div><time>{dateText(item.expectedDate, true)}</time></article>)}{!upcoming.length && <ResearchEmpty icon={<CalendarDays/>} title="暂无未来 Catalyst" text="公司事件与监管节点会按时间显示。"/>}</div></ResearchPanel>
+      <ResearchPanel title="Source Health" subtitle="关注缺失原始来源与同步失败"><SourceHealth data={data}/></ResearchPanel>
+    </section>
+  </div>;
+}
+
+function EmptyOnboarding({ setForm, mutate }: { setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
+  return <section className="research-onboarding"><div className="research-onboarding-icon"><LibraryBig size={30}/></div><span>LIVE RESEARCH SETUP</span><h2>还没有 Live 研究公司</h2><p>从一家公司和一个可信来源开始。创建后即可同步 SEC / IR 原始文件；这里不会填充 Demo 新闻，也不会产生交易建议。</p><div className="research-onboarding-steps"><div><b>1</b><span><strong>添加公司</strong><small>Ticker、交易所、CIK / IR URL</small></span></div><div><b>2</b><span><strong>连接原始来源</strong><small>SEC 与公司 Investor Relations</small></span></div><div><b>3</b><span><strong>审核 Claims</strong><small>事实必须回到原文证据</small></span></div></div><div className="research-onboarding-actions"><button className="research-button research-button-primary" onClick={() => setForm("company")}><Plus size={16}/>添加第一家公司</button><button className="research-button research-button-secondary" onClick={() => void mutate("importTradingTickers", {}, "已从交易记录复制公司 Ticker；未复制 Thesis、仓位或盈亏") }><Building2 size={16}/>从当前交易导入 Ticker</button><button className="research-button research-button-secondary" onClick={() => setForm("source")}><Rss size={16}/>创建来源</button></div><small className="research-import-safety">导入只复制 Ticker 与公司名称，不复制交易 Thesis、Position、PnL 或价格条件。</small></section>;
+}
+
+function CompaniesView({ data, setForm, mutate }: { data: ResearchPayload; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("ALL");
+  const companies = data.companies.filter((company) => (!query || `${company.ticker} ${companyLabel(company)} ${company.sector || ""}`.toLowerCase().includes(query.toLowerCase())) && (status === "ALL" || company.researchStatus === status));
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">WATCHLIST · LIVE ONLY</span><h2>公司研究清单</h2><p>研究状态独立于 LIVE / PAPER 账户，也不会自动创建交易计划。</p></div><div className="research-page-head-actions"><button className="research-button research-button-secondary" onClick={() => void mutate("importTradingTickers", {}, "已从交易记录复制公司 Ticker；未复制 Thesis、仓位或盈亏")}><Building2 size={15}/>从交易导入 Ticker</button><button className="research-button research-button-primary" onClick={() => setForm("company")}><Plus size={15}/>添加公司</button></div></section><div className="research-filterbar"><label><Search size={15}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ticker、公司或行业"/></label><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="ALL">全部状态</option><option value="WATCHING">Watching</option><option value="RESEARCHING">Researching</option><option value="REVIEW_REQUIRED">Review required</option><option value="THESIS_STABLE">Thesis stable</option><option value="THESIS_CHANGED">Thesis changed</option><option value="COOLING">Cooling</option></select><span>{companies.length} / {data.companies.length} 家</span></div>{companies.length ? <div className="research-company-grid">{companies.map((company) => <CompanyCard key={company.id} company={company} data={data}/>)}</div> : <ResearchEmptyPage icon={<Building2/>} title="没有符合筛选的 Live 公司" text="调整筛选，或添加新的研究对象。" action={() => setForm("company")} actionText="添加公司"/>}</div>;
+}
+
+function CompanyCard({ company, data }: { company: ResearchCompany; data: ResearchPayload }) {
+  const documents = data.documents.filter((item) => item.companyId === company.id);
+  const claims = data.claims.filter((item) => item.companyId === company.id);
+  const pending = data.reviewTasks.filter((item) => item.companyId === company.id && (!item.status || ["PENDING", "ACTIVE"].includes(item.status))).length;
+  const mainRisk = data.risks.filter((item) => item.companyId === company.id && item.status !== "RESOLVED").sort((a, b) => (materialityOrder[b.severity || "LOW"] || 0) - (materialityOrder[a.severity || "LOW"] || 0))[0];
+  const nextCatalyst = data.catalysts.filter((item) => item.companyId === company.id && item.status !== "OCCURRED").sort((a, b) => String(a.expectedDate || "9999").localeCompare(String(b.expectedDate || "9999")))[0];
+  return <Link href={`/research/companies/${company.id}`} className="research-company-card"><header><span className="research-ticker">{company.ticker}</span><span className={`research-status research-status-${(company.researchStatus || "WATCHING").toLowerCase()}`}>{(company.researchStatus || "WATCHING").replaceAll("_", " ")}</span></header><h3>{companyLabel(company)}</h3><p>{company.currentThesis || "尚未填写当前研究 Thesis。"}</p><div className="research-tag-row">{tags(company.tags).slice(0, 4).map((tag) => <span key={tag}>{tag}</span>)}{company.sector && <span>{company.sector}</span>}</div><div className="research-company-counts"><span><b>{documents.length}</b> documents</span><span><b>{claims.length}</b> claims</span><span className={pending ? "research-count-alert" : ""}><b>{pending}</b> review</span></div><footer><span>{mainRisk ? <><ShieldAlert size={14}/>{mainRisk.title}</> : <><ShieldCheck size={14}/>暂无活跃风险</>}</span><span>{nextCatalyst ? dateText(nextCatalyst.expectedDate, true) : dateText(company.nextReviewDate, true)}<ChevronRight size={14}/></span></footer></Link>;
+}
+
+function CompanyView({ data, companyId, setForm, mutate, sync }: { data: ResearchPayload; companyId: string; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation; sync: (provider: "sec" | "ir" | "media", companyId?: string) => Promise<void> }) {
+  const company = data.companies.find((item) => item.id === companyId);
+  if (!company) return <ResearchEmptyPage icon={<Building2/>} title="找不到这家 Live 公司" text="它可能尚未创建、已归档，或属于被隐藏的 Demo 数据。" href="/research/companies" actionText="返回公司清单"/>;
+  const documents = data.documents.filter((item) => item.companyId === company.id);
+  const claims = data.claims.filter((item) => item.companyId === company.id);
+  const scenarios = data.scenarios.filter((item) => item.companyId === company.id);
+  const catalysts = data.catalysts.filter((item) => item.companyId === company.id);
+  const risks = data.risks.filter((item) => item.companyId === company.id);
+  const pending = data.reviewTasks.filter((item) => item.companyId === company.id && (!item.status || ["PENDING", "ACTIVE"].includes(item.status)));
+  const aSources = documents.filter((document) => sourceLevel(document, data.sources) === "A").length;
+  const probabilities = scenarios.map((scenario) => scenario.probability).filter((value): value is number => typeof value === "number");
+  const probabilityTotal = probabilities.reduce((sum, value) => sum + value, 0);
+  const probabilityWarning = probabilities.length > 0 && (probabilityTotal < 95 || probabilityTotal > 105);
+  return <div className="research-page-stack"><section className="research-company-hero"><div><div className="research-company-title-row"><span className="research-ticker research-ticker-large">{company.ticker}</span><span className={`research-status research-status-${(company.researchStatus || "WATCHING").toLowerCase()}`}>{(company.researchStatus || "WATCHING").replaceAll("_", " ")}</span></div><h2>{companyLabel(company)}</h2><p>{company.exchange || "Exchange 未设置"} · {company.sector || "Sector 未设置"} · {company.industry || "Industry 未设置"}</p></div><div className="research-company-hero-actions"><button className="research-button research-button-secondary" onClick={() => void sync("sec", company.id)}><ShieldCheck size={15}/>同步 SEC</button><button className="research-button research-button-secondary" onClick={() => void sync("ir", company.id)}><Rss size={15}/>同步 IR</button><button className="research-button research-button-secondary" onClick={() => void sync("media", company.id)}><Newspaper size={15}/>同步媒体</button><button className="research-button research-button-quiet" onClick={() => setForm("scenario")}><GitBranch size={14}/>Scenario</button><button className="research-button research-button-quiet" onClick={() => setForm("catalyst")}><CalendarDays size={14}/>Catalyst</button><button className="research-button research-button-quiet" onClick={() => setForm("risk")}><ShieldAlert size={14}/>Risk</button><button className="research-button research-button-quiet" onClick={() => setForm("note")}><StickyNote size={14}/>Note</button>{company.investorRelationsUrl && <a className="research-button research-button-quiet" href={company.investorRelationsUrl} target="_blank" rel="noreferrer">IR <ExternalLink size={14}/></a>}</div></section><section className="research-thesis"><span>CURRENT RESEARCH THESIS</span><p>{company.currentThesis || "尚未填写。同步信息不会自动修改 Thesis；所有变化需要用户确认。"}</p><footer><small>最近更新 {dateText(company.thesisLastUpdatedAt || company.updatedAt)}</small><small>下次复查 {dateText(company.nextReviewDate)}</small></footer></section><section className="research-metric-grid"><ResearchMetric label="A级来源文件" value={aSources} hint={`${documents.length} 份原始记录`} icon={<ShieldCheck/>}/><ResearchMetric label="Claims" value={claims.length} hint={`${claims.filter((item) => item.materiality === "CRITICAL" || item.materiality === "HIGH").length} 条高重要性`} icon={<MessageSquareQuote/>}/><ResearchMetric label="待审核" value={pending.length} hint="AI 建议尚未进入正式研究" icon={<Inbox/>}/><ResearchMetric label="活跃风险" value={risks.filter((item) => item.status !== "RESOLVED" && item.status !== "ARCHIVED").length} hint={`${catalysts.filter((item) => item.status === "UPCOMING").length} 个未来 Catalyst`} icon={<ShieldAlert/>}/></section>{probabilityWarning && <div className="research-probability-warning"><AlertTriangle size={15}/>Bull / Base / Bear 当前概率合计 {probabilityTotal}%。允许不等于 100%，但建议复查假设；系统不会自动修改。</div>}<section className="research-scenario-grid">{(["BULL", "BASE", "BEAR"] as const).map((type) => <ScenarioCard key={type} scenario={scenarios.find((item) => item.scenarioType === type)} type={type} data={data} claims={claims} mutate={mutate}/>)}</section><CompanyTimeline company={company} data={data} mutate={mutate}/><section className="research-company-detail-grid"><ResearchPanel title="最新重大 Claims" subtitle="证据、来源和审核状态同时可见" className="research-panel-wide"><div className="research-claim-list">{[...claims].sort((a, b) => (materialityOrder[b.materiality || "LOW"] || 0) - (materialityOrder[a.materiality || "LOW"] || 0)).slice(0, 6).map((claim) => <ClaimCard key={claim.id} claim={claim} data={data} mutate={mutate} compact/>)}{!claims.length && <ResearchEmpty icon={<MessageSquareQuote/>} title="暂无 Claim" text="从原文创建 Claim，并保留逐字证据。" action={() => setForm("claim")} actionText="创建 Claim"/>}</div></ResearchPanel><ResearchPanel title="Catalysts" subtitle="未来业务与监管事件"><CatalystRiskList catalysts={catalysts}/></ResearchPanel><ResearchPanel title="Risks" subtitle="可能性、严重度与趋势独立"><CatalystRiskList risks={risks}/></ResearchPanel><ResearchPanel title="最近原始文档" subtitle={`${documents.length} 份 · 按导入时间`} className="research-panel-wide"><DocumentTable documents={[...documents].sort((a, b) => String(b.importedAt || b.createdAt || "").localeCompare(String(a.importedAt || a.createdAt || ""))).slice(0, 8)} data={data}/>{!documents.length && <ResearchEmpty icon={<FileText/>} title="尚无 Live 文档" text="同步 SEC / IR 或手动导入原文。" action={() => setForm("document")} actionText="导入文档"/>}</ResearchPanel></section></div>;
+}
+
+function ScenarioCard({ scenario, type, data, claims, mutate }: { scenario?: ResearchScenario; type: "BULL" | "BASE" | "BEAR"; data: ResearchPayload; claims: ResearchClaim[]; mutate: ResearchMutation }) {
+  const evidence = scenario ? data.scenarioEvidence.filter((item) => item.scenarioId === scenario.id) : [];
+  const submitEvidence = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!scenario) return;
+    const form = new FormData(event.currentTarget);
+    const claimId = String(form.get("claimId") || "");
+    if (!claimId) return;
+    await mutate("linkScenarioEvidence", { scenarioId: scenario.id, claimId, impact: String(form.get("impact") || "SUPPORTS"), explanation: String(form.get("explanation") || "").trim(), reviewStatus: "CONFIRMED" }, "Claim 已关联至 Scenario");
+  };
+  return <article className={`research-scenario-card research-scenario-${type.toLowerCase()}`}><header><span>{type}</span><b>{scenario?.probability === null || scenario?.probability === undefined ? "—" : `${scenario.probability}%`}</b></header><h3>{scenario?.title || `${type[0]}${type.slice(1).toLowerCase()} scenario 未建立`}</h3><p>{scenario?.thesis || "等待用户定义业务假设、信息 Trigger 与失效条件。"}</p>{scenario && <><div className="research-scenario-section"><span>关键假设</span>{scenarioItems(scenario.assumptions).slice(0, 3).map((item) => <small key={item}>{item}</small>)}</div>{evidence.length > 0 && <div className="research-scenario-evidence">{evidence.slice(0, 2).map((item) => <span key={item.id}>{item.impact} · {data.claims.find((claim) => claim.id === item.claimId)?.claimText || "Claim"}</span>)}</div>}{claims.length > 0 && <details className="research-scenario-link"><summary>关联 Claim</summary><form onSubmit={submitEvidence}><select name="claimId" required defaultValue=""><option value="" disabled>选择 Claim</option>{claims.map((claim) => <option key={claim.id} value={claim.id}>{claim.claimText.slice(0, 80)}</option>)}</select><select name="impact" defaultValue="SUPPORTS"><option value="SUPPORTS">Supports</option><option value="WEAKENS">Weakens</option><option value="INVALIDATES">Invalidates</option><option value="NEUTRAL">Neutral</option></select><input name="explanation" required placeholder="说明影响"/><button className="research-button research-button-secondary" type="submit">Link</button></form></details>}<footer><span>{scenario.status || "ACTIVE"}</span><span>{evidence.length} evidence</span></footer></>}</article>;
+}
+
+type ActivityTab = "COMPANY" | "MEDIA";
+type ActivityRailEntry = { kind: "DOCUMENT"; document: ResearchDocument } | { kind: "GAP"; id: string; label: string };
+type ActivityDetailDocument = ResearchDocument & { ticker?: string; companyName?: string; sourceName?: string; sourceType?: string; sourceLevel?: SourceLevel; rawText?: string | null };
+type ActivityAiRecord = { id: string; taskType: string; provider?: string; model?: string; parsedOutput?: unknown; status?: string; errorMessage?: string | null; generatedAt?: string; createdAt?: string };
+type ActivityDetailPayload = {
+  document: ActivityDetailDocument;
+  claims: ResearchClaim[];
+  notes: ResearchNote[];
+  engagement: ResearchDocumentEngagement;
+  translations: ResearchDocumentTranslation[];
+  aiRecords: ActivityAiRecord[];
+  fileUrl: string | null;
+};
+
+const activityLabels: Record<string, string> = {
+  EARNINGS: "财报与业绩", PRESENTATION: "Presentation", CONFERENCE: "会议",
+  ANNUAL_MEETING: "股东大会", INVESTOR_EVENT: "投资者活动", PRODUCT_EVENT: "产品活动",
+  PRESS_RELEASE: "公司公告", SEC_FILING: "SEC 文件", TRANSCRIPT: "Transcript",
+  MEDIA_NEWS: "媒体新闻", MEDIA_ANALYSIS: "媒体分析", OTHER: "其他活动",
+};
+
+const dateConfidenceLabels: Record<string, string> = {
+  CONFIRMED: "日期已确认", GUIDED: "公司指引", EXPECTED: "市场预期",
+  INFERRED: "系统推测", RUMORED: "传闻日期", UNKNOWN: "日期待确认",
+};
+
+function activityDate(document: ResearchDocument): string {
+  return document.eventAt || document.publishedAt || document.importedAt || document.createdAt || "";
+}
+
+function isOfficialDocument(document: ResearchDocument, data: ResearchPayload): boolean {
+  const source = data.sources.find((item) => item.id === document.sourceId);
+  return sourceLevel(document, data.sources) === "A" && (document.isPrimarySource || ["COMPANY_IR", "SEC", "REGULATOR", "GOVERNMENT", "COURT"].includes(source?.sourceType || ""));
+}
+
+function compressedRail(documents: ResearchDocument[]): ActivityRailEntry[] {
+  const entries: ActivityRailEntry[] = [];
+  documents.forEach((document, index) => {
+    if (index > 0) {
+      const previous = new Date(activityDate(documents[index - 1])).getTime();
+      const current = new Date(activityDate(document)).getTime();
+      const gapDays = Math.round(Math.abs(current - previous) / 86_400_000);
+      if (Number.isFinite(gapDays) && gapDays > 75) {
+        const months = Math.max(3, Math.round(gapDays / 30));
+        entries.push({ kind: "GAP", id: `gap-${documents[index - 1].id}-${document.id}`, label: `中间 ${months} 个月无活动 · 时间已压缩` });
+      }
+    }
+    entries.push({ kind: "DOCUMENT", document });
+  });
+  return entries;
+}
+
+function activityIcon(kind?: string | null) {
+  if (kind === "PRESENTATION") return <Presentation/>;
+  if (kind === "MEDIA_NEWS" || kind === "MEDIA_ANALYSIS") return <Newspaper/>;
+  if (["CONFERENCE", "ANNUAL_MEETING", "INVESTOR_EVENT", "PRODUCT_EVENT"].includes(kind || "")) return <Radio/>;
+  if (kind === "EARNINGS") return <CircleGauge/>;
+  if (kind === "SEC_FILING") return <ShieldCheck/>;
+  if (kind === "TRANSCRIPT") return <Quote/>;
+  return <FileText/>;
+}
+
+function ActivityVisual({ document }: { document: ResearchDocument }) {
+  const ownFile = document.rawObjectKey ? `/api/research/documents/${encodeURIComponent(document.id)}/file` : null;
+  const pdfUrl = document.mimeType === "application/pdf" || (document.downloadUrl || document.url || "").toLowerCase().includes(".pdf") ? ownFile || document.downloadUrl || document.url : null;
+  if (document.previewImageUrl && !/news\.google\.com/i.test(document.url || "")) return <Image src={document.previewImageUrl} alt="" fill unoptimized sizes="310px" referrerPolicy="no-referrer"/>;
+  if (pdfUrl && document.activityKind === "PRESENTATION") return <iframe src={`${pdfUrl}#page=1&toolbar=0&navpanes=0`} title={`${document.title} 第一页`} loading="lazy" tabIndex={-1}/>;
+  return <div className={`research-activity-visual-placeholder research-activity-visual-${(document.activityKind || "other").toLowerCase()}`}>{activityIcon(document.activityKind)}<span>{activityLabels[document.activityKind || "OTHER"] || document.documentType || "Activity"}</span></div>;
+}
+
+function ActivityCard({ document, data, onOpen }: { document: ResearchDocument; data: ResearchPayload; onOpen: (id: string) => void }) {
+  const level = sourceLevel(document, data.sources);
+  const source = data.sources.find((item) => item.id === document.sourceId);
+  const engagement = data.documentEngagements.find((item) => item.documentId === document.id);
+  const claims = data.claims.filter((item) => item.documentId === document.id).length;
+  return <article className="research-activity-card" role="button" tabIndex={0} onClick={() => onOpen(document.id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onOpen(document.id); }}>
+    <div className="research-activity-visual"><ActivityVisual document={document}/><div className="research-activity-card-flags">{engagement?.isFavorite && <Bookmark size={15} fill="currentColor"/>}{engagement?.isLiked && <Heart size={15} fill="currentColor"/>}</div></div>
+    <div className="research-activity-card-body"><div className="research-activity-card-meta"><SourceBadge level={level}/><span>{activityLabels[document.activityKind || "OTHER"] || document.documentType || "Activity"}</span></div><time>{dateText(activityDate(document))}{document.dateConfidence && document.dateConfidence !== "CONFIRMED" ? ` · ${dateConfidenceLabels[document.dateConfidence] || document.dateConfidence}` : ""}</time><h4>{document.title}</h4><p>{document.summary || "点击查看原文、AI 摘要、Key points 与 Claims。"}</p><footer><span>{source?.name || document.author || "Unknown source"}</span><span>{claims} Claims <ArrowRight size={14}/></span></footer></div>
+  </article>;
+}
+
+function HorizontalActivityRail({ title, subtitle, documents, data, onOpen, emptyText }: { title: string; subtitle: string; documents: ResearchDocument[]; data: ResearchPayload; onOpen: (id: string) => void; emptyText: string }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const entries = compressedRail(documents);
+  const scroll = (direction: number) => rail.current?.scrollBy({ left: direction * Math.min(720, rail.current.clientWidth * .8), behavior: "smooth" });
+  return <section className="research-activity-timeline"><header><div><h3>{title}</h3><p>{subtitle}</p></div><div className="research-activity-scroll-controls"><button type="button" onClick={() => scroll(-1)} aria-label="向左"><ChevronLeft/></button><button type="button" onClick={() => scroll(1)} aria-label="向右"><ChevronRight/></button></div></header>
+    {documents.length ? <div className="research-activity-rail" ref={rail}>{entries.map((entry) => entry.kind === "GAP" ? <div className="research-activity-gap" key={entry.id}><span/><b>{entry.label}</b><span/></div> : <ActivityCard key={entry.document.id} document={entry.document} data={data} onOpen={onOpen}/>)}</div> : <div className="research-activity-empty"><CalendarDays/><span>{emptyText}</span></div>}
+  </section>;
+}
+
+function CompanyTimeline({ company, data, mutate }: { company: ResearchCompany; data: ResearchPayload; mutate: ResearchMutation }) {
+  const [tab, setTab] = useState<ActivityTab>("COMPANY");
+  const [mediaLevel, setMediaLevel] = useState<"ALL" | SourceLevel>("ALL");
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
+  const [now] = useState(() => Date.now());
+  const companyDocuments = data.documents.filter((item) => item.companyId === company.id && isOfficialDocument(item, data));
+  const mediaDocuments = data.documents.filter((item) => item.companyId === company.id && !isOfficialDocument(item, data));
+  const visible = (tab === "COMPANY" ? companyDocuments : mediaDocuments)
+    .filter((item) => tab === "COMPANY" || mediaLevel === "ALL" || sourceLevel(item, data.sources) === mediaLevel);
+  const future = visible.filter((item) => new Date(activityDate(item)).getTime() > now).sort((a, b) => activityDate(a).localeCompare(activityDate(b)));
+  const latest = visible.filter((item) => new Date(activityDate(item)).getTime() <= now).sort((a, b) => activityDate(b).localeCompare(activityDate(a)));
+  return <section className="research-activity-workspace">
+    <header className="research-activity-workspace-head"><div><span className="research-eyebrow">COMPANY INFORMATION FLOW</span><h2>Activities</h2><p>按活动发生时间整理；发布时间、原始文件和来源等级分别保留。</p></div><div className="research-activity-tabs"><button type="button" className={tab === "COMPANY" ? "active" : ""} onClick={() => setTab("COMPANY")}><ShieldCheck/>公司原始信息 <b>{companyDocuments.length}</b></button><button type="button" className={tab === "MEDIA" ? "active" : ""} onClick={() => setTab("MEDIA")}><Newspaper/>媒体与分析 <b>{mediaDocuments.length}</b></button></div></header>
+    {tab === "MEDIA" && <div className="research-media-levels"><span>可信度</span>{(["ALL", "B", "C", "D", "E"] as const).map((level) => <button type="button" key={level} className={mediaLevel === level ? "active" : ""} onClick={() => setMediaLevel(level)}>{level === "ALL" ? "全部" : `${level} · ${sourceLabels[level]}`}</button>)}</div>}
+    <HorizontalActivityRail title="未来 Activities" subtitle={tab === "COMPANY" ? "只展示已获得日期依据的公司活动；推测日期会明确标记。" : "已知的媒体日程与研究发布节点。"} documents={future} data={data} onOpen={setSelectedDocumentId} emptyText="目前没有已确认的未来活动；同步后会在这里预留时间位置。"/>
+    <HorizontalActivityRail title="最新 Activities" subtitle={tab === "COMPANY" ? "财报、Presentation、会议、公告、Transcript 与 SEC 文件。" : "新闻与分析按 B–E 级分层，不重复计作独立原始证据。"} documents={latest} data={data} onOpen={setSelectedDocumentId} emptyText={tab === "COMPANY" ? "同步 SEC / IR 后，公司的原始活动会显示在这里。" : "添加媒体 RSS / Atom 来源并同步后显示。"}/>
+    <details className="research-audit-timeline-disclosure"><summary><History/>展开完整研究审计时间轴</summary><CompanyAuditTimeline company={company} data={data}/></details>
+    {selectedDocumentId && <ActivityDetailDrawer documentId={selectedDocumentId} mutate={mutate} onClose={() => setSelectedDocumentId(null)}/>}
+  </section>;
+}
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: string; mutate: ResearchMutation; onClose: () => void }) {
+  const [detail, setDetail] = useState<ActivityDetailPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const autoAiDocument = useRef<string | null>(null);
+  const loadDetail = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/research/documents/${encodeURIComponent(documentId)}`, { cache: "no-store" });
+      const result = await response.json() as ActivityDetailPayload & { error?: string };
+      if (!response.ok) throw new Error(result.error || "文档读取失败");
+      setDetail(result);
+      setError(null);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "文档读取失败"); }
+    finally { setLoading(false); }
+  }, [documentId]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadDetail(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadDetail]);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose]);
+  useEffect(() => {
+    if (!detail?.document.rawText || autoAiDocument.current === detail.document.id) return;
+    const hasSummary = Boolean(detail.document.summary) || detail.aiRecords.some((item) => item.taskType === "summarizeDocument" && item.status !== "FAILED");
+    const hasClaims = detail.claims.length > 0 || detail.aiRecords.some((item) => item.taskType === "extractClaims" && item.status !== "FAILED");
+    if (hasSummary && hasClaims) return;
+    autoAiDocument.current = detail.document.id;
+    void (async () => {
+      try {
+        const statusResponse = await fetch("/api/research/ai", { cache: "no-store" });
+        const status = await statusResponse.json() as { configured?: boolean };
+        if (!status.configured) return;
+        setActionBusy("AI");
+        for (const operation of [hasSummary ? null : "summarizeDocument", hasClaims ? null : "extractClaims"].filter(Boolean)) {
+          await fetch("/api/research/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation, documentId: detail.document.id }) });
+        }
+        await loadDetail();
+      } finally { setActionBusy(null); }
+    })();
+  }, [detail, loadDetail]);
+  const toggleEngagement = async (field: "isFavorite" | "isLiked") => {
+    if (!detail) return;
+    setActionBusy(field);
+    await mutate("setDocumentEngagement", { documentId, [field]: !Boolean(detail.engagement[field]) }, field === "isFavorite" ? "收藏状态已更新" : "喜欢状态已更新");
+    await loadDetail();
+    setActionBusy(null);
+  };
+  const translate = async () => {
+    setActionBusy("translation");
+    try {
+      const response = await fetch(`/api/research/documents/${encodeURIComponent(documentId)}/translate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ targetLanguage: "zh-CN" }) });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "翻译失败");
+      await loadDetail();
+      setShowTranslation(true);
+      setError(null);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "翻译失败"); }
+    finally { setActionBusy(null); }
+  };
+  const addNote = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!detail) return;
+    const form = event.currentTarget;
+    const content = String(new FormData(form).get("content") || "").trim();
+    if (!content) return;
+    setActionBusy("note");
+    await mutate("createNote", { companyId: detail.document.companyId, documentId, content }, "笔记已保存");
+    form.reset();
+    await loadDetail();
+    setActionBusy(null);
+  };
+  const summaryRecord = detail?.aiRecords.find((item) => item.taskType === "summarizeDocument");
+  const summaryOutput = objectValue(summaryRecord?.parsedOutput);
+  const claimRecord = detail?.aiRecords.find((item) => item.taskType === "extractClaims");
+  const claimOutput = objectValue(claimRecord?.parsedOutput);
+  const suggestedClaims = Array.isArray(claimOutput?.claims) ? claimOutput.claims.map(objectValue).filter((item): item is Record<string, unknown> => Boolean(item)) : [];
+  const translation = detail?.translations.find((item) => item.targetLanguage === "zh-CN");
+  const document = detail?.document;
+  const displayTitle = showTranslation && translation ? translation.translatedTitle : document?.title;
+  const displaySummary = showTranslation && translation ? translation.translatedSummary : (typeof summaryOutput?.summary === "string" ? summaryOutput.summary : document?.summary);
+  const displayText = showTranslation && translation ? translation.translatedText : document?.rawText;
+  return <div className="research-activity-drawer-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}><aside className="research-activity-drawer" aria-modal="true" role="dialog" aria-label="Activity 详情">
+    <header className="research-activity-drawer-top"><div>{document && <><span className="research-eyebrow">{activityLabels[document.activityKind || "OTHER"] || document.documentType} · {document.ticker}</span><h2>{displayTitle || "Activity"}</h2><p>{document.sourceName || document.author || "Unknown source"} · 活动 {dateText(activityDate(document))} · 发布 {dateText(document.publishedAt)}</p></>}</div><button type="button" onClick={onClose} aria-label="关闭"><X/></button></header>
+    {loading && !detail ? <div className="research-activity-drawer-loading"><RefreshCw className="research-spin"/>正在读取原文与研究记录…</div> : error && !detail ? <div className="research-ai-unavailable"><AlertTriangle/><span>{error}</span></div> : document && detail ? <div className="research-activity-detail-body">
+      <div className="research-activity-detail-actions"><button type="button" className={detail.engagement.isFavorite ? "active" : ""} disabled={actionBusy === "isFavorite"} onClick={() => void toggleEngagement("isFavorite")}><Bookmark fill={detail.engagement.isFavorite ? "currentColor" : "none"}/>收藏</button><button type="button" className={detail.engagement.isLiked ? "active" : ""} disabled={actionBusy === "isLiked"} onClick={() => void toggleEngagement("isLiked")}><Heart fill={detail.engagement.isLiked ? "currentColor" : "none"}/>喜欢</button><button type="button" className={showTranslation ? "active" : ""} disabled={actionBusy === "translation"} onClick={() => translation ? setShowTranslation((value) => !value) : void translate()}><Languages/>{actionBusy === "translation" ? "翻译中…" : translation ? showTranslation ? "查看原文" : "中文翻译" : "一键翻译"}</button>{document.url && <a href={document.url} target="_blank" rel="noreferrer"><ExternalLink/>原始链接</a>}{document.transcriptUrl && <a href={document.transcriptUrl} target="_blank" rel="noreferrer"><Quote/>Transcript / Webcast</a>}{(detail.fileUrl || document.downloadUrl) && <a href={detail.fileUrl ? `${detail.fileUrl}?download=1` : document.downloadUrl || "#"} target="_blank" rel="noreferrer"><Download/>下载材料</a>}</div>
+      <section className="research-activity-detail-summary"><header><div><span>AI SUMMARY</span><h3>摘要与 Key points</h3></div>{summaryRecord && <small>AI Generated · Pending Review · {summaryRecord.model}</small>}{actionBusy === "AI" && <small><RefreshCw className="research-spin"/>AI 正在整理原文…</small>}</header><p>{displaySummary || "尚无摘要。没有配置 API Key 时仍可在文档页手动填写摘要。"}</p>{stringList(summaryOutput?.keyPoints).length > 0 && <div className="research-key-points">{stringList(summaryOutput?.keyPoints).map((point, index) => <div key={`${index}-${point}`}><b>{index + 1}</b><span>{point}</span></div>)}</div>}{stringList(summaryOutput?.uncertainties).length > 0 && <details><summary>不确定性与缺失上下文</summary>{stringList(summaryOutput?.uncertainties).map((item) => <p key={item}>{item}</p>)}</details>}</section>
+      <section className="research-activity-detail-section"><header><div><span>CLAIMS</span><h3>可验证陈述</h3></div><small>{detail.claims.length} 条已进入研究数据 · {suggestedClaims.length} 条 AI 待审核</small></header><div className="research-activity-claims">{detail.claims.map((claim) => <article key={claim.id}><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality}</span><span className={`research-pill research-review-${(claim.reviewStatus || "PENDING").toLowerCase()}`}>{claim.reviewStatus}</span></div><h4>{claim.claimText}</h4>{claim.evidenceQuote && <blockquote>{claim.evidenceQuote}</blockquote>}</article>)}{suggestedClaims.map((claim, index) => <article className="research-activity-claim-suggestion" key={`suggestion-${index}`}><div><span className={`research-pill research-claim-${String(claim.claimType || "FACT").toLowerCase()}`}>{String(claim.claimType || "FACT")}</span><span className="research-pill research-review-pending">AI Generated · Pending Review</span></div><h4>{String(claim.claimText || "")}</h4>{Boolean(claim.evidenceQuote) && <blockquote>{String(claim.evidenceQuote)}</blockquote>}</article>)}{detail.claims.length === 0 && suggestedClaims.length === 0 && <p className="research-activity-inline-empty">尚无 Claims；AI 未启用时可从文档页手动创建。</p>}</div></section>
+      <section className="research-activity-detail-section"><header><div><span>FULL TEXT</span><h3>{document.accessMode === "LINK_ONLY" ? "来源访问" : "保存的原始内容"}</h3></div><small>{document.language || "语言未知"} · 原始内容不会被 AI 覆盖</small></header>{displayText ? <pre className="research-activity-fulltext">{displayText}</pre> : <p className="research-activity-inline-empty">此来源仅保存链接或附件。请使用上方原始链接查看完整内容。</p>}</section>
+      <section className="research-activity-detail-section"><header><div><span>PERSONAL NOTES</span><h3>笔记</h3></div><small>{detail.notes.length} 条</small></header><form className="research-activity-note-form" onSubmit={addNote}><textarea name="content" required placeholder="记录你对这份材料的判断、待验证问题或后续动作…"/><button type="submit" className="research-button research-button-primary" disabled={actionBusy === "note"}>{actionBusy === "note" ? "保存中…" : "添加笔记"}</button></form><div className="research-activity-notes">{detail.notes.map((note) => <article key={note.id}><p>{note.content}</p><time>{dateText(note.createdAt)}</time></article>)}</div></section>
+    </div> : null}
+  </aside></div>;
+}
+
+type TimelineKind = "DOCUMENT" | "CLAIM" | "RELATION" | "SCENARIO" | "CATALYST" | "RISK" | "NOTE" | "AUDIT";
+type TimelineItem = { id: string; kind: TimelineKind; title: string; detail: string; at: string; meta?: string; reviewStatus?: string; sourceLevel?: SourceLevel; isPrimary?: boolean; originalUrl?: string | null };
+
+function previewAuditValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "string") return value;
+  try { return JSON.stringify(value); } catch { return "无法显示的审计值"; }
+}
+
+function CompanyAuditTimeline({ company, data }: { company: ResearchCompany; data: ResearchPayload }) {
+  const [kind, setKind] = useState<"ALL" | TimelineKind>("ALL");
+  const [review, setReview] = useState("ALL");
+  const [query, setQuery] = useState("");
+  const [primaryOnly, setPrimaryOnly] = useState(false);
+  const events = useMemo<TimelineItem[]>(() => {
+    const documents = data.documents.filter((item) => item.companyId === company.id);
+    const claims = data.claims.filter((item) => item.companyId === company.id);
+    const scenarios = data.scenarios.filter((item) => item.companyId === company.id);
+    const catalysts = data.catalysts.filter((item) => item.companyId === company.id);
+    const risks = data.risks.filter((item) => item.companyId === company.id);
+    const notes = data.notes.filter((item) => item.companyId === company.id);
+    const documentIds = new Set(documents.map((item) => item.id));
+    const claimIds = new Set(claims.map((item) => item.id));
+    const scenarioIds = new Set(scenarios.map((item) => item.id));
+    const catalystIds = new Set(catalysts.map((item) => item.id));
+    const riskIds = new Set(risks.map((item) => item.id));
+    const noteIds = new Set(notes.map((item) => item.id));
+    const auditEntityIds = new Set<string>([company.id, ...documentIds, ...claimIds, ...scenarioIds, ...catalystIds, ...riskIds, ...noteIds]);
+    return [
+      ...documents.map((item): TimelineItem => ({ id: `document-${item.id}`, kind: "DOCUMENT", title: item.title, detail: item.summary || `${item.documentType || "Document"} · ${item.author || "Unknown author"}`, at: item.publishedAt || item.importedAt || item.createdAt || "", meta: `${sourceLevel(item, data.sources)} · ${item.processingStatus || "UNPROCESSED"}`, reviewStatus: item.reviewStatus, sourceLevel: sourceLevel(item, data.sources), isPrimary: item.isPrimarySource, originalUrl: item.url })),
+      ...claims.map((item): TimelineItem => ({ id: `claim-${item.id}`, kind: "CLAIM", title: item.claimText, detail: item.evidenceQuote || "No evidence excerpt", at: item.lastObservedAt || item.firstObservedAt || item.createdAt || "", meta: `${item.claimType || "FACT"} · ${item.materiality || "MEDIUM"} · ${item.verificationStatus || "UNVERIFIED"}`, reviewStatus: item.reviewStatus, originalUrl: data.documents.find((document) => document.id === item.documentId)?.url })),
+      ...data.claimRelations.filter((item) => claimIds.has(item.sourceClaimId) || claimIds.has(item.targetClaimId)).map((item): TimelineItem => ({ id: `relation-${item.id}`, kind: "RELATION", title: `${item.relationType}: ${data.claims.find((claim) => claim.id === item.sourceClaimId)?.claimText || "Claim"}`, detail: item.explanation || `Target: ${data.claims.find((claim) => claim.id === item.targetClaimId)?.claimText || "Claim"}`, at: item.updatedAt || item.createdAt || "", meta: `Confidence ${item.confidence ?? "—"}%`, reviewStatus: item.reviewStatus })),
+      ...data.scenarioEvidence.filter((item) => scenarioIds.has(item.scenarioId)).map((item): TimelineItem => ({ id: `scenario-${item.id}`, kind: "SCENARIO", title: `${data.scenarios.find((scenario) => scenario.id === item.scenarioId)?.scenarioType || "SCENARIO"} · ${item.impact}`, detail: item.explanation || data.claims.find((claim) => claim.id === item.claimId)?.claimText || "Scenario evidence", at: item.updatedAt || item.createdAt || "", meta: "Scenario Evidence", reviewStatus: item.reviewStatus })),
+      ...catalysts.map((item): TimelineItem => ({ id: `catalyst-${item.id}`, kind: "CATALYST", title: item.title, detail: item.outcomeSummary || item.description || item.catalystType || "Catalyst", at: item.actualDate || item.expectedDate || item.updatedAt || item.createdAt || "", meta: `${item.importance || "MEDIUM"} · ${item.status || "UPCOMING"}` })),
+      ...risks.map((item): TimelineItem => ({ id: `risk-${item.id}`, kind: "RISK", title: item.title, detail: item.description || item.category || "Risk", at: item.updatedAt || item.createdAt || "", meta: `${item.severity || "MEDIUM"} · ${item.trend || "UNKNOWN"} · ${item.status || "ACTIVE"}` })),
+      ...notes.map((item): TimelineItem => ({ id: `note-${item.id}`, kind: "NOTE", title: "Research note", detail: item.content, at: item.updatedAt || item.createdAt || "", meta: "User note" })),
+      ...data.auditLogs.filter((item) => item.companyId === company.id || auditEntityIds.has(item.entityId)).map((item): TimelineItem => ({ id: `audit-${item.id}`, kind: "AUDIT", title: `${item.actorType || "SYSTEM"} · ${item.action}`, detail: `${item.entityType} ${item.entityId}\nOld: ${previewAuditValue(item.oldValue)}\nNew: ${previewAuditValue(item.newValue)}`, at: item.createdAt || "", meta: "Audit log" })),
+    ].filter((item) => item.at).sort((left, right) => right.at.localeCompare(left.at));
+  }, [company.id, data]);
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered = events.filter((item) => (kind === "ALL" || item.kind === kind) && (review === "ALL" || item.reviewStatus === review) && (!primaryOnly || item.kind === "DOCUMENT" && item.isPrimary) && (!normalizedQuery || `${item.title} ${item.detail} ${item.meta || ""}`.toLowerCase().includes(normalizedQuery)));
+  const icon = (eventKind: TimelineKind) => eventKind === "DOCUMENT" ? <FileText/> : eventKind === "CLAIM" ? <MessageSquareQuote/> : eventKind === "RELATION" || eventKind === "SCENARIO" ? <GitBranch/> : eventKind === "CATALYST" ? <CalendarDays/> : eventKind === "RISK" ? <ShieldAlert/> : eventKind === "NOTE" ? <StickyNote/> : <History/>;
+  return <ResearchPanel title="Company Timeline" subtitle={`${filtered.length} / ${events.length} events · 时间降序`}><div className="research-timeline-filters"><label><Search size={14}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="筛选标题、证据或审计内容"/></label><select value={kind} onChange={(event) => setKind(event.target.value as "ALL" | TimelineKind)}><option value="ALL">全部事件</option><option value="DOCUMENT">Documents</option><option value="CLAIM">Claims</option><option value="RELATION">Relations</option><option value="SCENARIO">Scenario evidence</option><option value="CATALYST">Catalysts</option><option value="RISK">Risks</option><option value="NOTE">Notes</option><option value="AUDIT">Audit</option></select><select value={review} onChange={(event) => setReview(event.target.value)}><option value="ALL">全部审核状态</option><option value="PENDING">Pending</option><option value="CONFIRMED">Confirmed</option><option value="EDITED">Edited</option><option value="REJECTED">Rejected</option></select><label className="research-timeline-check"><input type="checkbox" checked={primaryOnly} onChange={(event) => setPrimaryOnly(event.target.checked)}/>仅原始文档</label></div><div className="research-timeline">{filtered.map((item) => <details key={item.id}><summary><span className={`research-timeline-icon research-timeline-${item.kind.toLowerCase()}`}>{icon(item.kind)}</span><div><b>{item.title}</b><small>{item.kind} · {item.meta || "Research event"}</small></div><time>{dateText(item.at)}</time><ChevronRight size={15}/></summary><div className="research-timeline-detail"><p>{item.detail}</p><footer>{item.reviewStatus && <span className={`research-pill research-review-${item.reviewStatus.toLowerCase()}`}>{item.reviewStatus}</span>}{item.sourceLevel && <SourceBadge level={item.sourceLevel}/>} {item.originalUrl && <a href={item.originalUrl} target="_blank" rel="noreferrer">查看原文<ExternalLink size={13}/></a>}</footer></div></details>)}{!filtered.length && <ResearchEmpty icon={<History/>} title="没有符合筛选的 Timeline 事件" text="调整事件类型、审核状态或关键词。"/>}</div></ResearchPanel>;
+}
+
+type ResearchAiStatus = { loading: boolean; configured: boolean | null; provider?: string; model?: string; error?: string };
+
+function DocumentsView({ data, setForm, refresh }: { data: ResearchPayload; setForm: (form: ResearchFormKind) => void; refresh: () => Promise<void> }) {
+  const [query, setQuery] = useState("");
+  const [level, setLevel] = useState("ALL");
+  const [type, setType] = useState("ALL");
+  const [aiStatus, setAiStatus] = useState<ResearchAiStatus>({ loading: true, configured: null });
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch("/api/research/ai", { cache: "no-store", signal: controller.signal });
+        const result = await response.json() as { configured?: boolean; provider?: string; model?: string; error?: unknown };
+        if (!response.ok) throw new Error(String(result.error || "AI 状态读取失败"));
+        setAiStatus({ loading: false, configured: Boolean(result.configured), provider: result.provider, model: result.model });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setAiStatus({ loading: false, configured: null, error: error instanceof Error ? error.message : "AI 状态读取失败" });
+      }
+    })();
+    return () => controller.abort();
+  }, []);
+  const documents = data.documents.filter((document) => (!query || `${document.title} ${document.summary || ""} ${document.author || ""}`.toLowerCase().includes(query.toLowerCase())) && (level === "ALL" || sourceLevel(document, data.sources) === level) && (type === "ALL" || document.documentType === type));
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">IMMUTABLE SOURCE RECORDS</span><h2>原始文档</h2><p>原始文本、URL、发布时间与导入时间永久保留；摘要只是独立字段。</p></div><button className="research-button research-button-primary" onClick={() => setForm("document")} disabled={!data.companies.length}><Plus size={15}/>导入文档</button></section>{aiStatus.configured === false && <div className="research-ai-unavailable"><AlertTriangle size={15}/><span><b>AI 未配置</b><small>原文不受影响；你仍可手工填写摘要并创建 Claim。配置服务器 API Key 后再处理即可。</small></span></div>}{aiStatus.error && <div className="research-ai-unavailable"><AlertTriangle size={15}/><span><b>AI 状态不可用</b><small>{aiStatus.error}。文档和手工研究功能仍可正常使用。</small></span></div>}<div className="research-filterbar"><label><Search size={15}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="标题、摘要或作者"/></label><select value={level} onChange={(event) => setLevel(event.target.value)}><option value="ALL">全部来源等级</option>{Object.entries(sourceLabels).map(([key, label]) => <option key={key} value={key}>{key} · {label}</option>)}</select><select value={type} onChange={(event) => setType(event.target.value)}><option value="ALL">全部文档类型</option>{Array.from(new Set(data.documents.map((item) => item.documentType).filter(Boolean))).map((item) => <option key={item} value={item}>{item}</option>)}</select><span>{documents.length} 份</span></div><ResearchPanel title="文档索引" subtitle={`AI 只生成 Pending Review suggestion${aiStatus.model ? ` · ${aiStatus.model}` : ""}`}><DocumentTable documents={documents} data={data} aiStatus={aiStatus} onRefresh={refresh}/>{!documents.length && <ResearchEmpty icon={<FileSearch/>} title="没有符合条件的 Live 文档" text={data.companies.length ? "同步原始来源或手动导入全文。" : "请先添加一家公司。"} action={() => setForm(data.companies.length ? "document" : "company")} actionText={data.companies.length ? "导入文档" : "添加公司"}/>}</ResearchPanel></div>;
+}
+
+function DocumentTable({ documents, data, aiStatus, onRefresh }: { documents: ResearchDocument[]; data: ResearchPayload; aiStatus?: ResearchAiStatus; onRefresh?: () => Promise<void> }) {
+  if (!documents.length) return null;
+  return <div className="research-table-wrap"><table className="research-table"><thead><tr><th>文档</th><th>公司 / 来源</th><th>等级</th><th>发布时间</th><th>处理状态</th><th>Claims</th>{aiStatus && <th>AI Suggestions</th>}<th/></tr></thead><tbody>{documents.map((document) => { const source = data.sources.find((item) => item.id === document.sourceId); const claimCount = data.claims.filter((item) => item.documentId === document.id).length; const level = sourceLevel(document, data.sources); return <tr key={document.id}><td><b>{document.title}</b><small>{document.author || document.documentType || "Document"}{document.isPrimarySource ? " · Original source" : ""}</small></td><td><span>{companyFor(document.companyId, data.companies)?.ticker || "—"}</span><small>{source?.name || "User import"}</small></td><td><SourceBadge level={level}/></td><td><span>{dateText(document.publishedAt, true)}</span><small>导入 {dateText(document.importedAt || document.createdAt, true)}</small></td><td><span className={`research-status research-status-${(document.processingStatus || "UNPROCESSED").toLowerCase()}`}>{document.processingStatus || "UNPROCESSED"}</span><small>{document.reviewStatus || "PENDING"}</small></td><td><b>{claimCount}</b></td>{aiStatus && <td><DocumentAiActions document={document} status={aiStatus} onRefresh={onRefresh}/></td>}<td>{document.url ? <a className="research-table-link" href={document.url} target="_blank" rel="noreferrer" aria-label="打开原始链接"><ExternalLink size={15}/></a> : <span>—</span>}</td></tr>; })}</tbody></table></div>;
+}
+
+function DocumentAiActions({ document, status, onRefresh }: { document: ResearchDocument; status: ResearchAiStatus; onRefresh?: () => Promise<void> }) {
+  const [busy, setBusy] = useState<"summarizeDocument" | "extractClaims" | null>(null);
+  const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const run = async (operation: "summarizeDocument" | "extractClaims") => {
+    setBusy(operation);
+    setMessage(null);
+    try {
+      const response = await fetch("/api/research/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ operation, documentId: document.id }) });
+      const result = await response.json() as { error?: unknown; message?: unknown };
+      if (!response.ok) throw new Error(String(result.error || "AI 处理失败"));
+      setMessage({ tone: "success", text: String(result.message || "已生成 Pending Review suggestion") });
+      await onRefresh?.();
+    } catch (error) {
+      setMessage({ tone: "error", text: `${error instanceof Error ? error.message : "AI 处理失败"}；原文已保留，可继续手工处理。` });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const unavailable = status.loading || status.configured !== true;
+  return <div className="research-ai-actions"><div><button type="button" disabled={unavailable || Boolean(busy)} onClick={() => void run("summarizeDocument")} title="只生成 Pending Review 摘要建议">{busy === "summarizeDocument" ? <RefreshCw className="research-spin" size={12}/> : <FileText size={12}/>}摘要</button><button type="button" disabled={unavailable || Boolean(busy)} onClick={() => void run("extractClaims")} title="只生成 Pending Review Claim 建议">{busy === "extractClaims" ? <RefreshCw className="research-spin" size={12}/> : <MessageSquareQuote size={12}/>}Claims</button></div><small className="research-ai-pending">AI Generated · Pending Review</small>{status.configured === false && <small className="research-ai-error">未配置，可手工处理</small>}{message && <small className={`research-ai-result research-ai-result-${message.tone}`}>{message.text}</small>}</div>;
+}
+
+function ClaimsView({ data, setForm, mutate }: { data: ResearchPayload; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
+  const [query, setQuery] = useState("");
+  const [claimType, setClaimType] = useState("ALL");
+  const [materiality, setMateriality] = useState("ALL");
+  const claims = data.claims.filter((claim) => (!query || `${claim.claimText} ${claim.evidenceQuote || ""} ${claim.topic || ""}`.toLowerCase().includes(query.toLowerCase())) && (claimType === "ALL" || claim.claimType === claimType) && (materiality === "ALL" || claim.materiality === materiality)).sort((a, b) => (materialityOrder[b.materiality || "LOW"] || 0) - (materialityOrder[a.materiality || "LOW"] || 0));
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">VERIFIABLE STATEMENTS</span><h2>Claims 与来源链</h2><p>重复报道不会被当成独立证据；每个事实都必须返回原文。</p></div><button className="research-button research-button-primary" onClick={() => setForm("claim")} disabled={!data.companies.length}><Plus size={15}/>创建 Claim</button></section><div className="research-filterbar"><label><Search size={15}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Claim、Topic 或证据"/></label><select value={claimType} onChange={(event) => setClaimType(event.target.value)}><option value="ALL">全部 Claim 类型</option><option value="FACT">Fact</option><option value="INFERENCE">Inference</option><option value="OPINION">Opinion</option><option value="RUMOR">Rumor</option><option value="FORECAST">Forecast</option></select><select value={materiality} onChange={(event) => setMateriality(event.target.value)}><option value="ALL">全部重要性</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><span>{claims.length} 条</span></div><div className="research-claim-list">{claims.map((claim) => <ClaimCard key={claim.id} claim={claim} data={data} mutate={mutate}/>)}{!claims.length && <ResearchEmptyPage icon={<MessageSquareQuote/>} title="没有符合条件的 Live Claim" text="创建可验证 Claim，或先从原始来源导入文档。" action={() => setForm("claim")} actionText="创建 Claim"/>}</div></div>;
+}
+
+function ClaimCard({ claim, data, mutate, compact = false }: { claim: ResearchClaim; data: ResearchPayload; mutate: ResearchMutation; compact?: boolean }) {
+  const document = data.documents.find((item) => item.id === claim.documentId);
+  const source = data.sources.find((item) => item.id === document?.sourceId);
+  const provenance = data.claimSources.filter((item) => item.claimId === (claim.canonicalClaimId || claim.id) || item.claimId === claim.id);
+  const relations = data.claimRelations.filter((item) => item.sourceClaimId === claim.id || item.targetClaimId === claim.id);
+  const independent = provenance.filter((item) => item.isIndependentSource).length;
+  const secondary = provenance.filter((item) => ["SECONDARY_REPORT", "COMMENTARY", "REPOST"].includes(item.sourceRole || "")).length;
+  const original = provenance.filter((item) => item.isOriginalSource || item.sourceRole === "ORIGINAL").length;
+  return <article className={`research-claim-card ${compact ? "research-claim-card-compact" : ""}`}><header><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType || "FACT"}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality || "MEDIUM"}</span><span className={`research-pill research-review-${(claim.reviewStatus || "PENDING").toLowerCase()}`}>{claim.reviewStatus || "PENDING"}</span></div><span className="research-claim-confidence">{claim.confidence ?? "—"}% confidence</span></header><h3>{claim.claimText}</h3><div className="research-claim-meta"><span><Building2 size={13}/>{companyFor(claim.companyId, data.companies)?.ticker || "—"}</span><span><FileText size={13}/>{document?.title || "No document"}</span><span><ShieldCheck size={13}/>{source ? `${source.credibilityLevel || "?"} · ${source.name}` : "User source"}</span><span><CalendarDays size={13}/>{dateText(claim.firstObservedAt || claim.createdAt, true)}</span></div>{claim.evidenceQuote && <blockquote className="research-evidence"><Quote size={15}/><p>{claim.evidenceQuote}</p><small>{claim.evidenceLocation || "原文证据"}</small></blockquote>}{!compact && <div className="research-provenance"><span><b>{original}</b> original</span><span><b>{independent}</b> independent</span><span><b>{secondary}</b> secondary</span><span><b>{relations.filter((item) => item.relationType === "CONTRADICTS").length}</b> contradicts</span><span><b>{relations.filter((item) => item.relationType === "UPDATES" || item.relationType === "CORRECTS").length}</b> updates</span><span><GitBranch size={14}/>{claim.canonicalClaimId ? "Canonical variant" : "Canonical Claim"}</span></div>}{!compact && <ClaimLinkControls claim={claim} claims={data.claims} mutate={mutate}/>}<footer><span>{claim.topic || "Uncategorized"} · {claim.verificationStatus || "UNVERIFIED"}</span>{claim.reviewStatus === "PENDING" && <div><button className="research-button research-button-quiet" onClick={() => void mutate("reviewClaim", { id: claim.id, action: "REJECT" }, "Claim 已拒绝")}>拒绝</button><button className="research-button research-button-primary" onClick={() => void mutate("reviewClaim", { id: claim.id, action: "CONFIRM" }, "Claim 已由用户确认")}><Check size={14}/>确认</button></div>}</footer></article>;
+}
+
+function ClaimLinkControls({ claim, claims, mutate }: { claim: ResearchClaim; claims: ResearchClaim[]; mutate: ResearchMutation }) {
+  const candidates = claims.filter((item) => item.id !== claim.id && (!claim.companyId || item.companyId === claim.companyId));
+  const submitCanonical = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const canonicalClaimId = String(new FormData(event.currentTarget).get("canonicalClaimId") || "");
+    if (canonicalClaimId) await mutate("linkCanonical", { claimId: claim.id, canonicalClaimId }, "Claim 已关联至 canonical Claim");
+  };
+  const submitRelation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const targetClaimId = String(form.get("targetClaimId") || "");
+    if (!targetClaimId) return;
+    await mutate("createClaimRelation", { sourceClaimId: claim.id, targetClaimId, relationType: String(form.get("relationType") || "SUPPORTS"), explanation: String(form.get("explanation") || "").trim(), confidence: 100, reviewStatus: "CONFIRMED" }, "Claim 关系已建立");
+  };
+  if (!candidates.length) return null;
+  return <details className="research-link-controls"><summary><GitBranch size={14}/>Canonical 与 Claim Relation</summary><div><form onSubmit={submitCanonical}><label>设为 canonical variant<select name="canonicalClaimId" required defaultValue=""><option value="" disabled>选择 canonical Claim</option>{candidates.map((item) => <option key={item.id} value={item.id}>{item.claimText.slice(0, 90)}</option>)}</select></label><button className="research-button research-button-secondary" type="submit">Link canonical</button></form><form onSubmit={submitRelation}><label>目标 Claim<select name="targetClaimId" required defaultValue=""><option value="" disabled>选择目标</option>{candidates.map((item) => <option key={item.id} value={item.id}>{item.claimText.slice(0, 90)}</option>)}</select></label><label>关系<select name="relationType" defaultValue="SUPPORTS"><option value="SUPPORTS">Supports</option><option value="CONTRADICTS">Contradicts</option><option value="UPDATES">Updates</option><option value="SUPERSEDES">Supersedes</option><option value="DUPLICATES">Duplicates</option><option value="DERIVED_FROM">Derived from</option><option value="CORRECTS">Corrects</option><option value="CLARIFIES">Clarifies</option></select></label><label>说明<input name="explanation" required maxLength={1000}/></label><button className="research-button research-button-secondary" type="submit">建立关系</button></form></div></details>;
+}
+
+function ReviewView({ data, mutate }: { data: ResearchPayload; mutate: ResearchMutation }) {
+  const tasks = [...data.reviewTasks].filter((item) => !item.status || !["COMPLETED", "DISMISSED", "REJECTED"].includes(item.status)).sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0));
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">HUMAN-IN-THE-LOOP</span><h2>Review Queue</h2><p>AI 摘要、Claim、来源链、冲突和 Scenario impact 都必须由用户决定。</p></div><div className="research-review-summary"><b>{tasks.length}</b><span>items pending</span></div></section><div className="research-review-priority"><span><i className="research-priority-critical"/>A级 Critical</span><span><i className="research-priority-conflict"/>冲突 / 纠正</span><span><i className="research-priority-normal"/>普通审核</span></div>{tasks.length ? <div className="research-review-list">{tasks.map((task) => { const claim = data.claims.find((item) => item.id === (task.claimId || task.entityId)); const document = data.documents.find((item) => item.id === (task.documentId || (task.entityType === "DOCUMENT" ? task.entityId : null))); return <article key={task.id}><div className="research-review-rank"><b>{task.priority || "—"}</b><span>priority</span></div><div className="research-review-body"><header><div><span className="research-pill">{task.taskType || "REVIEW"}</span>{task.sourceLevel && <SourceBadge level={task.sourceLevel}/>} {task.materiality && <span className={`research-pill research-material-${task.materiality.toLowerCase()}`}>{task.materiality}</span>}</div><time>{dateText(task.createdAt)}</time></header><h3>{task.title || claim?.claimText || document?.title || "待审核研究项目"}</h3>{task.aiSuggestion && <div className="research-ai-suggestion"><CircleGauge size={15}/><span><b>AI suggestion · Pending Review</b><p>{task.aiSuggestion}</p></span></div>}{(task.evidence || claim?.evidenceQuote) && <blockquote className="research-evidence"><Quote size={15}/><p>{task.evidence || claim?.evidenceQuote}</p></blockquote>}<footer><span>{companyFor(task.companyId || claim?.companyId, data.companies)?.ticker || "GLOBAL"} · {task.status || "PENDING"}</span><div><button className="research-button research-button-quiet" onClick={() => void mutate("reviewTask", { id: task.id, status: "SNOOZED" }, "审核任务已延后")}>Snooze</button><button className="research-button research-button-quiet" onClick={() => void mutate("reviewTask", { id: task.id, status: "REJECTED" }, "审核建议已拒绝")}>Reject</button><button className="research-button research-button-primary" onClick={() => void mutate("reviewTask", { id: task.id, status: "COMPLETED" }, "审核项目已确认")}><Check size={14}/>Confirm</button></div></footer></div></article>; })}</div> : <ResearchEmptyPage icon={<CheckCircle2/>} title="审核队列已清空" text="新的 AI 建议、重复候选和冲突 Claim 会在这里等待人工处理。"/>}</div>;
+}
+
+type GlobalSearchResult = { id: string; kind: "Companies" | "Sources" | "Documents" | "Claims" | "Catalysts" | "Risks" | "Notes"; title: string; snippet: string; companyId?: string | null; meta?: string; href?: string; originalUrl?: string | null };
+
+function SearchView({ data }: { data: ResearchPayload }) {
+  const [query, setQuery] = useState("");
+  const normalized = query.trim().toLowerCase();
+  const matches = (values: Array<string | null | undefined>) => normalized.length > 0 && values.some((value) => value?.toLowerCase().includes(normalized));
+  const results = useMemo<GlobalSearchResult[]>(() => {
+    if (!normalized) return [];
+    return [
+      ...data.companies.filter((item) => matches([item.ticker, companyLabel(item), item.legalName, item.sector, item.industry])).map((item) => ({ id: item.id, kind: "Companies" as const, title: `${item.ticker} · ${companyLabel(item)}`, snippet: [item.exchange, item.sector, item.industry].filter(Boolean).join(" · ") || "Company research profile", companyId: item.id, href: `/research/companies/${item.id}`, meta: item.researchStatus || "WATCHING" })),
+      ...data.sources.filter((item) => matches([item.name, item.domain, item.notes, item.sourceType])).map((item) => ({ id: item.id, kind: "Sources" as const, title: item.name, snippet: item.notes || item.domain || "Research source", href: "/research/sources", meta: `${item.credibilityLevel || "?"} · ${item.sourceType || "OTHER"}` })),
+      ...data.documents.filter((item) => matches([item.title, item.summary, item.author])).map((item) => ({ id: item.id, kind: "Documents" as const, title: item.title, snippet: item.summary || `${item.documentType || "Document"} · ${item.author || "Unknown author"}`, companyId: item.companyId, href: item.companyId ? `/research/companies/${item.companyId}` : "/research/documents", originalUrl: item.url, meta: `${sourceLevel(item, data.sources)} · ${dateText(item.publishedAt, true)}` })),
+      ...data.claims.filter((item) => matches([item.claimText, item.normalizedClaimText, item.evidenceQuote, item.topic])).map((item) => ({ id: item.id, kind: "Claims" as const, title: item.claimText, snippet: item.evidenceQuote || "No evidence excerpt", companyId: item.companyId, href: item.companyId ? `/research/companies/${item.companyId}` : "/research/claims", originalUrl: data.documents.find((document) => document.id === item.documentId)?.url, meta: `${item.claimType || "FACT"} · ${item.materiality || "MEDIUM"}` })),
+      ...data.catalysts.filter((item) => matches([item.title, item.description, item.catalystType])).map((item) => ({ id: item.id, kind: "Catalysts" as const, title: item.title, snippet: item.description || item.catalystType || "Catalyst", companyId: item.companyId, href: `/research/companies/${item.companyId}`, meta: `${item.importance || "MEDIUM"} · ${dateText(item.expectedDate, true)}` })),
+      ...data.risks.filter((item) => matches([item.title, item.description, item.category])).map((item) => ({ id: item.id, kind: "Risks" as const, title: item.title, snippet: item.description || item.category || "Risk", companyId: item.companyId, href: `/research/companies/${item.companyId}`, meta: `${item.severity || "MEDIUM"} · ${item.trend || "UNKNOWN"}` })),
+      ...data.notes.filter((item) => matches([item.content])).map((item) => ({ id: item.id, kind: "Notes" as const, title: item.content.slice(0, 110), snippet: item.content, companyId: item.companyId, href: item.companyId ? `/research/companies/${item.companyId}` : "/research", meta: dateText(item.updatedAt || item.createdAt, true) })),
+    ];
+  // `matches` is intentionally derived from normalized and all research arrays.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, normalized]);
+  const groups = (["Companies", "Sources", "Documents", "Claims", "Catalysts", "Risks", "Notes"] as const).map((kind) => ({ kind, items: results.filter((item) => item.kind === kind) })).filter((group) => group.items.length);
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">GLOBAL RESEARCH SEARCH</span><h2>跨来源检索</h2><p>搜索公司、来源、文档摘要、Claim 证据、Catalyst、Risk 与研究笔记。</p></div>{normalized && <div className="research-review-summary"><b>{results.length}</b><span>results</span></div>}</section><label className="research-global-search"><Search size={20}/><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入 ticker、公司、来源、Claim、证据或风险……"/><kbd>Live only</kbd>{query && <button onClick={() => setQuery("")} aria-label="清空搜索"><X size={16}/></button>}</label>{!normalized ? <ResearchEmptyPage icon={<Search/>} title="从一个可验证对象开始搜索" text="结果按对象类型分组；文档和 Claim 会提供公司档案与原始链接。"/> : groups.length ? <div className="research-search-groups">{groups.map((group) => <ResearchPanel key={group.kind} title={group.kind} subtitle={`${group.items.length} results`}><div className="research-search-results">{group.items.map((item) => <article key={`${item.kind}-${item.id}`}><span className="research-search-kind">{item.kind.slice(0, 1)}</span><div><h3>{item.title}</h3><p>{item.snippet}</p><small>{item.companyId ? `${companyFor(item.companyId, data.companies)?.ticker || "—"} · ` : ""}{item.meta}</small></div><div className="research-search-links">{item.href && <Link href={item.href}>查看<ChevronRight size={14}/></Link>}{item.originalUrl && <a href={item.originalUrl} target="_blank" rel="noreferrer">原文<ExternalLink size={14}/></a>}</div></article>)}</div></ResearchPanel>)}</div> : <ResearchEmptyPage icon={<FileSearch/>} title="没有匹配的 Live 研究记录" text="尝试缩短关键词，或先同步 SEC / IR 原始来源。"/>}</div>;
+}
+
+function SourcesView({ data, setForm, mutate }: { data: ResearchPayload; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
+  const levels = (["A", "B", "C", "D", "E"] as SourceLevel[]).map((level) => ({ level, count: data.sources.filter((item) => item.credibilityLevel === level).length }));
+  return <div className="research-page-stack"><section className="research-page-head"><div><span className="research-eyebrow">SOURCE QUALITY · DIRECTION NEUTRAL</span><h2>来源管理</h2><p>来源等级、可信度、重要性和观点方向是四个不同维度。等级修改会进入审计记录。</p></div><div className="research-page-head-actions"><button className="research-button research-button-secondary" onClick={() => setForm("feed")} disabled={!data.companies.length}><Rss size={15}/>添加 IR Feed</button><button className="research-button research-button-primary" onClick={() => setForm("source")}><Plus size={15}/>创建来源</button></div></section><section className="research-source-distribution">{levels.map((item) => <div key={item.level}><SourceBadge level={item.level}/><b>{item.count}</b><small>{sourceLabels[item.level]}</small></div>)}</section><ResearchPanel title="IR Feed Subscriptions" subtitle="公司官方 RSS / Atom · 启用状态与健康度"><div className="research-feed-list">{data.feedSubscriptions.map((feed) => <article key={feed.id}><span className={`research-live-dot ${feed.healthStatus === "FAILED" || feed.lastError ? "research-live-dot-error" : ""}`}/><div><b>{companyFor(feed.companyId, data.companies)?.ticker || "—"} · {data.sources.find((source) => source.id === feed.sourceId)?.name || "Company IR"}</b><small>{feed.feedUrl}</small></div><span className={`research-status ${feed.isActive === false ? "research-status-archived" : "research-status-active"}`}>{feed.isActive === false ? "DISABLED" : feed.healthStatus || "ACTIVE"}</span><time>{relativeFreshness(feed.lastSuccessAt || feed.lastSyncedAt)}</time></article>)}{!data.feedSubscriptions.length && <ResearchEmpty icon={<Rss/>} title="尚无 IR Feed 订阅" text="添加公司官方 RSS / Atom 地址；失败会进入来源健康状态。" action={() => setForm("feed")} actionText="添加 Feed"/>}</div></ResearchPanel>{data.sources.length ? <div className="research-source-grid">{data.sources.map((source) => { const documents = data.documents.filter((item) => item.sourceId === source.id); const latest = [...documents].sort((a, b) => String(b.importedAt || b.createdAt || "").localeCompare(String(a.importedAt || a.createdAt || "")))[0]; return <SourceEditor key={source.id} source={source} documentCount={documents.length} latestAt={latest?.importedAt || latest?.createdAt} mutate={mutate}/>; })}</div> : <ResearchEmptyPage icon={<Rss/>} title="尚无 Live 来源" text="从 SEC、公司 IR 或手动来源开始。" action={() => setForm("source")} actionText="创建来源"/>}</div>;
+}
+
+function SourceEditor({ source, documentCount, latestAt, mutate }: { source: ResearchSource; documentCount: number; latestAt?: string | null; mutate: ResearchMutation }) {
+  const initialLevel = source.credibilityLevel || "C";
+  const initialReliability = source.defaultReliabilityScore ?? 70;
+  const [level, setLevel] = useState<SourceLevel>(initialLevel);
+  const [reliability, setReliability] = useState(initialReliability);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const changed = level !== initialLevel || reliability !== initialReliability;
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await mutate("updateSourceLevel", { id: source.id, credibilityLevel: level, defaultReliabilityScore: reliability }, `${source.name} 的来源等级已更新并记录审计`);
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "来源等级保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <article className="research-source-editor"><header><SourceBadge level={initialLevel}/><span className={`research-status ${source.isActive === false ? "research-status-archived" : "research-status-active"}`}>{source.isActive === false ? "INACTIVE" : "ACTIVE"}</span></header><h3>{source.name}</h3><p>{source.notes || `${source.sourceType || "OTHER"} source`}</p><div className="research-source-domain"><Link2 size={14}/><span>{source.domain || "No domain"}</span></div><form className="research-source-level-form" onSubmit={submit}><label>来源等级<select value={level} onChange={(event) => setLevel(event.target.value as SourceLevel)}><option value="A">A · Primary</option><option value="B">B · Fact News</option><option value="C">C · Research</option><option value="D">D · SNS Lead</option><option value="E">E · Low Confidence</option></select></label><label>Reliability<input type="number" min={0} max={100} value={reliability} onChange={(event) => setReliability(Number(event.target.value))}/></label><button className="research-button research-button-secondary" type="submit" disabled={!changed || saving}>{saving ? <RefreshCw className="research-spin" size={13}/> : <Check size={13}/>}保存</button></form>{error && <div className="research-source-save-error"><AlertTriangle size={13}/>{error}</div>}<footer><span><b>{documentCount}</b> documents</span><span><b>{initialReliability}</b> reliability</span><span>{latestAt ? relativeFreshness(latestAt) : "未导入"}</span></footer></article>;
+}
+
+function SourceHealth({ data }: { data: ResearchPayload }) {
+  const failures = data.fetchRuns.filter((item) => item.status === "FAILED");
+  const missingOriginal = data.documents.filter((item) => !item.isPrimarySource && !item.originalSourceDocumentId).length;
+  const secondaryOnly = data.claims.filter((claim) => { const sources = data.claimSources.filter((item) => item.claimId === (claim.canonicalClaimId || claim.id)); return sources.length > 1 && !sources.some((item) => item.isOriginalSource || item.sourceRole === "ORIGINAL"); }).length;
+  return <div className="research-health-grid"><div><span className={failures.length ? "research-health-alert" : "research-health-ok"}>{failures.length ? <AlertTriangle/> : <CheckCircle2/>}</span><b>{failures.length}</b><small>同步失败</small></div><div><span className={missingOriginal ? "research-health-warn" : "research-health-ok"}><FileSearch/></span><b>{missingOriginal}</b><small>缺原始来源</small></div><div><span className={secondaryOnly ? "research-health-warn" : "research-health-ok"}><GitBranch/></span><b>{secondaryOnly}</b><small>只有转述</small></div><div><span className="research-health-ok"><ShieldCheck/></span><b>{data.sources.filter((item) => item.credibilityLevel === "A").length}</b><small>A级来源</small></div></div>;
+}
+
+function CatalystRiskList({ catalysts, risks }: { catalysts?: ResearchCatalyst[]; risks?: ResearchRisk[] }) {
+  if (catalysts) return catalysts.length ? <div className="research-signal-list">{catalysts.slice(0, 6).map((item) => <article key={item.id}><span className={`research-signal-mark research-material-${(item.importance || "MEDIUM").toLowerCase()}`}/><div><b>{item.title}</b><small>{item.catalystType || "OTHER"} · {item.status || "UPCOMING"}</small></div><time>{dateText(item.expectedDate, true)}</time></article>)}</div> : <ResearchEmpty icon={<CalendarDays/>} title="暂无 Catalyst" text="等待用户创建或从文档审核确认。"/>;
+  const riskItems = risks || [];
+  return riskItems.length ? <div className="research-signal-list">{riskItems.slice(0, 6).map((item) => <article key={item.id}><span className={`research-signal-mark research-material-${(item.severity || "MEDIUM").toLowerCase()}`}/><div><b>{item.title}</b><small>{item.category || "OTHER"} · {item.trend || "UNKNOWN"}</small></div><time>{item.likelihood || "UNKNOWN"}</time></article>)}</div> : <ResearchEmpty icon={<ShieldAlert/>} title="暂无活跃 Risk" text="等待用户创建或从文档审核确认。"/>;
+}
+
+function ResearchMetric({ label, value, hint, icon }: { label: string; value: number | string; hint: string; icon: React.ReactNode }) { return <article className="research-metric"><span>{icon}</span><div><small>{label}</small><b>{value}</b><p>{hint}</p></div></article>; }
+function ResearchPanel({ title, subtitle, children, className = "" }: { title: string; subtitle?: string; children: React.ReactNode; className?: string }) { return <section className={`research-panel ${className}`}><header><div><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div></header><div className="research-panel-body">{children}</div></section>; }
+function SourceBadge({ level }: { level: SourceLevel }) { return <span className={`research-source-badge research-source-${level.toLowerCase()}`}><b>{level}</b>{sourceLabels[level]}</span>; }
+function ResearchEmpty({ icon, title, text, action, actionText }: { icon: React.ReactNode; title: string; text: string; action?: () => void; actionText?: string }) { return <div className="research-empty">{icon}<b>{title}</b><p>{text}</p>{action && <button className="research-button research-button-quiet" onClick={action}>{actionText || "创建"}</button>}</div>; }
+function ResearchEmptyPage({ icon, title, text, action, actionText, href }: { icon: React.ReactNode; title: string; text: string; action?: () => void; actionText?: string; href?: string }) { return <section className="research-empty-page">{icon}<h2>{title}</h2><p>{text}</p>{action && <button className="research-button research-button-primary" onClick={action}><Plus size={15}/>{actionText || "创建"}</button>}{href && <Link className="research-button research-button-primary" href={href}>{actionText || "返回"}<ChevronRight size={15}/></Link>}</section>; }

@@ -1,0 +1,380 @@
+import { asc, desc, eq } from "drizzle-orm";
+import { z } from "zod";
+import { ensureDatabase } from "../../../db/bootstrap";
+import { getD1, getDb, getFiles } from "../../../db";
+import { accountSnapshots, attachments, dailyAccountPerformance, executions, journals, marketBars, orders, priceMarks, reviews, settings, syncRuns, tradeEvents, trades } from "../../../db/schema";
+import { aiOperationSchema } from "../../../lib/ai-record";
+import type { AccountMode } from "../../../lib/types";
+import { summarizeLifecycle } from "../../../lib/lifecycle";
+import { quickReviewSchema } from "../../../lib/review";
+
+const decimal = z.union([z.string(), z.number()]).transform(String).refine((value) => /^-?\d+(\.\d+)?$/.test(value), "必须是有效数字");
+const optionalDecimal = z.union([decimal, z.literal(""), z.null()]).optional().transform((value) => value === "" || value === undefined ? null : value);
+
+const tradeSchema = z.object({
+  ticker: z.string().trim().min(1).max(12).transform((value) => value.toUpperCase()),
+  name: z.string().trim().max(120).default(""),
+  strategy: z.enum(["Unclassified", "Core", "Satellite", "Swing", "Moonshot"]),
+  direction: z.enum(["Long", "Short"]),
+  setup: z.string().max(300).default(""), thesis: z.string().max(5000).default(""), catalyst: z.string().max(1000).default(""),
+  holdingPeriod: z.string().max(120).default(""), plannedEntry: optionalDecimal, initialStop: optionalDecimal, target1: optionalDecimal, target2: optionalDecimal,
+  accountEquityHkd: decimal, riskPercent: decimal, positionCapHkd: decimal, fxRate: decimal,
+  invalidation: z.string().max(2000).default(""), exitRules: z.string().max(2000).default(""), preTradeEmotion: z.string().max(120).default("平静"),
+  confidence: z.coerce.number().int().min(1).max(5), notes: z.string().max(5000).default(""),
+});
+
+const executionSchema = z.object({
+  id: z.string().trim().min(3).max(100), tradeId: z.string().trim().min(3).max(100), orderId: z.string().trim().min(1).max(100),
+  executedAtUtc: z.string().min(10), side: z.enum(["BUY", "SELL"]), quantity: decimal.refine((v) => Number(v) > 0, "数量必须大于 0"),
+  orderType: z.string().min(1).max(20).default("LMT"), tif: z.string().min(1).max(20).default("DAY"), plannedPrice: optionalDecimal, finalLimitPrice: optionalDecimal,
+  bid: optionalDecimal, ask: optionalDecimal, fillPrice: decimal.refine((v) => Number(v) > 0, "成交价必须大于 0"), commission: decimal.refine((v) => Number(v) >= 0, "佣金不能为负"),
+  exchange: z.string().max(60).default(""), fxRate: decimal.refine((v) => Number(v) > 0, "汇率必须大于 0"), notes: z.string().max(2000).default(""),
+});
+
+const journalSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), marketRegime: z.string().max(500), spyQqqTrend: z.string().max(500), volatility: z.string().max(500),
+  tradesSummary: z.string().max(2000), emotion: z.string().max(500), fomo: z.boolean(), ruleViolation: z.boolean(), summary: z.string().max(5000),
+});
+
+const reviewSchema = z.object({
+  tradeId: z.string().min(3), closeDate: z.string().min(10), exitReason: z.enum(["Target", "Stop", "Thesis Break", "Time Stop", "Manual", "Rebalance"]),
+  mfe: optionalDecimal, mae: optionalDecimal, planAdherence: z.enum(["Yes", "Partial", "No"]), setupQuality: z.coerce.number().int().min(1).max(5),
+  entryQuality: z.coerce.number().int().min(1).max(5), riskDiscipline: z.coerce.number().int().min(1).max(5), exitQuality: z.coerce.number().int().min(1).max(5),
+  emotionControl: z.coerce.number().int().min(1).max(5), bestDecision: z.string().max(3000), biggestMistake: z.string().max(3000), marketReality: z.string().max(3000),
+  coreLearning: z.string().max(3000), ruleChange: z.string().max(3000), markClosed: z.boolean().default(true),
+});
+
+function errorResponse(error: unknown, status = 400) {
+  if (error instanceof z.ZodError) return Response.json({ error: "数据校验失败", issues: error.issues }, { status });
+  const message = error instanceof Error ? error.message : "未知错误";
+  const conflict = /UNIQUE constraint|duplicate/i.test(message);
+  return Response.json({ error: conflict ? "检测到重复 ID，未写入任何数据" : message }, { status: conflict ? 409 : status });
+}
+
+async function refreshLifecycle(d1: D1Database, tradeId: string, now: string) {
+  const fills = await d1.prepare("SELECT id,side,quantity,executed_at_utc FROM executions WHERE trade_id=? ORDER BY executed_at_utc,id")
+    .bind(tradeId).all<{ id: string; side: "BUY" | "SELL"; quantity: string; executed_at_utc: string }>();
+  if (!fills.results.length) return;
+  const summary = summarizeLifecycle(fills.results.map((fill) => ({ id: fill.id, side: fill.side, quantity: fill.quantity, executedAtUtc: fill.executed_at_utc })));
+  await d1.prepare("UPDATE trades SET direction=?,status=?,opened_at=?,closed_at=?,updated_at=? WHERE id=?")
+    .bind(summary.direction, summary.status, summary.openedAt, summary.closedAt, now, tradeId).run();
+}
+
+async function readState() {
+  await ensureDatabase();
+  const db = getDb();
+  const [settingRows, tradeRows, orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, attachmentRows, syncRows, snapshotRows, dailyPerformanceRows, barRows] = await Promise.all([
+    db.select().from(settings).limit(1),
+    db.select().from(trades).orderBy(desc(trades.createdAt)),
+    db.select().from(orders).orderBy(desc(orders.createdAt)),
+    db.select().from(executions).orderBy(desc(executions.executedAtUtc)),
+    db.select().from(reviews).orderBy(desc(reviews.closeDate)),
+    db.select().from(journals).orderBy(desc(journals.date)),
+    db.select().from(priceMarks).orderBy(asc(priceMarks.ticker)),
+    db.select().from(tradeEvents).orderBy(desc(tradeEvents.occurredAt)),
+    db.select().from(attachments).orderBy(desc(attachments.createdAt)),
+    db.select().from(syncRuns).orderBy(desc(syncRuns.startedAt)).limit(20),
+    db.select().from(accountSnapshots).orderBy(desc(accountSnapshots.reportDate), desc(accountSnapshots.syncedAt)).limit(30),
+    db.select().from(dailyAccountPerformance).orderBy(desc(dailyAccountPerformance.reportDate), desc(dailyAccountPerformance.syncedAt)).limit(730),
+    db.select().from(marketBars).orderBy(asc(marketBars.ticker), asc(marketBars.barTime)).limit(1000),
+  ]);
+  return { settings: settingRows[0], trades: tradeRows, orders: orderRows, executions: executionRows, reviews: reviewRows, journals: journalRows, priceMarks: priceRows, events: eventRows, attachments: attachmentRows, syncRuns: syncRows, accountSnapshots: snapshotRows, dailyAccountPerformance: dailyPerformanceRows, marketBars: barRows };
+}
+
+export async function GET() {
+  try { return Response.json(await readState()); } catch (error) { return errorResponse(error, 500); }
+}
+
+export async function POST(request: Request) {
+  try {
+    await ensureDatabase();
+    const body = await request.json() as { action?: string; data?: unknown; accountMode?: AccountMode };
+    const accountMode: AccountMode = body.accountMode === "paper" ? "paper" : "live";
+    const db = getDb();
+    const d1 = getD1();
+    const now = new Date().toISOString();
+
+    if (body.action === "createTrade") {
+      const input = tradeSchema.parse(body.data);
+      const date = now.slice(0, 10).replaceAll("-", "");
+      const prefix = accountMode === "paper" ? "PAPER-" : "";
+      const count = await d1.prepare("SELECT COUNT(*) AS count FROM trades WHERE ticker = ? AND account_mode = ? AND id LIKE ?").bind(input.ticker, accountMode, `${prefix}${date}-${input.ticker}-%`).first<{ count: number }>();
+      const id = `${prefix}${date}-${input.ticker}-${String((count?.count ?? 0) + 1).padStart(2, "0")}`;
+      await db.insert(trades).values({ ...input, id, accountMode, status: "planned", currentStop: input.initialStop, thesisIntact: true, openedAt: null, closedAt: null, createdAt: now, updatedAt: now });
+      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: id, type: "plan_created", title: "建立交易计划", description: input.thesis, occurredAt: now, createdAt: now, updatedAt: now });
+      return Response.json({ ok: true, id, state: await readState() }, { status: 201 });
+    }
+
+    if (body.action === "createExecution") {
+      const input = executionSchema.parse(body.data);
+      const trade = await db.select().from(trades).where(eq(trades.id, input.tradeId)).limit(1);
+      if (!trade[0]) throw new Error("Trade ID 不存在");
+      const existing = await d1.prepare("SELECT id FROM executions WHERE id = ?").bind(input.id).first();
+      if (existing) return Response.json({ error: "Execution ID 已存在，未写入" }, { status: 409 });
+      const local = new Date(input.executedAtUtc).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(" ", "T") + "+09:00";
+      const hasOrder = await d1.prepare("SELECT id FROM orders WHERE id = ?").bind(input.orderId).first();
+      const batch = [];
+      if (!hasOrder) batch.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.orderId, trade[0].accountMode, input.tradeId, input.side, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, "filled", input.executedAtUtc, now, now));
+      batch.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.id, trade[0].accountMode, input.tradeId, input.orderId, trade[0].ticker, input.executedAtUtc, local, input.side, input.quantity, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, input.bid, input.ask, input.fillPrice, input.commission, input.exchange, input.fxRate, input.notes, now, now));
+      batch.push(d1.prepare("UPDATE trades SET status = 'open', opened_at = COALESCE(opened_at, ?), updated_at = ? WHERE id = ?").bind(input.executedAtUtc, now, input.tradeId));
+      batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), input.tradeId, "execution", `${input.side} ${input.quantity} @ ${input.fillPrice}`, `Order ${input.orderId} · ${input.exchange || "交易所未填"}`, input.executedAtUtc, now, now));
+      await d1.batch(batch);
+      await refreshLifecycle(d1, input.tradeId, now);
+      return Response.json({ ok: true, state: await readState() }, { status: 201 });
+    }
+
+    if (body.action === "updatePrice") {
+      const input = z.object({ ticker: z.string().min(1).transform((v) => v.toUpperCase()), price: decimal, fxRate: decimal }).parse(body.data);
+      await db.insert(priceMarks).values({ ...input, source: "manual", markedAt: now, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: priceMarks.ticker, set: { price: input.price, fxRate: input.fxRate, source: "manual", markedAt: now, updatedAt: now } });
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "quickClassify") {
+      const input = z.object({ tradeId: z.string().min(1), strategy: z.enum(["Unclassified", "Core", "Satellite", "Swing", "Moonshot"]) }).parse(body.data);
+      await db.update(trades).set({ strategy: input.strategy, updatedAt: now }).where(eq(trades.id, input.tradeId));
+      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "classification", title: `分类为 ${input.strategy}`, description: "使用快速预设更新", occurredAt: now, createdAt: now, updatedAt: now });
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "mergeTrades") {
+      const input = z.object({ sourceTradeId: z.string().min(3), targetTradeId: z.string().min(3) }).parse(body.data);
+      if (input.sourceTradeId === input.targetTradeId) throw new Error("不能把交易合并到自身");
+      const rows = await d1.prepare("SELECT id,ticker,account_mode FROM trades WHERE id IN (?,?)")
+        .bind(input.sourceTradeId, input.targetTradeId).all<{ id: string; ticker: string; account_mode: AccountMode }>();
+      const source = rows.results.find((row) => row.id === input.sourceTradeId);
+      const target = rows.results.find((row) => row.id === input.targetTradeId);
+      if (!source || !target) throw new Error("找不到要合并的交易");
+      if (source.account_mode !== target.account_mode || source.ticker !== target.ticker) throw new Error("只能合并同一账户、同一 Ticker 的交易");
+      const reviewRows = await d1.prepare("SELECT id,trade_id FROM reviews WHERE trade_id IN (?,?)")
+        .bind(input.sourceTradeId, input.targetTradeId).all<{ id: string; trade_id: string }>();
+      if (reviewRows.results.some((row) => row.trade_id === input.sourceTradeId) && reviewRows.results.some((row) => row.trade_id === input.targetTradeId)) {
+        throw new Error("两个交易都已有复盘，请先保留其中一个复盘再合并");
+      }
+      const statements = [
+        d1.prepare("UPDATE executions SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
+        d1.prepare("UPDATE orders SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
+        d1.prepare("UPDATE trade_events SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
+        d1.prepare("UPDATE attachments SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
+        d1.prepare("UPDATE reviews SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
+        d1.prepare("DELETE FROM trades WHERE id=?").bind(input.sourceTradeId),
+        d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+          .bind(crypto.randomUUID(), input.targetTradeId, "lifecycle_merge", "合并完整交易", `并入 ${input.sourceTradeId}`, now, now, now),
+      ];
+      await d1.batch(statements);
+      await refreshLifecycle(d1, input.targetTradeId, now);
+      return Response.json({ ok: true, targetTradeId: input.targetTradeId, state: await readState() });
+    }
+
+    if (body.action === "splitTrade") {
+      const input = z.object({ tradeId: z.string().min(3), executionIds: z.array(z.string().min(1)).min(1).max(500) }).parse(body.data);
+      const source = await d1.prepare("SELECT id,ticker,account_mode FROM trades WHERE id=?").bind(input.tradeId)
+        .first<{ id: string; ticker: string; account_mode: AccountMode }>();
+      if (!source) throw new Error("找不到要拆分的交易");
+      const uniqueIds = [...new Set(input.executionIds)];
+      const selected = await d1.prepare(`SELECT id,order_id,executed_at_utc FROM executions WHERE trade_id=? AND id IN (${uniqueIds.map(() => "?").join(",")})`)
+        .bind(input.tradeId, ...uniqueIds).all<{ id: string; order_id: string; executed_at_utc: string }>();
+      if (selected.results.length !== uniqueIds.length) throw new Error("部分成交不属于当前交易");
+      const total = await d1.prepare("SELECT COUNT(*) AS count FROM executions WHERE trade_id=?").bind(input.tradeId).first<{ count: number }>();
+      if (selected.results.length >= (total?.count ?? 0)) throw new Error("请至少保留一笔成交在原交易中");
+      const firstAt = [...selected.results].sort((a, b) => a.executed_at_utc.localeCompare(b.executed_at_utc))[0].executed_at_utc;
+      const date = firstAt.slice(0, 10).replaceAll("-", "");
+      const newTradeId = `${source.account_mode === "paper" ? "PAPER" : "LIVE"}-${source.ticker}-${date}-${crypto.randomUUID().slice(0, 8)}`;
+      const statements: D1PreparedStatement[] = [
+        d1.prepare(`INSERT INTO trades (id,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,created_at,updated_at)
+          SELECT ?,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,?,? FROM trades WHERE id=?`)
+          .bind(newTradeId, now, now, input.tradeId),
+      ];
+      const selectedByOrder = new Map<string, string[]>();
+      for (const fill of selected.results) selectedByOrder.set(fill.order_id, [...(selectedByOrder.get(fill.order_id) || []), fill.id]);
+      for (const [orderId, fillIds] of selectedByOrder) {
+        const allOrderFills = await d1.prepare("SELECT id FROM executions WHERE order_id=?").bind(orderId).all<{ id: string }>();
+        if (allOrderFills.results.length === fillIds.length) {
+          statements.push(d1.prepare("UPDATE orders SET trade_id=?,updated_at=? WHERE id=?").bind(newTradeId, now, orderId));
+        } else {
+          const newOrderId = `SPLIT-${crypto.randomUUID()}`;
+          statements.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) SELECT ?,account_mode,?,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,?,? FROM orders WHERE id=?")
+            .bind(newOrderId, newTradeId, now, now, orderId));
+          statements.push(d1.prepare(`UPDATE executions SET order_id=?,updated_at=? WHERE id IN (${fillIds.map(() => "?").join(",")})`).bind(newOrderId, now, ...fillIds));
+        }
+      }
+      statements.push(
+        d1.prepare(`UPDATE executions SET trade_id=?,updated_at=? WHERE id IN (${uniqueIds.map(() => "?").join(",")})`).bind(newTradeId, now, ...uniqueIds),
+        d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+          .bind(crypto.randomUUID(), input.tradeId, "lifecycle_split", "拆分完整交易", `${uniqueIds.length} 笔成交移至 ${newTradeId}`, now, now, now),
+        d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+          .bind(crypto.randomUUID(), newTradeId, "lifecycle_split", "由原交易拆分", `来自 ${input.tradeId}`, now, now, now),
+      );
+      await d1.batch(statements);
+      await refreshLifecycle(d1, input.tradeId, now);
+      await refreshLifecycle(d1, newTradeId, now);
+      return Response.json({ ok: true, newTradeId, state: await readState() });
+    }
+
+    if (body.action === "applyAiOperations") {
+      const input = z.object({ operations: z.array(aiOperationSchema).min(1).max(8) }).parse(body.data);
+      const batch: D1PreparedStatement[] = [];
+      for (const operation of input.operations) {
+        if (operation.kind === "update_trade") {
+          let tradeId = operation.tradeId;
+          if (!tradeId && operation.ticker) {
+            const match = await d1.prepare("SELECT id FROM trades WHERE ticker=? AND account_mode=? ORDER BY updated_at DESC LIMIT 1").bind(operation.ticker.toUpperCase(), accountMode).first<{ id: string }>();
+            tradeId = match?.id ?? null;
+          }
+          if (!tradeId) throw new Error(`找不到 ${operation.ticker || "指定"} 的交易记录`);
+          batch.push(d1.prepare("UPDATE trades SET strategy=COALESCE(?,strategy),notes=CASE WHEN ?='' THEN notes WHEN notes='' THEN ? ELSE notes || char(10) || ? END,updated_at=? WHERE id=?")
+            .bind(operation.strategy, operation.note, operation.note, operation.note, now, tradeId));
+          batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+            .bind(crypto.randomUUID(), tradeId, "ai_note", "AI 整理记录", operation.note || `分类为 ${operation.strategy}`, now, now, now));
+        }
+        if (operation.kind === "update_price") {
+          if (!operation.ticker || operation.price === null) throw new Error("价格记录缺少 Ticker 或价格");
+          batch.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at")
+            .bind(operation.ticker.toUpperCase(), String(operation.price), String(operation.fxRate || 1), "ai-user-input", now, now, now));
+        }
+        if (operation.kind === "add_journal") {
+          const date = operation.journalDate || now.slice(0, 10);
+          batch.push(d1.prepare("INSERT INTO journals (id,date,market_regime,spy_qqq_trend,volatility,trades_summary,emotion,fomo,rule_violation,summary,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET emotion=excluded.emotion,fomo=excluded.fomo,rule_violation=excluded.rule_violation,summary=CASE WHEN journals.summary='' THEN excluded.summary ELSE journals.summary || char(10) || excluded.summary END,updated_at=excluded.updated_at")
+            .bind(crypto.randomUUID(), date, "", "", "", "", operation.emotion, operation.fomo ? 1 : 0, operation.ruleViolation ? 1 : 0, operation.journalSummary || operation.note, now, now));
+        }
+      }
+      await d1.batch(batch);
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "saveJournal") {
+      const input = journalSchema.parse(body.data);
+      await db.insert(journals).values({ id: crypto.randomUUID(), ...input, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: journals.date, set: { ...input, updatedAt: now } });
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "saveReview") {
+      const input = reviewSchema.parse(body.data);
+      const { markClosed, ...review } = input;
+      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, input.tradeId)).limit(1);
+      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, input.tradeId));
+      else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
+      if (markClosed) await db.update(trades).set({ status: "closed", closedAt: input.closeDate, updatedAt: now }).where(eq(trades.id, input.tradeId));
+      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: markClosed ? "完成平仓复盘" : "保存阶段复盘", description: `${input.exitReason} · 计划遵守 ${input.planAdherence}`, occurredAt: input.closeDate, createdAt: now, updatedAt: now });
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "saveQuickReview") {
+      const input = quickReviewSchema.parse(body.data);
+      const trade = await d1.prepare("SELECT id,ticker FROM trades WHERE id=? AND account_mode=?")
+        .bind(input.tradeId, accountMode).first<{ id: string; ticker: string }>();
+      if (!trade) throw new Error("找不到当前账户的这笔交易");
+      const fills = await d1.prepare("SELECT id,side,quantity,executed_at_utc FROM executions WHERE trade_id=? ORDER BY executed_at_utc,id")
+        .bind(input.tradeId).all<{ id: string; side: "BUY" | "SELL"; quantity: string; executed_at_utc: string }>();
+      const lifecycle = summarizeLifecycle(fills.results.map((fill) => ({ id: fill.id, side: fill.side, quantity: fill.quantity, executedAtUtc: fill.executed_at_utc })));
+      if (lifecycle.status !== "closed" || !lifecycle.closedAt) throw new Error("只有仓位已经归零的完整交易可以复盘");
+      if (lifecycle.crossedZero) throw new Error("这笔反手交易需要先拆分，再分别复盘");
+      const review = {
+        tradeId: input.tradeId,
+        closeDate: lifecycle.closedAt,
+        exitReason: input.exitReason,
+        mfe: null,
+        mae: null,
+        planAdherence: input.planAdherence,
+        setupQuality: input.quality,
+        entryQuality: input.quality,
+        riskDiscipline: input.ruleViolation ? Math.min(input.quality, 2) : input.quality,
+        exitQuality: input.quality,
+        emotionControl: input.quality,
+        bestDecision: input.strengthTags.join("、"),
+        biggestMistake: input.mistakeTags.join("、"),
+        marketReality: "",
+        coreLearning: input.summary,
+        ruleChange: input.ruleViolation ? "下次交易前检查并阻止同类违规" : "",
+        emotionTag: input.emotionTag,
+        mistakeTags: JSON.stringify(input.mistakeTags),
+        strengthTags: JSON.stringify(input.strengthTags),
+        ruleViolation: input.ruleViolation,
+        summary: input.summary,
+      };
+      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, input.tradeId)).limit(1);
+      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, input.tradeId));
+      else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
+      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: existing[0] ? "更新轻量复盘" : "完成轻量复盘", description: `${input.exitReason} · ${input.planAdherence} · 执行 ${input.quality}/5${input.ruleViolation ? " · 有违规" : ""}`, occurredAt: lifecycle.closedAt, createdAt: now, updatedAt: now });
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "deleteTrade" || body.action === "deleteExecution" || body.action === "deleteOrder") {
+      const input = z.object({ id: z.string().min(1) }).parse(body.data);
+      if (body.action === "deleteTrade") {
+        const linked = await db.select({ objectKey: attachments.objectKey }).from(attachments).where(eq(attachments.tradeId, input.id));
+        await Promise.all(linked.map((item) => getFiles().delete(item.objectKey)));
+        await db.delete(trades).where(eq(trades.id, input.id));
+      }
+      if (body.action === "deleteExecution") await db.delete(executions).where(eq(executions.id, input.id));
+      if (body.action === "deleteOrder") await db.delete(orders).where(eq(orders.id, input.id));
+      return Response.json({ ok: true, state: await readState() });
+    }
+
+    if (body.action === "importExecutions") {
+      const rows = z.array(executionSchema).min(1).max(5000).parse(body.data);
+      const ids = rows.map((row) => row.id);
+      if (new Set(ids).size !== ids.length) return Response.json({ error: "导入文件内存在重复 Execution ID，未写入任何数据" }, { status: 409 });
+      const knownTrades = new Map((await db.select().from(trades)).map((t) => [t.id, t]));
+      const existing = await d1.prepare(`SELECT id FROM executions WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<{ id: string }>();
+      if (existing.results.length) return Response.json({ error: `Execution ID 已存在：${existing.results.map((r: { id: string }) => r.id).join(", ")}。未写入任何数据` }, { status: 409 });
+      const knownOrders = new Set((await db.select({ id: orders.id }).from(orders)).map((o) => o.id));
+      const batch = [];
+      for (const input of rows) {
+        const trade = knownTrades.get(input.tradeId);
+        if (!trade) throw new Error(`Trade ID 不存在：${input.tradeId}`);
+        if (!knownOrders.has(input.orderId)) {
+          batch.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.orderId, trade.accountMode, input.tradeId, input.side, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, "filled", input.executedAtUtc, now, now));
+          knownOrders.add(input.orderId);
+        }
+        const local = new Date(input.executedAtUtc).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(" ", "T") + "+09:00";
+        batch.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.id, trade.accountMode, input.tradeId, input.orderId, trade.ticker, input.executedAtUtc, local, input.side, input.quantity, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, input.bid, input.ask, input.fillPrice, input.commission, input.exchange, input.fxRate, input.notes, now, now));
+      }
+      await d1.batch(batch);
+      for (const tradeId of new Set(rows.map((row) => row.tradeId))) await refreshLifecycle(d1, tradeId, now);
+      return Response.json({ ok: true, imported: rows.length, state: await readState() }, { status: 201 });
+    }
+
+    if (body.action === "restoreBackup") {
+      const backup = z.object({
+        schemaVersion: z.literal(1), exportedAt: z.string(), settings: z.record(z.string(), z.unknown()),
+        trades: z.array(z.record(z.string(), z.unknown())).max(10000), orders: z.array(z.record(z.string(), z.unknown())).max(30000),
+        executions: z.array(z.record(z.string(), z.unknown())).max(100000), reviews: z.array(z.record(z.string(), z.unknown())).max(10000),
+        journals: z.array(z.record(z.string(), z.unknown())).max(10000), priceMarks: z.array(z.record(z.string(), z.unknown())).max(10000),
+        events: z.array(z.record(z.string(), z.unknown())).max(100000), attachments: z.array(z.record(z.string(), z.unknown())).max(10000),
+        syncRuns: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
+        accountSnapshots: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
+        dailyAccountPerformance: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
+        marketBars: z.array(z.record(z.string(), z.unknown())).max(100000).optional().default([]),
+      }).strict().parse(body.data);
+      const tableSpecs = [
+        { table: "settings", rows: [backup.settings], fields: { id: "id", baseCurrency: "base_currency", timezone: "timezone", initialCashHkd: "initial_cash_hkd", defaultFxRate: "default_fx_rate", createdAt: "created_at", updatedAt: "updated_at" } },
+        { table: "trades", rows: backup.trades, fields: { id:"id",accountMode:"account_mode",ticker:"ticker",name:"name",strategy:"strategy",direction:"direction",status:"status",setup:"setup",thesis:"thesis",catalyst:"catalyst",holdingPeriod:"holding_period",plannedEntry:"planned_entry",initialStop:"initial_stop",currentStop:"current_stop",target1:"target_1",target2:"target_2",accountEquityHkd:"account_equity_hkd",riskPercent:"risk_percent",positionCapHkd:"position_cap_hkd",fxRate:"fx_rate",invalidation:"invalidation",exitRules:"exit_rules",preTradeEmotion:"pre_trade_emotion",confidence:"confidence",notes:"notes",thesisIntact:"thesis_intact",openedAt:"opened_at",closedAt:"closed_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "orders", rows: backup.orders, fields: { id:"id",accountMode:"account_mode",tradeId:"trade_id",side:"side",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",status:"status",submittedAt:"submitted_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "executions", rows: backup.executions, fields: { id:"id",accountMode:"account_mode",tradeId:"trade_id",orderId:"order_id",ticker:"ticker",executedAtUtc:"executed_at_utc",executedAtLocal:"executed_at_local",side:"side",quantity:"quantity",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",bid:"bid",ask:"ask",benchmarkPrice:"benchmark_price",benchmarkSource:"benchmark_source",benchmarkAt:"benchmark_at",fillPrice:"fill_price",commission:"commission",exchange:"exchange",fxRate:"fx_rate",notes:"notes",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "reviews", rows: backup.reviews, fields: { id:"id",tradeId:"trade_id",closeDate:"close_date",exitReason:"exit_reason",mfe:"mfe",mae:"mae",planAdherence:"plan_adherence",setupQuality:"setup_quality",entryQuality:"entry_quality",riskDiscipline:"risk_discipline",exitQuality:"exit_quality",emotionControl:"emotion_control",bestDecision:"best_decision",biggestMistake:"biggest_mistake",marketReality:"market_reality",coreLearning:"core_learning",ruleChange:"rule_change",emotionTag:"emotion_tag",mistakeTags:"mistake_tags",strengthTags:"strength_tags",ruleViolation:"rule_violation",summary:"summary",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "journals", rows: backup.journals, fields: { id:"id",date:"date",marketRegime:"market_regime",spyQqqTrend:"spy_qqq_trend",volatility:"volatility",tradesSummary:"trades_summary",emotion:"emotion",fomo:"fomo",ruleViolation:"rule_violation",summary:"summary",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "price_marks", rows: backup.priceMarks, fields: { ticker:"ticker",price:"price",fxRate:"fx_rate",source:"source",markedAt:"marked_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "trade_events", rows: backup.events, fields: { id:"id",tradeId:"trade_id",type:"type",title:"title",description:"description",occurredAt:"occurred_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "attachments", rows: backup.attachments, fields: { id:"id",tradeId:"trade_id",reviewId:"review_id",filename:"filename",contentType:"content_type",size:"size",objectKey:"object_key",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "sync_runs", rows: backup.syncRuns, fields: { id:"id",accountMode:"account_mode",provider:"provider",status:"status",importedExecutions:"imported_executions",updatedPrices:"updated_prices",skippedDuplicates:"skipped_duplicates",message:"message",startedAt:"started_at",completedAt:"completed_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "account_snapshots", rows: backup.accountSnapshots, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",netLiquidation:"net_liquidation",cash:"cash",stock:"stock",reportDate:"report_date",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "daily_account_performance", rows: backup.dailyAccountPerformance, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",reportDate:"report_date",fromDate:"from_date",toDate:"to_date",startingNav:"starting_nav",endingNav:"ending_nav",externalFlows:"external_flows",dailyPnl:"daily_pnl",mtm:"mtm",realized:"realized",changeInUnrealized:"change_in_unrealized",commissions:"commissions",dividends:"dividends",interest:"interest",fees:"fees",fxTranslation:"fx_translation",other:"other",twr:"twr",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "market_bars", rows: backup.marketBars, fields: { id:"id",ticker:"ticker",interval:"interval",barTime:"bar_time",open:"open",high:"high",low:"low",close:"close",vwap:"vwap",volume:"volume",source:"source",fetchedAt:"fetched_at",createdAt:"created_at",updatedAt:"updated_at" } },
+      ] as const;
+      const restoreDefaults: Record<string, string | number> = { account_mode: "live", emotion_tag: "平静", mistake_tags: "[]", strength_tags: "[]", rule_violation: 0, summary: "" };
+      const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "daily_account_performance", "account_snapshots", "market_bars", "trades", "settings"].map((table) => d1.prepare(`DELETE FROM ${table}`));
+      for (const spec of tableSpecs) {
+        const entries = Object.entries(spec.fields);
+        for (const row of spec.rows) {
+          const values = entries.map(([key, column]) => row[key] === true ? 1 : row[key] === false ? 0 : row[key] ?? restoreDefaults[column] ?? null);
+          if (values.some((value) => typeof value === "object" && value !== null)) throw new Error(`备份字段格式错误：${spec.table}`);
+          batch.push(d1.prepare(`INSERT INTO ${spec.table} (${entries.map(([, column]) => column).join(",")}) VALUES (${entries.map(() => "?").join(",")})`).bind(...values));
+        }
+      }
+      await d1.batch(batch);
+      return Response.json({ ok: true, restored: true, state: await readState() });
+    }
+
+    return Response.json({ error: "不支持的操作" }, { status: 400 });
+  } catch (error) { return errorResponse(error); }
+}

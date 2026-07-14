@@ -1,0 +1,77 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  IrClient,
+  assertSafeIrUrl,
+  isOfficialIrUrl,
+  parseIrFeed,
+} from "../lib/research/connectors/ir";
+
+describe("IR RSS/Atom connector", () => {
+  it("parses RSS, preserves GUID identity and canonicalizes tracking URLs", () => {
+    const rss = `<?xml version="1.0"?><rss version="2.0"><channel>
+      <item><guid isPermaLink="false">release-42</guid><title><![CDATA[Quarterly results &amp; outlook]]></title>
+      <link>https://investor.example.com/news/results?utm_source=rss</link>
+      <pubDate>Tue, 14 Jul 2026 12:00:00 GMT</pubDate><description><![CDATA[<p>Revenue increased.</p>]]></description></item>
+    </channel></rss>`;
+    expect(parseIrFeed(rss, "https://investor.example.com/feed.xml")).toEqual([expect.objectContaining({
+      externalId: "release-42",
+      title: "Quarterly results & outlook",
+      url: "https://investor.example.com/news/results",
+      publishedAt: "2026-07-14T12:00:00.000Z",
+      summary: "Revenue increased.",
+    })]);
+  });
+
+  it("parses Atom entries and ignores unsafe item links", () => {
+    const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><id>tag:example.com,2026:7</id><title>Investor day</title><updated>2026-07-14T09:30:00Z</updated><link rel="alternate" href="https://ir.example.com/events/investor-day"/></entry>
+      <entry><id>unsafe</id><title>Unsafe</title><link href="http://127.0.0.1/private"/></entry>
+    </feed>`;
+    const items = parseIrFeed(atom, "https://ir.example.com/feed.atom");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ externalId: "tag:example.com,2026:7", title: "Investor day", url: "https://ir.example.com/events/investor-day" });
+    expect(() => assertSafeIrUrl("https://localhost/feed.xml")).toThrow(/local or private/i);
+    expect(() => assertSafeIrUrl("http://ir.example.com/feed.xml")).toThrow(/HTTPS/i);
+  });
+
+  it("uses conditional feed requests and recognizes official company hosts", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("if-none-match")).toBe('"v1"');
+      expect(headers.get("if-modified-since")).toBe("Tue, 14 Jul 2026 10:00:00 GMT");
+      return new Response(null, { status: 304, headers: { etag: '"v1"' } });
+    });
+    const client = new IrClient({ fetchImpl: fetchMock });
+    await expect(client.fetchFeed("https://investor.example.com/feed.xml", { etag: '"v1"', lastModified: "Tue, 14 Jul 2026 10:00:00 GMT" }))
+      .resolves.toMatchObject({ status: "not-modified", etag: '"v1"' });
+    expect(isOfficialIrUrl("https://news.investor.example.com/feed.xml", ["https://investor.example.com"])).toBe(true);
+    expect(isOfficialIrUrl("https://aggregator.example.net/feed.xml", ["https://investor.example.com"])).toBe(false);
+  });
+
+  it("preserves the actual publisher and repairs common RSS mojibake", () => {
+    const rss = `<?xml version="1.0"?><rss version="2.0"><channel><item>
+      <guid>story-1</guid><title>Nvidiaâs new platform â what changed</title>
+      <link>https://news.example.com/story</link><source url="https://reuters.com">Reuters</source>
+      <description>NVIDIA announced an update.</description></item></channel></rss>`;
+    expect(parseIrFeed(rss, "https://news.example.com/feed.xml")[0]).toMatchObject({
+      title: "Nvidia’s new platform — what changed",
+      author: "Reuters",
+    });
+  });
+
+  it("prefers the actual PDF and captures preview and webcast links", async () => {
+    const html = `<html><head><meta property="og:image" content="/cover.jpg"></head><body>
+      <a href="/events/default.aspx">Presentations</a>
+      <a href="https://cdn.example.com/deck.pdf">Download PDF</a>
+      <a href="/webcast/replay">Listen to Webcast</a></body></html>`;
+    const client = new IrClient({ fetchImpl: vi.fn(async () => new Response(html, {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    })) });
+    await expect(client.fetchDocument("https://investor.example.com/event/1")).resolves.toMatchObject({
+      previewImageUrl: "https://investor.example.com/cover.jpg",
+      transcriptUrl: "https://investor.example.com/webcast/replay",
+      downloadUrl: "https://cdn.example.com/deck.pdf",
+    });
+  });
+});

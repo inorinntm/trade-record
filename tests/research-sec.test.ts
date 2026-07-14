@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  SecClient,
+  buildSecArchiveUrl,
+  isRelevantSecForm,
+  normalizeCik,
+  parseSecSubmissions,
+  parseTickerExchangePayload,
+} from "../lib/research/connectors/sec";
+
+describe("SEC research connector", () => {
+  it("resolves ticker rows from the official ticker/exchange shape", () => {
+    const payload = {
+      fields: ["cik", "name", "ticker", "exchange"],
+      data: [[1045810, "NVIDIA CORP", "NVDA", "Nasdaq"], [1067983, "BERKSHIRE HATHAWAY INC", "BRK-B", "NYSE"]],
+    };
+    expect(parseTickerExchangePayload(payload, "nvda")).toEqual({ ticker: "NVDA", cik: "0001045810", name: "NVIDIA CORP", exchange: "Nasdaq" });
+    expect(parseTickerExchangePayload(payload, "BRK.B")?.cik).toBe("0001067983");
+    expect(normalizeCik(1045810)).toBe("0001045810");
+  });
+
+  it("keeps the required filing families and builds canonical archive URLs", () => {
+    for (const form of ["10-K", "10-Q/A", "8-K", "6-K", "20-F", "S-1/A", "S-3", "424B5", "3", "4/A", "5", "SC 13D", "SC 13G/A", "DEF 14A"]) {
+      expect(isRelevantSecForm(form), form).toBe(true);
+    }
+    expect(isRelevantSecForm("UPLOAD")).toBe(false);
+    expect(buildSecArchiveUrl("0001045810", "0001045810-26-000123", "nvda-20260714.htm"))
+      .toBe("https://www.sec.gov/Archives/edgar/data/1045810/000104581026000123/nvda-20260714.htm");
+    expect(buildSecArchiveUrl("0001045810", "0001045810-26-000124", "xslF345X05/primary_doc.xml"))
+      .toBe("https://www.sec.gov/Archives/edgar/data/1045810/000104581026000124/xslF345X05/primary_doc.xml");
+    expect(() => buildSecArchiveUrl("0001045810", "0001045810-26-000124", "../private.xml")).toThrow(/invalid/i);
+
+    const filings = parseSecSubmissions({
+      cik: "1045810",
+      filings: { recent: {
+        accessionNumber: ["0001045810-26-000123", "0001045810-26-000124"],
+        form: ["8-K", "UPLOAD"],
+        filingDate: ["2026-07-14", "2026-07-14"],
+        reportDate: ["2026-07-14", ""],
+        acceptanceDateTime: ["20260714163001", "20260714163101"],
+        primaryDocument: ["nvda-20260714.htm", "message.txt"],
+        primaryDocDescription: ["CURRENT REPORT", ""],
+        items: ["2.02,9.01", ""], size: [12345, 10], isXBRL: [1, 0], isInlineXBRL: [1, 0],
+      } },
+    });
+    expect(filings).toHaveLength(1);
+    expect(filings[0]).toMatchObject({ externalId: "sec:0001045810-26-000123:nvda-20260714.htm", form: "8-K", accessionNumber: "0001045810-26-000123", isXbrl: true });
+  });
+
+  it("declares its user agent and serializes requests below two per second", async () => {
+    let clock = 0;
+    const requestTimes: number[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestTimes.push(clock);
+      expect(new Headers(init?.headers).get("user-agent")).toBe("Trade Record Research ops@example.com");
+      const url = String(input);
+      if (url.includes("company_tickers_exchange")) return new Response(JSON.stringify({ fields: ["cik", "name", "ticker", "exchange"], data: [[1045810, "NVIDIA CORP", "NVDA", "Nasdaq"]] }));
+      return new Response(JSON.stringify({ cik: "1045810", filings: { recent: { accessionNumber: [], form: [], primaryDocument: [] } } }));
+    });
+    const client = new SecClient({
+      userAgent: "Trade Record Research ops@example.com",
+      fetchImpl: fetchMock,
+      now: () => clock,
+      sleep: async (milliseconds) => { clock += milliseconds; },
+    });
+    await client.resolveTicker("NVDA");
+    await client.listCompanyFilings("1045810");
+    expect(requestTimes).toEqual([0, 550]);
+  });
+});

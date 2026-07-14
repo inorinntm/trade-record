@@ -1,0 +1,45 @@
+export {
+  DisabledResearchAiProvider,
+  ResearchAiDisabledError,
+  type ResearchAiProvider,
+  type ResearchAiProviderRequest,
+  type ResearchAiProviderResult,
+} from "./provider";
+export {
+  createResearchAiProvider,
+  DEFAULT_RESEARCH_AI_MODEL,
+  OpenRouterResearchAiProvider,
+  type OpenRouterResearchAiConfig,
+} from "./openrouter";
+export {
+  dedupeDailyBriefOutput,
+  parseResearchAiOutput,
+  researchAiJsonSchemas,
+  researchAiOperationSchema,
+  researchAiOperations,
+  researchAiOutputSchemas,
+  ResearchAiOutputValidationError,
+  type ClassifyClaimsOperation,
+  type CompareClaimsOperation,
+  type ExtractCatalystsOperation,
+  type ExtractClaimsOperation,
+  type ExtractRisksOperation,
+  type FindOriginalSourceOperation,
+  type GenerateDailyBriefOperation,
+  type IdentifyDuplicateClaimsOperation,
+  type ResearchAiOperation,
+  type ResearchAiOperationContract,
+  type ResearchAiOperationInputs,
+  type ResearchAiOperationOutput,
+  type ResearchAiOperationOutputs,
+  type SuggestClaimRelationsOperation,
+  type SuggestScenarioImpactOperation,
+  type SummarizeDocumentOperation,
+} from "./schemas";
+export {
+  PROMPT_VERSION,
+  ResearchAiRequestError,
+  runResearchAiOperation,
+  type RunResearchAiInput,
+  type RunResearchAiResult,
+} from "./service";

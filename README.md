@@ -1,0 +1,169 @@
+# Trade Record
+
+Trade Record 是一个部署在 Cloudflare 上的个人投资研究与交易记录工作台。交易记录和 Research 信息流共用同一套部署与 D1/R2 绑定，但数据、页面和业务逻辑相互隔离。
+
+- 交易工作台：IBKR 成交同步、持仓、账户快照、绩效、交易日历和复盘。
+- Research 信息流：公司观察清单、原始文档、Activities 时间轴、Claims、来源链、Scenario、Catalyst、Risk、Review Queue 和 Daily Brief。
+
+Research 只协助整理信息与证据，不生成交易信号，也不会修改 Entry、Stop、Target、仓位或 PnL。
+
+> Research assistance only. AI-generated content requires human verification.
+
+## 技术栈
+
+- Next.js App Router、React、TypeScript strict
+- vinext / Vite / Cloudflare Worker
+- Drizzle ORM + Cloudflare D1
+- Cloudflare R2 保存原始文档与附件
+- Zod 输入与 AI 输出验证
+- Vitest
+
+交易与研究共用部署，但 Research 使用独立的 `/research/**` 页面、`/api/research/**` API、`research_*` 表和 `research-documents/` R2 前缀。
+
+## 本地启动
+
+需要 Node.js 22.13 或更高版本。
+
+```powershell
+npm install
+Copy-Item .dev.vars.example .dev.vars
+npm run local
+```
+
+打开 `http://127.0.0.1:4173`。也可以运行项目根目录的“启动交易日志.cmd”，停止时运行“停止交易日志.cmd”。
+
+Research 数据库会在第一次访问 Research API 时幂等建立。系统不会写入 Demo 文档或 Demo Claims。
+
+## Research Live 数据与 Activities
+
+公司详情页使用两条可横向滑动的时间轴：
+
+- 未来 Activities：公司已公布的财报、会议、Webcast、Presentation、股东大会等；确认日期、公司指引、市场预期和推测日期会分开标记。
+- 最新 Activities：按活动发生时间排列；长时间空档会压缩显示，但不会伪造中间事件。
+
+Activity 卡片支持预览图；Presentation 优先使用 PDF 第一页。点开卡片可直接查看：
+
+- 原始链接、保存的原文或附件、下载链接
+- Transcript / Webcast
+- AI 摘要、Key points 和待审核 Claims
+- 来源等级与发布时间
+- 收藏、喜欢、个人笔记
+- 英文材料一键翻译成简体中文
+
+AI 摘要、翻译和 Claims 都与原文分开保存，不会覆盖原始内容。没有 API Key 时，时间轴、原文、收藏、笔记和全部手动研究流程仍可使用。
+
+### Live 来源
+
+1. SEC EDGAR
+   - 通过 ticker 解析 CIK。
+   - 同步 10-K、10-Q、8-K、6-K、20-F、S-1、S-3、424B、Form 3/4/5、13D/13G、DEF 14A 等文件。
+   - 保存 accession number、外部 ID、SHA-256 Hash、原始文件和可检索文本。
+   - 官方 SEC 文件标记为 A · Primary。
+
+2. 公司 IR RSS / Atom
+   - 支持普通公告、Event 和 Presentation Feed。
+   - 保存 ETag、Last-Modified、Feed 快照、原始 HTML/PDF、活动时间、预览图、Transcript/Webcast 和 PDF 下载地址。
+   - 只有通过公司官网/IR 域名校验的内容才自动标记为 A。
+
+3. 媒体 RSS / Atom
+   - 媒体与公司原始信息分 Tab 显示。
+   - 内置 NVIDIA discovery Feed 只作为发现层，并要求标题或摘要通过公司相关性校验。
+   - Reuters、Bloomberg、FT、WSJ、AP 等事实媒体可标为 B；评论和研究型媒体默认为 C；聚合器不会自动成为独立证据。
+   - 聚合内容只保存可合法取得的摘录和原始跳转，不冒充发布者全文。
+
+同步失败不会影响交易数据，也不会自动确认 Claim、修改 Thesis 或调整 Scenario 概率。
+
+### 手动添加 Feed
+
+在 Research 的来源管理中创建来源，再添加以下类型之一：
+
+- `IR_EVENT_RSS`
+- `IR_PRESENTATION_RSS`
+- `IR_RSS` / `IR_ATOM`
+- `MEDIA_RSS` / `MEDIA_ATOM`
+
+来源等级是来源质量快照，不代表观点方向。用户修改等级时会记录 Audit Log。
+
+## 环境变量
+
+```dotenv
+# SEC 要求自动客户端提供应用名称和联系邮箱
+SEC_USER_AGENT=Trade Record Research your-email@example.com
+
+# 可选：保护定时同步 API
+RESEARCH_SYNC_SECRET=
+
+# 本地后台同步为显式开启；页面上的手动同步始终可用
+RESEARCH_AUTO_SYNC=false
+RESEARCH_SYNC_INTERVAL_SECONDS=900
+
+# 可选：Research AI、翻译和交易复盘 AI；仅服务端读取
+OPENROUTER_API_KEY=
+OPENROUTER_MODEL=openai/gpt-5.6-luna-pro
+
+# 可选：IBKR Flex
+IBKR_FLEX_TOKEN=
+IBKR_FLEX_QUERY_ID=
+IBKR_FLEX_TIMEZONE=America/New_York
+IBKR_PAPER_FLEX_TOKEN=
+IBKR_PAPER_FLEX_QUERY_ID=
+IBKR_PAPER_FLEX_TIMEZONE=America/New_York
+
+# 可选：行情数据
+MASSIVE_API_KEY=
+```
+
+不要把 `.dev.vars`、API Key 或 IBKR Token 提交到版本库。前端 API 不会返回密钥。
+
+## Research 数据模型
+
+核心表统一以 `research_` 开头：
+
+- Company、Company External ID
+- Source、Feed Subscription、Fetch Run
+- Document、Document Chunk、Document Engagement、Document Translation
+- Claim、Claim Source、Claim Relation
+- Scenario、Scenario Evidence
+- Catalyst、Risk、Note
+- Review Task、AI Processing Record、Audit Log
+
+Document 额外保存 Activity 类型、活动开始/结束时间、日期可信度、预览图、Transcript/Webcast、下载链接和访问模式。原始文档不会因摘要、Claim 去重或 canonical 关联而删除。
+
+删除和恢复使用软删除。确认、编辑、来源等级变化、收藏、笔记、AI 建议与翻译都会留下审计记录。
+
+### Claim 去重和来源链
+
+- `contentHash` 用于精确文档去重。
+- `canonicalClaimId` 将语义相同的 Claim 指向统一 Claim，同时保留每份原始 Claim。
+- `ClaimSource.sourceRole` 区分 ORIGINAL、INDEPENDENT_CONFIRMATION、SECONDARY_REPORT、COMMENTARY、REPOST 和 CORRECTION。
+- 来源等级、观点方向、可信度、重要性和独立性分别保存。
+- 合并、关系建立和 AI 建议都需要人工确认。
+
+## 数据库 Migration
+
+修改 Drizzle Schema 后生成 Migration：
+
+```powershell
+npm run db:generate
+```
+
+Migration 位于 `drizzle/`。本次 Activity 升级对应 `0009_unique_vargas.sql`；运行时的 `ensureDatabase()` 与 `ensureResearchDatabase()` 也会为本地 D1 做幂等升级。
+
+## 质量检查
+
+```powershell
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+## 当前限制
+
+- URL 自动正文抓取受登录、付费墙、反爬、动态渲染和版权限制影响；无法获取时只保存摘录和直链。
+- Event RSS 通常只提供当前/未来活动；历史会议档案的覆盖度取决于公司 IR Feed。
+- PDF 卡片可直接预览第一页；服务端生成持久化缩略图仍是后续功能。
+- Transcript 仅在公司或媒体实际提供时显示；否则保留 Webcast/Replay。
+- AI 输出只作为 Pending Review suggestion；没有 AI Key 时核心流程仍可手动完成。
+
+下一阶段优先项：公司 IR 历史事件适配器、媒体原始发布者直链解析与来源链自动建议、PDF/Transcript 结构化解析和跨文档事件去重。

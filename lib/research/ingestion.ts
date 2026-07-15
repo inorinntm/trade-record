@@ -32,6 +32,7 @@ export interface ResearchSyncOptions {
   now?: () => Date;
   maxDocuments?: number;
   respectSchedule?: boolean;
+  excludeMarketHub?: boolean;
 }
 
 export interface ResearchSyncRunResult {
@@ -726,11 +727,12 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
     const rows = await d1.prepare(`SELECT DISTINCT c.id,c.ticker,c.company_name,c.website,c.investor_relations_url,c.cik,c.archived_at
       FROM research_companies c JOIN research_feed_subscriptions s ON s.company_id=c.id
       WHERE c.archived_at IS NULL AND s.connector_type IN (${connectorTypes}) AND s.is_enabled=1 AND s.deleted_at IS NULL
+        ${options.excludeMarketHub ? `AND c.id<>'${MARKET_HUB_COMPANY_ID}'` : ""}
       ORDER BY c.ticker`).all<CompanyRow>();
     companies = rows.results;
   } else {
     const rows = await d1.prepare(`SELECT id,ticker,company_name,website,investor_relations_url,cik,archived_at
-      FROM research_companies WHERE archived_at IS NULL ORDER BY ticker`).all<CompanyRow>();
+      FROM research_companies WHERE archived_at IS NULL AND id<>? ORDER BY ticker`).bind(MARKET_HUB_COMPANY_ID).all<CompanyRow>();
     companies = rows.results;
   }
   const runs: ResearchSyncRunResult[] = [];

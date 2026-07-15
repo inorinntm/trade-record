@@ -19,6 +19,7 @@ export type ResearchCompany = {
   researchStatus?: string;
   currentThesis?: string | null;
   thesisLastUpdatedAt?: string | null;
+  lastReviewedAt?: string | null;
   nextReviewDate?: string | null;
   tags?: string[] | string | null;
   isDemo?: boolean;
@@ -235,6 +236,39 @@ export type ResearchReviewTask = {
   updatedAt?: string;
 };
 
+export type ResearchMonitoringCheckpoint = {
+  companyId: string;
+  baselineAt: string;
+  lastOpenedAt?: string | null;
+  lastReviewedAt?: string | null;
+  lastAutoSyncAt?: string | null;
+  monitoringStatus: "BUILDING" | "ACTIVE" | "PAUSED" | "ERROR";
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type ResearchInboxItem = {
+  id: string;
+  companyId: string;
+  itemType: "DOCUMENT" | "CLAIM" | "CLAIM_RELATION" | "RISK" | "CATALYST" | "SOURCE_FAILURE";
+  severity: Materiality;
+  title: string;
+  summary?: string | null;
+  reason: string;
+  eventAt: string;
+  documentId?: string | null;
+  claimId?: string | null;
+  claimRelationId?: string | null;
+  catalystId?: string | null;
+  riskId?: string | null;
+  status: "UNREAD" | "READ" | "ACKNOWLEDGED" | "DISMISSED";
+  requiresAction: boolean;
+  readAt?: string | null;
+  acknowledgedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
 export type ResearchFetchRun = {
   id: string;
   provider?: string;
@@ -334,6 +368,8 @@ export type ResearchPayload = {
   catalysts: ResearchCatalyst[];
   risks: ResearchRisk[];
   reviewTasks: ResearchReviewTask[];
+  monitoringCheckpoints: ResearchMonitoringCheckpoint[];
+  inboxItems: ResearchInboxItem[];
   fetchRuns: ResearchFetchRun[];
   feedSubscriptions: ResearchFeedSubscription[];
   notes: ResearchNote[];
@@ -343,7 +379,7 @@ export type ResearchPayload = {
   dailyBrief?: ResearchDailyBrief | null;
 };
 
-export type ResearchView = "dashboard" | "market" | "companies" | "company" | "documents" | "claims" | "review" | "sources" | "search";
+export type ResearchView = "dashboard" | "inbox" | "market" | "companies" | "company" | "documents" | "claims" | "review" | "sources" | "search";
 
 export const emptyResearchPayload: ResearchPayload = {
   companies: [],
@@ -359,6 +395,8 @@ export const emptyResearchPayload: ResearchPayload = {
   catalysts: [],
   risks: [],
   reviewTasks: [],
+  monitoringCheckpoints: [],
+  inboxItems: [],
   fetchRuns: [],
   feedSubscriptions: [],
   notes: [],

@@ -15,6 +15,8 @@ import {
   researchFeedSubscriptions,
   researchFetchRuns,
   researchNotes,
+  researchMonitoringCheckpoints,
+  researchInboxItems,
   researchReviewTasks,
   researchRisks,
   researchScenarioEvidence,
@@ -52,6 +54,7 @@ import {
   resolveCompanySubscriptionProfile,
 } from "../../../lib/research/company-subscription";
 import { runResearchSync } from "../../../lib/research/ingestion";
+import { refreshResearchInbox } from "../../../lib/research/monitoring";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
 let referenceDataFreshUntil = 0;
@@ -131,7 +134,7 @@ async function readResearchState() {
   const db = getDb();
   const { rawText: omittedRawText, ...documentListColumns } = getTableColumns(researchDocuments);
   void omittedRawText;
-  const [companies, sources, feedSubscriptions, fetchRuns, rawDocuments, documentEngagements, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, rawReviewTasks, notes, auditLogs, aiProcessingRecords] = await Promise.all([
+  const [companies, sources, feedSubscriptions, fetchRuns, rawDocuments, documentEngagements, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, rawReviewTasks, monitoringCheckpoints, inboxItems, notes, auditLogs, aiProcessingRecords] = await Promise.all([
     db.select().from(researchCompanies).where(isNull(researchCompanies.archivedAt)).orderBy(desc(researchCompanies.updatedAt)),
     db.select().from(researchSources).where(isNull(researchSources.deletedAt)).orderBy(researchSources.credibilityLevel, researchSources.name),
     db.select().from(researchFeedSubscriptions).where(isNull(researchFeedSubscriptions.deletedAt)).orderBy(desc(researchFeedSubscriptions.updatedAt)),
@@ -160,6 +163,11 @@ async function readResearchState() {
     db.select().from(researchCatalysts).where(isNull(researchCatalysts.deletedAt)).orderBy(researchCatalysts.expectedDate),
     db.select().from(researchRisks).where(isNull(researchRisks.deletedAt)).orderBy(desc(researchRisks.updatedAt)),
     db.select().from(researchReviewTasks).where(isNull(researchReviewTasks.deletedAt)).orderBy(desc(researchReviewTasks.priorityScore), researchReviewTasks.createdAt),
+    db.select().from(researchMonitoringCheckpoints).orderBy(desc(researchMonitoringCheckpoints.updatedAt)),
+    db.select().from(researchInboxItems).orderBy(
+      sql`case ${researchInboxItems.severity} when 'CRITICAL' then 4 when 'HIGH' then 3 when 'MEDIUM' then 2 else 1 end desc`,
+      desc(researchInboxItems.eventAt),
+    ).limit(300),
     db.select().from(researchNotes).where(isNull(researchNotes.deletedAt)).orderBy(desc(researchNotes.createdAt)),
     db.select({
       id: researchAuditLogs.id,
@@ -259,6 +267,9 @@ async function readResearchState() {
     metrics: {
       companies: visibleCompanies.length, documents: rawDocuments.length, claims: formalClaims.length,
       pendingReviews: actionableReviewTaskRows.length,
+      unreadResearchChanges: inboxItems.filter((item) => item.status === "UNREAD").length,
+      criticalResearchChanges: inboxItems.filter((item) => item.status === "UNREAD" && item.severity === "CRITICAL").length,
+      researchActionsRequired: inboxItems.filter((item) => item.status === "UNREAD" && item.requiresAction).length,
       upcomingCatalysts: catalysts.filter((item) => item.status === "UPCOMING" && item.expectedDate && new Date(item.expectedDate) <= upcomingLimit).length,
       failedFetchRuns: fetchRuns.filter((run) => ["FAILED", "RATE_LIMITED"].includes(run.status)).length,
     },
@@ -278,7 +289,7 @@ async function readResearchState() {
     })),
   };
 
-  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief: dailyBriefPayload };
+  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, monitoringCheckpoints, inboxItems, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief: dailyBriefPayload };
 }
 
 export async function GET() {
@@ -286,6 +297,7 @@ export async function GET() {
     await ensureResearchDatabase();
     await ensureResearchReferenceData();
     await reconcilePendingOfficialFactReviews(getD1());
+    await refreshResearchInbox(getD1());
     return Response.json(await readResearchState());
   } catch (error) {
     return apiError(error);
@@ -293,6 +305,40 @@ export async function GET() {
 }
 
 async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: string): Promise<Response> {
+  if (body.action === "markInboxItem") {
+    const input = body.data;
+    const old = await one<{ id: string; companyId: string; severity: Materiality; status: string; requiresAction: number }>(d1,
+      "SELECT id,company_id AS companyId,severity,status,requires_action AS requiresAction FROM research_inbox_items WHERE id=?", input.id);
+    if (!old) throw new Error("Research Inbox item not found.");
+    if ((old.severity === "CRITICAL" || old.requiresAction) && input.status !== "ACKNOWLEDGED") {
+      throw new ResearchDomainError("Critical research changes must be explicitly acknowledged.");
+    }
+    await d1.batch([
+      d1.prepare(`UPDATE research_inbox_items SET status=?,read_at=COALESCE(read_at,?),acknowledged_at=?,updated_at=? WHERE id=?`)
+        .bind(input.status, now, input.status === "ACKNOWLEDGED" ? now : null, now, input.id),
+      auditStatement(d1, "ResearchInboxItem", input.id, input.status, old, { status: input.status }),
+    ]);
+    return ok({ id: input.id, status: input.status });
+  }
+
+  if (body.action === "markCompanyReviewed") {
+    const input = body.data;
+    const company = await one<{ id: string; lastReviewedAt: string | null }>(d1,
+      "SELECT id,last_reviewed_at AS lastReviewedAt FROM research_companies WHERE id=? AND archived_at IS NULL", input.companyId);
+    if (!company) throw new Error("Research company not found.");
+    await d1.batch([
+      d1.prepare("UPDATE research_companies SET last_reviewed_at=?,updated_at=? WHERE id=?").bind(now, now, input.companyId),
+      d1.prepare(`INSERT INTO research_monitoring_checkpoints
+        (company_id,baseline_at,last_opened_at,last_reviewed_at,last_auto_sync_at,monitoring_status,created_at,updated_at)
+        VALUES (?,?,NULL,?,NULL,'ACTIVE',?,?) ON CONFLICT(company_id) DO UPDATE SET last_reviewed_at=excluded.last_reviewed_at,updated_at=excluded.updated_at`)
+        .bind(input.companyId, now, now, now, now),
+      d1.prepare(`UPDATE research_inbox_items SET status='READ',read_at=?,updated_at=?
+        WHERE company_id=? AND status='UNREAD' AND severity<>'CRITICAL' AND requires_action=0`).bind(now, now, input.companyId),
+      auditStatement(d1, "Company", input.companyId, "RESEARCH_REVIEW_COMPLETED", { lastReviewedAt: company.lastReviewedAt }, { lastReviewedAt: now }),
+    ]);
+    return ok({ companyId: input.companyId, lastReviewedAt: now });
+  }
+
   if (body.action === "linkCanonical") {
     const input = body.data;
     const claim = await one<{ id: string; companyId: string; documentId: string; canonicalClaimId: string | null }>(d1, "SELECT id,company_id AS companyId,document_id AS documentId,canonical_claim_id AS canonicalClaimId FROM research_claims WHERE id=? AND deleted_at IS NULL", input.claimId);
@@ -634,6 +680,9 @@ export async function POST(request: Request) {
           (id,company_id,source_id,connector_type,feed_url,poll_interval_minutes,is_enabled,consecutive_failures,next_poll_at,created_at,updated_at,deleted_at)
           VALUES (?,?,?,'MEDIA_RSS',?,30,1,0,?,?,?,NULL)`)
           .bind(mediaSubscriptionId, companyId, mediaSourceId, mediaFeed, now, now, now),
+        d1.prepare(`INSERT INTO research_monitoring_checkpoints
+          (company_id,baseline_at,last_opened_at,last_reviewed_at,last_auto_sync_at,monitoring_status,created_at,updated_at)
+          VALUES (?,?,NULL,NULL,NULL,'BUILDING',?,?)`).bind(companyId, now, now, now),
         auditStatement(d1, "Company", companyId, "AUTO_SUBSCRIBED", null, {
           ticker: profile.ticker, companyName: profile.companyName, legalName: profile.legalName,
           cik: profile.cik, exchange: profile.exchange, website: profile.website,
@@ -659,6 +708,8 @@ export async function POST(request: Request) {
         ...secRuns.flatMap((run) => run.errors),
         ...mediaRuns.flatMap((run) => run.errors),
       ].slice(0, 8);
+      await d1.prepare(`UPDATE research_monitoring_checkpoints SET last_auto_sync_at=?,monitoring_status=?,updated_at=? WHERE company_id=?`)
+        .bind(nowIso(), subscriptionErrors.length ? "ERROR" : "ACTIVE", nowIso(), companyId).run();
       return ok({
         id: companyId,
         ...profile,
@@ -680,6 +731,9 @@ export async function POST(request: Request) {
           (id,ticker,company_name,legal_name,exchange,country,sector,industry,description,website,investor_relations_url,cik,research_status,current_thesis,tags,thesis_last_updated_at,next_review_date,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .bind(companyId, input.ticker, input.companyName, nullable(input.legalName), nullable(input.exchange), nullable(input.country), nullable(input.sector), nullable(input.industry), nullable(input.description), nullable(input.website), nullable(input.investorRelationsUrl), company.cik, input.researchStatus, nullable(input.currentThesis), json(input.tags), input.currentThesis ? now : null, iso(input.nextReviewDate), now, now),
+        d1.prepare(`INSERT INTO research_monitoring_checkpoints
+          (company_id,baseline_at,last_opened_at,last_reviewed_at,last_auto_sync_at,monitoring_status,created_at,updated_at)
+          VALUES (?,?,NULL,NULL,NULL,'ACTIVE',?,?)`).bind(companyId, now, now, now),
         auditStatement(d1, "Company", companyId, "CREATED", null, { ...company, currentThesis: nullable(input.currentThesis) }),
       ]);
       referenceDataFreshUntil = 0;
@@ -883,6 +937,9 @@ export async function POST(request: Request) {
         statements.push(
           d1.prepare("INSERT INTO research_companies (id,ticker,company_name,research_status,tags,created_at,updated_at) VALUES (?,?,?,?,?,?,?)")
             .bind(companyId, row.ticker, row.companyName || row.ticker, "WATCHING", "[]", now, now),
+          d1.prepare(`INSERT INTO research_monitoring_checkpoints
+            (company_id,baseline_at,last_opened_at,last_reviewed_at,last_auto_sync_at,monitoring_status,created_at,updated_at)
+            VALUES (?,?,NULL,NULL,NULL,'ACTIVE',?,?)`).bind(companyId, now, now, now),
           auditStatement(d1, "Company", companyId, "IMPORTED_FROM_TRADING_TICKER", null, row, "SYSTEM"),
         );
         imported.push({ id: companyId, ticker: row.ticker });

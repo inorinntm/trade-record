@@ -125,6 +125,22 @@ const researchSchemaStatements = [
     priority TEXT NOT NULL, priority_score INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING',
     due_at TEXT, snoozed_until TEXT, resolved_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
   )`,
+  `CREATE TABLE IF NOT EXISTS research_monitoring_checkpoints (
+    company_id TEXT PRIMARY KEY NOT NULL REFERENCES research_companies(id) ON DELETE CASCADE,
+    baseline_at TEXT NOT NULL, last_opened_at TEXT, last_reviewed_at TEXT, last_auto_sync_at TEXT,
+    monitoring_status TEXT NOT NULL DEFAULT 'ACTIVE', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS research_inbox_items (
+    id TEXT PRIMARY KEY NOT NULL, company_id TEXT NOT NULL REFERENCES research_companies(id) ON DELETE CASCADE,
+    item_type TEXT NOT NULL, severity TEXT NOT NULL, title TEXT NOT NULL, summary TEXT, reason TEXT NOT NULL,
+    event_at TEXT NOT NULL, document_id TEXT REFERENCES research_documents(id) ON DELETE CASCADE,
+    claim_id TEXT REFERENCES research_claims(id) ON DELETE CASCADE,
+    claim_relation_id TEXT REFERENCES research_claim_relations(id) ON DELETE CASCADE,
+    catalyst_id TEXT REFERENCES research_catalysts(id) ON DELETE CASCADE,
+    risk_id TEXT REFERENCES research_risks(id) ON DELETE CASCADE, dedupe_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'UNREAD', requires_action INTEGER NOT NULL DEFAULT 0,
+    read_at TEXT, acknowledged_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS research_audit_logs (
     id TEXT PRIMARY KEY NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, action TEXT NOT NULL,
     old_value TEXT, new_value TEXT, actor_type TEXT NOT NULL, actor_label TEXT, created_at TEXT NOT NULL
@@ -178,6 +194,9 @@ const researchSchemaStatements = [
   `CREATE INDEX IF NOT EXISTS research_risks_company_status_severity_idx ON research_risks(company_id, status, severity)`,
   `CREATE INDEX IF NOT EXISTS research_review_tasks_queue_idx ON research_review_tasks(status, priority_score DESC, created_at)`,
   `CREATE INDEX IF NOT EXISTS research_review_tasks_company_idx ON research_review_tasks(company_id, status, due_at)`,
+  `CREATE INDEX IF NOT EXISTS research_monitoring_status_sync_idx ON research_monitoring_checkpoints(monitoring_status, last_auto_sync_at)`,
+  `CREATE INDEX IF NOT EXISTS research_inbox_status_severity_event_idx ON research_inbox_items(status, severity, event_at)`,
+  `CREATE INDEX IF NOT EXISTS research_inbox_company_status_event_idx ON research_inbox_items(company_id, status, event_at)`,
   `CREATE INDEX IF NOT EXISTS research_audit_logs_entity_idx ON research_audit_logs(entity_type, entity_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS research_audit_logs_created_idx ON research_audit_logs(created_at)`,
   `CREATE INDEX IF NOT EXISTS research_ai_processing_document_task_idx ON research_ai_processing_records(document_id, task_type, created_at)`,

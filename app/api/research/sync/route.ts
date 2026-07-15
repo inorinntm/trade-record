@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { getResearchSyncStatus, runMarketResearchSync, runResearchSync } from "../../../../lib/research/ingestion";
+import { canSynchronizeResearch } from "../../../../lib/research/sync-auth";
 
 const syncInputSchema = z.object({
   provider: z.preprocess(
@@ -15,20 +16,8 @@ function runtimeVariables(): Record<string, string | undefined> {
   return env as unknown as Record<string, string | undefined>;
 }
 
-function isLocalHostname(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-}
-
 export function canSynchronize(request: Request, secret: string | undefined): boolean {
-  const requestUrl = new URL(request.url);
-  if (isLocalHostname(requestUrl.hostname)) return true;
-  const origin = request.headers.get("origin");
-  if (origin) {
-    try { if (new URL(origin).origin === requestUrl.origin) return true; } catch { /* fall through to scheduled-secret auth */ }
-  }
-  if (!secret) return false;
-  const authorization = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
-  return request.headers.get("x-research-sync-secret") === secret || authorization === secret;
+  return canSynchronizeResearch(request, secret);
 }
 
 function errorResponse(error: unknown): Response {

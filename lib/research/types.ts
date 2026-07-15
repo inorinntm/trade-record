@@ -13,6 +13,8 @@ import type {
   researchFeedSubscriptions,
   researchFetchRuns,
   researchNotes,
+  researchMonitoringCheckpoints,
+  researchInboxItems,
   researchReviewTasks,
   researchRisks,
   researchScenarioEvidence,
@@ -69,6 +71,8 @@ export type ResearchScenarioEvidence = typeof researchScenarioEvidence.$inferSel
 export type ResearchCatalyst = typeof researchCatalysts.$inferSelect;
 export type ResearchRisk = typeof researchRisks.$inferSelect;
 export type ResearchReviewTask = typeof researchReviewTasks.$inferSelect;
+export type ResearchMonitoringCheckpoint = typeof researchMonitoringCheckpoints.$inferSelect;
+export type ResearchInboxItem = typeof researchInboxItems.$inferSelect;
 export type ResearchAuditLog = typeof researchAuditLogs.$inferSelect;
 export type ResearchAiProcessingRecord = typeof researchAiProcessingRecords.$inferSelect;
 export type ResearchNote = typeof researchNotes.$inferSelect;
@@ -119,6 +123,8 @@ export interface ResearchState {
   catalysts: ResearchCatalyst[];
   risks: ResearchRisk[];
   reviewTasks: ResearchReviewTask[];
+  monitoringCheckpoints: ResearchMonitoringCheckpoint[];
+  inboxItems: ResearchInboxItem[];
   notes: ResearchNote[];
   auditLogs: ResearchAuditLog[];
   aiProcessingRecords: ResearchAiProcessingRecord[];

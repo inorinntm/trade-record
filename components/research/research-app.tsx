@@ -9,6 +9,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  BellRing,
   BookOpenCheck,
   Building2,
   CalendarDays,
@@ -68,6 +69,7 @@ import {
   type ResearchDocument,
   type ResearchDocumentEngagement,
   type ResearchDocumentTranslation,
+  type ResearchInboxItem,
   type ResearchNote,
   type ResearchPayload,
   type ResearchRisk,
@@ -82,6 +84,7 @@ type Notice = { tone: "success" | "error"; message: string } | null;
 
 const researchNav = [
   ["dashboard", "变化总览", BookOpenCheck, "/research"],
+  ["inbox", "Research Inbox", BellRing, "/research/inbox"],
   ["market", "大盘信息流", Globe2, "/research/market"],
   ["companies", "公司清单", Building2, "/research/companies"],
   ["documents", "原始文档", FileText, "/research/documents"],
@@ -103,6 +106,7 @@ function normalizePayload(input: unknown): ResearchPayload {
     claimSources: array(value.claimSources), claimRelations: array(value.claimRelations), scenarios: array(value.scenarios),
     scenarioEvidence: array(value.scenarioEvidence), catalysts: array(value.catalysts), risks: array(value.risks),
     reviewTasks: array(value.reviewTasks), fetchRuns: array(value.fetchRuns), dashboard: value.dashboard ?? null, dailyBrief: value.dailyBrief ?? null,
+    monitoringCheckpoints: array(value.monitoringCheckpoints), inboxItems: array(value.inboxItems),
     feedSubscriptions: array(value.feedSubscriptions), notes: array(value.notes), auditLogs: array(value.auditLogs),
     aiProcessingRecords: array(value.aiProcessingRecords),
   };
@@ -179,6 +183,8 @@ function cleanLivePayload(payload: ResearchPayload): { data: ResearchPayload; hi
     catalysts: payload.catalysts.filter((item) => companyIds.has(item.companyId)),
     risks: payload.risks.filter((item) => companyIds.has(item.companyId)),
     reviewTasks: payload.reviewTasks.filter((item) => !item.companyId || companyIds.has(item.companyId) || item.companyId === marketCompanyId),
+    monitoringCheckpoints: payload.monitoringCheckpoints.filter((item) => companyIds.has(item.companyId)),
+    inboxItems: payload.inboxItems.filter((item) => companyIds.has(item.companyId)),
     fetchRuns: payload.fetchRuns.filter((item) => !item.companyId || companyIds.has(item.companyId) || item.companyId === marketCompanyId),
     feedSubscriptions: payload.feedSubscriptions.filter((item) => companyIds.has(item.companyId) || item.companyId === marketCompanyId),
     notes: payload.notes.filter((item) => !item.companyId || companyIds.has(item.companyId) || item.companyId === marketCompanyId),
@@ -195,6 +201,9 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const [mobileNav, setMobileNav] = useState(false);
   const [dark, setDark] = useState(true);
   const [form, setForm] = useState<ResearchFormKind | null>(null);
+  const [monitoring, setMonitoring] = useState(false);
+  const monitorRunning = useRef(false);
+  const monitorSnapshot = useRef("");
 
   const load = useCallback(async ({ blocking = false }: { blocking?: boolean } = {}) => {
     if (blocking) setLoading(true);
@@ -215,6 +224,31 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load({ blocking: true });
   }, [load]);
+  const runBackgroundMonitor = useCallback(async () => {
+    if (monitorRunning.current || document.visibilityState === "hidden") return;
+    monitorRunning.current = true;
+    setMonitoring(true);
+    try {
+      const response = await fetch("/api/research/monitor", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      const result = await response.json() as { cycle?: { importedCount?: number }; snapshot?: { unread?: number; critical?: number; requiresAction?: number } };
+      if (!response.ok) return;
+      const snapshot = `${result.snapshot?.unread ?? 0}:${result.snapshot?.critical ?? 0}:${result.snapshot?.requiresAction ?? 0}`;
+      if (!monitorSnapshot.current || monitorSnapshot.current !== snapshot || Number(result.cycle?.importedCount || 0) > 0) await load();
+      monitorSnapshot.current = snapshot;
+    } catch {
+      // Source health is exposed in the Research Inbox; background polling stays quiet.
+    } finally {
+      monitorRunning.current = false;
+      setMonitoring(false);
+    }
+  }, [load]);
+  useEffect(() => {
+    const kickoff = window.setTimeout(() => void runBackgroundMonitor(), 1_500);
+    const interval = window.setInterval(() => void runBackgroundMonitor(), 3 * 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void runBackgroundMonitor(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearTimeout(kickoff); window.clearInterval(interval); document.removeEventListener("visibilitychange", onVisible); };
+  }, [runBackgroundMonitor]);
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
 
   const { data, hiddenDemo } = useMemo(() => cleanLivePayload(rawData), [rawData]);
@@ -260,7 +294,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   return <div className="research-shell">
     <aside className={`research-sidebar ${mobileNav ? "research-sidebar-open" : ""}`}>
       <Link className="research-brand" href="/research"><span className="research-brand-mark">RI</span><span><b>Research Intelligence</b><small>Verified information flow</small></span></Link>
-      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const reviewCount = key === "review" ? actionableReviewTasks(data).length : 0; return <Link key={key} href={href} className={view === key || (view === "company" && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{reviewCount > 0 && <em>{reviewCount}</em>}</Link>; })}</nav>
+      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "review" ? actionableReviewTasks(data).length : key === "inbox" ? data.inboxItems.filter((item) => item.status === "UNREAD").length : 0; return <Link key={key} href={href} className={view === key || (view === "company" && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
       <div className="research-sidebar-status"><span className={`research-live-dot ${latestRun?.status === "FAILED" ? "research-live-dot-error" : ""}`}/><div><b>Live source pipeline</b><small>{relativeFreshness(freshestAt)}</small></div></div>
       <Link className="research-back-link" href="/"><ArrowLeft size={16}/>返回 Trade Record</Link>
     </aside>
@@ -270,7 +304,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
         <button className="research-icon-button research-mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={19}/></button>
         <div className="research-title"><span>INSTITUTIONAL RESEARCH WORKFLOW</span><h1>{title}</h1></div>
         <div className="research-top-actions">
-          <div className="research-freshness"><Radio size={14}/><span><b>{latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "Live sources" : "Awaiting setup"}</b><small>{relativeFreshness(freshestAt)}</small></span></div>
+          <div className="research-freshness"><Radio size={14}/><span><b>{monitoring ? "正在检查新变化" : latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "后台监控中" : "Awaiting setup"}</b><small>{monitoring ? "只更新信息区域，不重置页面" : relativeFreshness(freshestAt)}</small></span></div>
           <button className="research-icon-button" onClick={() => setDark((current) => !current)} aria-label="切换主题">{dark ? <Sun size={17}/> : <Moon size={17}/>}</button>
           {data.companies.length > 0 && <div className="research-subscription-state"><Radio size={15}/><span><b>信息已订阅</b><small>后台自动更新与过滤</small></span></div>}
         </div>
@@ -280,9 +314,10 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
       {hiddenDemo > 0 && <div className="research-demo-hidden"><ShieldCheck size={15}/>已隐藏 {hiddenDemo} 条 Demo 记录；本模块只显示 Live 数据。</div>}
       {loading ? <ResearchLoading/> : <>
         {view === "dashboard" && <ResearchDashboard data={data} setForm={setForm} mutate={mutate}/>} 
+        {view === "inbox" && <ResearchInboxView data={data} mutate={mutate}/>}
         {view === "market" && <MarketView data={data} mutate={mutate} sync={sync} syncing={syncing === "market"}/>}
         {view === "companies" && <CompaniesView data={data} setForm={setForm} mutate={mutate}/>} 
-        {view === "company" && <CompanyView data={data} companyId={companyId || ""} setForm={setForm} mutate={mutate} sync={sync} refresh={load}/>}
+        {view === "company" && <CompanyView data={data} companyId={companyId || ""} setForm={setForm} mutate={mutate}/>}
         {view === "documents" && <DocumentsView data={data} setForm={setForm} refresh={load}/>} 
         {view === "claims" && <ClaimsView data={data} setForm={setForm} mutate={mutate}/>} 
         {view === "review" && <ReviewView data={data} mutate={mutate}/>} 
@@ -300,24 +335,50 @@ function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; s
   const pendingTasks = actionableReviewTasks(data);
   const formalClaims = data.claims.filter(isFormalResearchClaim);
   const materialClaims = formalClaims.filter((claim) => claim.materiality === "CRITICAL" || claim.materiality === "HIGH");
-  const primaryDocuments = data.documents.filter((document) => sourceLevel(document, data.sources) === "A");
   const upcoming = [...data.catalysts].filter((item) => !item.status || ["UPCOMING", "UNKNOWN"].includes(item.status)).sort((a, b) => String(a.expectedDate || "9999").localeCompare(String(b.expectedDate || "9999"))).slice(0, 6);
   const latestClaims = [...materialClaims].sort((a, b) => String(b.lastObservedAt || b.createdAt || "").localeCompare(String(a.lastObservedAt || a.createdAt || ""))).slice(0, 5);
-  const briefItems = data.dailyBrief?.items?.slice(0, 6) || [];
+  const inboxItems = data.inboxItems.filter((item) => item.status === "UNREAD").slice(0, 6);
+  const criticalItems = inboxItems.filter((item) => item.severity === "CRITICAL");
 
   if (!data.companies.length) return <EmptyOnboarding setForm={setForm} mutate={mutate}/>;
   return <div className="research-page-stack">
     <section className="research-hero"><div><span className="research-eyebrow">WHAT CHANGED · NOT A NEWS FEED</span><h2>只处理真正改变研究状态的信息</h2><p>原始来源、独立确认、Claim 关系和人工审核被放在同一条可追溯信息链中。</p></div><div className="research-hero-signal"><Radio size={22}/><span><b>{data.fetchRuns[0]?.status === "FAILED" ? "信息渠道需要处理" : "信息订阅已连接"}</b><small>{data.fetchRuns.length ? `${data.fetchRuns.length} 次后台更新记录` : "等待首次后台更新"}</small></span></div></section>
-    <section className="research-metric-grid"><ResearchMetric label="Live 公司" value={data.companies.length} hint={`${data.companies.filter((item) => item.researchStatus === "REVIEW_REQUIRED").length} 家需要复查`} icon={<Building2/>}/><ResearchMetric label="A级原始文件" value={primaryDocuments.length} hint={`${data.documents.length} 份总文档`} icon={<ShieldCheck/>}/><ResearchMetric label="高重要性 Claims" value={materialClaims.length} hint="仅统计已确认研究数据" icon={<MessageSquareQuote/>}/><ResearchMetric label="待确认" value={pendingTasks.length} hint={`${data.reviewTasks.filter((item) => item.taskType === "CONFLICT_REVIEW").length} 项冲突`} icon={<Inbox/>}/></section>
+    <section className="research-metric-grid"><ResearchMetric label="订阅公司" value={data.companies.length} hint="持续监控官方披露与重要新闻" icon={<Building2/>}/><ResearchMetric label="未读变化" value={data.inboxItems.filter((item) => item.status === "UNREAD").length} hint="只统计研究基线之后的新增内容" icon={<BellRing/>}/><ResearchMetric label="必须处理" value={data.inboxItems.filter((item) => item.status === "UNREAD" && item.requiresAction).length} hint={`${criticalItems.length} 条 Critical`} icon={<ShieldAlert/>}/><ResearchMetric label="待确认建议" value={pendingTasks.length} hint="与客观信息提醒分开处理" icon={<Inbox/>}/></section>
     <section className="research-dashboard-grid">
-      <ResearchPanel title="今日重要变化" subtitle={briefItems.length ? `${briefItems.length} 条已去重变化` : "只显示新增、更新、纠正与反驳"} className="research-panel-wide">
-        {briefItems.length ? <div className="research-change-list">{briefItems.map((item, index) => <article key={item.id || `${item.title}-${index}`}><span className={`research-change-icon research-material-${(item.importance || "MEDIUM").toLowerCase()}`}><Activity size={15}/></span><div><b>{item.title || item.type || "研究状态变化"}</b><p>{item.summary || "已进入研究信息流。"}</p><small>{companyFor(item.companyId, data.companies)?.ticker || "GLOBAL"} · {dateText(item.occurredAt, true)}</small></div></article>)}</div> : <ResearchEmpty icon={<Activity/>} title="过去 24 小时没有已确认的重要变化" text="公司订阅会在后台更新；新的重要事实和纠正会自动出现在这里。"/>}
+      <ResearchPanel title="Research Inbox" subtitle={inboxItems.length ? `${inboxItems.length} 条未读变化 · 按重要性排序` : "系统只推送可能改变基本面判断的信息"} className="research-panel-wide">
+        {inboxItems.length ? <div className="research-change-list">{inboxItems.map((item) => <article key={item.id}><span className={`research-change-icon research-material-${item.severity.toLowerCase()}`}><Activity size={15}/></span><div><b>{item.title}</b><p>{item.reason}</p><small>{companyFor(item.companyId, data.companies)?.ticker || "—"} · {dateText(item.eventAt, true)}</small></div><button type="button" className="research-inline-action" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "已读"}</button></article>)}</div> : <ResearchEmpty icon={<BellRing/>} title="没有未读的重要变化" text="系统仍会在后台检查；促销、社区活动等低影响内容不会进入 Inbox。"/>}
+        {inboxItems.length > 0 && <Link className="research-panel-link" href="/research/inbox">查看完整 Research Inbox <ChevronRight size={14}/></Link>}
       </ResearchPanel>
       <ResearchPanel title="等待你的决定" subtitle="只有你点“采用”后，AI 建议才进入正式研究"><div className="research-task-mini-list">{pendingTasks.slice(0, 6).map((task) => <Link href="/research/review" key={task.id}><span className="research-priority-dot"/><div><b>{reviewTaskLabels[task.taskType || ""]?.label || task.title || "研究建议待确认"}</b><small>{companyFor(task.companyId, data.companies)?.ticker || "GLOBAL"} · {task.sourceLevel || "—"} · {task.materiality || "NORMAL"}</small></div><ChevronRight size={15}/></Link>)}{!pendingTasks.length && <ResearchEmpty icon={<Check/>} title="没有待确认事项" text="新的摘要、Claim 或关系建议会在这里等待你的决定。"/>}</div></ResearchPanel>
       <ResearchPanel title="新增高重要性 Claims" subtitle="按最近观察时间排序"><div className="research-claim-mini-list">{latestClaims.map((claim) => <Link href="/research/claims" key={claim.id}><div><span className={`research-pill research-claim-${(claim.claimType || "FACT").toLowerCase()}`}>{claim.claimType || "FACT"}</span><span className={`research-pill research-material-${(claim.materiality || "MEDIUM").toLowerCase()}`}>{claim.materiality || "MEDIUM"}</span></div><b>{claim.claimText}</b><small>{companyFor(claim.companyId, data.companies)?.ticker || "—"} · {dateText(claim.lastObservedAt || claim.createdAt, true)}</small></Link>)}{!latestClaims.length && <ResearchEmpty icon={<Quote/>} title="尚无高重要性 Claim" text="可以手动创建，或从新文档的处理结果中审核确认。"/>}</div></ResearchPanel>
       <ResearchPanel title="Upcoming Catalysts" subtitle="业务事件，不包含价格触发条件"><div className="research-catalyst-list">{upcoming.map((item) => <article key={item.id}><CalendarDays size={16}/><div><b>{item.title}</b><small>{companyFor(item.companyId, data.companies)?.ticker || "—"} · {item.catalystType || "OTHER"}</small></div><time>{dateText(item.expectedDate, true)}</time></article>)}{!upcoming.length && <ResearchEmpty icon={<CalendarDays/>} title="暂无未来 Catalyst" text="公司事件与监管节点会按时间显示。"/>}</div></ResearchPanel>
       <ResearchPanel title="Source Health" subtitle="关注缺失原始来源与同步失败"><SourceHealth data={data}/></ResearchPanel>
     </section>
+  </div>;
+}
+
+function ResearchInboxView({ data, mutate }: { data: ResearchPayload; mutate: ResearchMutation }) {
+  const [severity, setSeverity] = useState<"ALL" | Materiality>("ALL");
+  const [companyId, setCompanyId] = useState("ALL");
+  const visibleItems = data.inboxItems.filter((item) => item.status === "UNREAD" &&
+    (severity === "ALL" || item.severity === severity) && (companyId === "ALL" || item.companyId === companyId));
+  const actionItems = visibleItems.filter((item) => item.requiresAction || item.severity === "CRITICAL");
+  const reviewItems = visibleItems.filter((item) => !item.requiresAction && item.severity !== "CRITICAL");
+  const renderItems = (items: ResearchInboxItem[], empty: string) => items.length ? <div className="research-inbox-list">{items.map((item) => {
+    const company = companyFor(item.companyId, data.companies);
+    return <article key={item.id} className={`research-inbox-card research-inbox-${item.severity.toLowerCase()}`}>
+      <header><div><span className={`research-pill research-material-${item.severity.toLowerCase()}`}>{item.severity}</span><span className="research-pill">{item.itemType.replaceAll("_", " ")}</span></div><time>{dateText(item.eventAt)}</time></header>
+      <h3>{item.title}</h3>
+      {item.summary && <p>{item.summary}</p>}
+      <div className="research-inbox-reason"><ShieldCheck size={15}/><span>{item.reason}</span></div>
+      <footer><Link href={`/research/companies/${item.companyId}`}>{company?.ticker || "公司研究"} <ChevronRight size={14}/></Link><button type="button" className="research-button research-button-primary" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "标为已读"}</button></footer>
+    </article>;
+  })}</div> : <ResearchEmpty icon={<Check/>} title={empty} text="新的高影响披露、纠正、冲突、风险与临近事件会自动进入这里。"/>;
+  return <div className="research-page-stack">
+    <section className="research-page-head"><div><span className="research-eyebrow">PERSISTENT CHANGE QUEUE</span><h2>Research Inbox</h2><p>从上次研究基线之后，只保留可能改变判断的变化。Critical 项不会因为打开页面而自动消失。</p></div></section>
+    <div className="research-filterbar"><select value={companyId} onChange={(event) => setCompanyId(event.target.value)}><option value="ALL">全部公司</option>{data.companies.map((company) => <option value={company.id} key={company.id}>{company.ticker} · {companyLabel(company)}</option>)}</select><select value={severity} onChange={(event) => setSeverity(event.target.value as "ALL" | Materiality)}><option value="ALL">全部重要性</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><span>{visibleItems.length} 条未读</span></div>
+    <section className="research-inbox-section"><header><div><ShieldAlert/><span><b>必须处理</b><small>财报、破坏性事件、纠正、冲突与数据源故障</small></span></div><em>{actionItems.length}</em></header>{renderItems(actionItems, "没有必须处理的变化")}</section>
+    <section className="research-inbox-section"><header><div><BookOpenCheck/><span><b>下次复查</b><small>值得阅读，但不需要立即中断当前工作</small></span></div><em>{reviewItems.length}</em></header>{renderItems(reviewItems, "没有等待复查的变化")}</section>
   </div>;
 }
 
@@ -407,24 +468,8 @@ function CompanyCard({ company, data }: { company: ResearchCompany; data: Resear
   return <Link href={`/research/companies/${company.id}`} className="research-company-card"><header><span className="research-ticker">{company.ticker}</span><span className={`research-status research-status-${(company.researchStatus || "WATCHING").toLowerCase()}`}>{(company.researchStatus || "WATCHING").replaceAll("_", " ")}</span></header><h3>{companyLabel(company)}</h3><p>{company.currentThesis || "尚未填写当前研究 Thesis。"}</p><div className="research-tag-row">{tags(company.tags).slice(0, 4).map((tag) => <span key={tag}>{tag}</span>)}{company.sector && <span>{company.sector}</span>}</div><div className="research-company-counts"><span><b>{documents.length}</b> documents</span><span><b>{claims.length}</b> claims</span><span className={pending ? "research-count-alert" : ""}><b>{pending}</b> review</span></div><footer><span>{mainRisk ? <><ShieldAlert size={14}/>{mainRisk.title}</> : <><ShieldCheck size={14}/>暂无活跃风险</>}</span><span>{nextCatalyst ? dateText(nextCatalyst.expectedDate, true) : dateText(company.nextReviewDate, true)}<ChevronRight size={14}/></span></footer></Link>;
 }
 
-function CompanyView({ data, companyId, setForm, mutate, sync, refresh }: { data: ResearchPayload; companyId: string; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation; sync: (provider: "sec" | "ir" | "media" | "market", companyId?: string, options?: { silent?: boolean; refresh?: boolean }) => Promise<void>; refresh: () => Promise<void> }) {
+function CompanyView({ data, companyId, setForm, mutate }: { data: ResearchPayload; companyId: string; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
   const company = data.companies.find((item) => item.id === companyId);
-  const automaticSyncStarted = useRef(false);
-  useEffect(() => {
-    if (!company || automaticSyncStarted.current) return;
-    automaticSyncStarted.current = true;
-    const syncKey = `research-company-auto-sync:${company.id}:${new Date().toISOString().slice(0, 13)}`;
-    if (window.sessionStorage.getItem(syncKey)) return;
-    window.sessionStorage.setItem(syncKey, "1");
-    const subscriptions = data.feedSubscriptions.filter((item) => item.companyId === company.id && item.isEnabled !== false);
-    const hasIr = company.ticker.toUpperCase() === "NVDA" || subscriptions.some((item) => item.connectorType?.startsWith("IR_"));
-    const hasMedia = company.ticker.toUpperCase() === "NVDA" || subscriptions.some((item) => item.connectorType?.startsWith("MEDIA_"));
-    void Promise.allSettled([
-      sync("sec", company.id, { silent: true, refresh: false }),
-      ...(hasIr ? [sync("ir", company.id, { silent: true, refresh: false })] : []),
-      ...(hasMedia ? [sync("media", company.id, { silent: true, refresh: false })] : []),
-    ]).then(() => refresh());
-  }, [company, data.feedSubscriptions, refresh, sync]);
   if (!company) return <ResearchEmptyPage icon={<Building2/>} title="找不到这家 Live 公司" text="它可能尚未创建、已归档，或属于被隐藏的 Demo 数据。" href="/research/companies" actionText="返回公司清单"/>;
   const documents = data.documents.filter((item) => item.companyId === company.id);
   const claims = data.claims.filter((item) => item.companyId === company.id && isFormalResearchClaim(item));

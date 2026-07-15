@@ -3,7 +3,7 @@
 Trade Record 是一个部署在 Cloudflare 上的个人投资研究与交易记录工作台。交易记录和 Research 信息流共用同一套部署与 D1/R2 绑定，但数据、页面和业务逻辑相互隔离。
 
 - 交易工作台：IBKR 成交同步、持仓、账户快照、绩效、交易日历和复盘。
-- Research 信息流：公司观察清单、原始文档、Activities 时间轴、Claims、来源链、Scenario、Catalyst、Risk、Review Queue 和 Daily Brief。
+- Research 信息流：公司订阅、Research Inbox、原始文档、Activities 时间轴、Claims、来源链、Scenario、Catalyst、Risk、Review Queue 和 Daily Brief。
 
 Research 只协助整理信息与证据，不生成交易信号，也不会修改 Entry、Stop、Target、仓位或 PnL。
 
@@ -55,6 +55,8 @@ AI 摘要、翻译和 Claims 都与原文分开保存，不会覆盖原始内容
 “原始文档”默认是当前研究阅读清单，而不是全部历史记录：最新 10-K、最近四个季度 10-Q / 财报 / Transcript、重大 8-K、近期 Presentation、监管材料和高质量报道优先；例行持股申报、过旧材料、D/E 级噪音和重复转述默认收起。用户收藏的文档始终保留，完整记录可切换到“全部历史档案”查看，列表按原始发布时间倒序。
 
 “待确认”只展示需要用户作出研究判断的结构化建议。A 级原始文档中置信度至少 95、且证据逐字存在于原文的 FACT 会通过确定性规则自动确认；推断、观点、预测、传闻和其他事实建议仍需人工确认。正式 Claims 页面只显示 `CONFIRMED` / `EDITED`，待确认建议只在 Review Queue 中出现。采用摘要会写入独立摘要字段；拒绝只拒绝 AI 建议，不删除原文；稍后处理不改变任何研究数据。
+
+Research Inbox 使用每家公司的订阅基线和复查检查点，只保存基线之后真正可能改变基本面判断的变化。财报、重大官方文件、已确认的纠正/冲突、高严重度 Risk、临近 Catalyst 与来源故障会持久化；促销、社区活动和普通产品内容默认过滤。Critical 项必须由用户显式确认，打开页面不会自动清除。前端每 3 分钟做一次 due-only 后台检查，只在数据发生变化时局部更新研究区域。
 
 ### 一键订阅公司
 
@@ -139,6 +141,7 @@ Research AI 通过 OpenCode Zen 的 OpenAI-compatible Chat Completions 接口运
 - Scenario、Scenario Evidence
 - Catalyst、Risk、Note
 - Review Task、AI Processing Record、Audit Log
+- Monitoring Checkpoint、Research Inbox Item
 
 Document 额外保存 Activity 类型、活动开始/结束时间、日期可信度、预览图、Transcript/Webcast、下载链接和访问模式。原始文档不会因摘要、Claim 去重或 canonical 关联而删除。
 
@@ -160,7 +163,7 @@ Document 额外保存 Activity 类型、活动开始/结束时间、日期可信
 npm run db:generate
 ```
 
-Migration 位于 `drizzle/`。本次 Activity 升级对应 `0009_unique_vargas.sql`；运行时的 `ensureDatabase()` 与 `ensureResearchDatabase()` 也会为本地 D1 做幂等升级。
+Migration 位于 `drizzle/`。Research Inbox 与持续监控对应 `0011_mushy_james_howlett.sql`；运行时的 `ensureDatabase()` 与 `ensureResearchDatabase()` 也会为本地 D1 做幂等升级。
 
 ## 质量检查
 
@@ -178,5 +181,6 @@ npm run build
 - PDF 卡片可直接预览第一页；服务端生成持久化缩略图仍是后续功能。
 - Transcript 仅在公司或媒体实际提供时显示；否则保留 Webcast/Replay。
 - AI 输出只作为 Pending Review suggestion；没有 AI Key 时核心流程仍可手动完成。
+- Worker 已包含定时监控入口，并在 Research 页面活跃时自动检查；无人访问时的固定频率执行仍取决于部署平台是否启用 Cron Trigger。
 
 下一阶段优先项：公司 IR 历史事件适配器、媒体原始发布者直链解析与来源链自动建议、PDF/Transcript 结构化解析和跨文档事件去重。

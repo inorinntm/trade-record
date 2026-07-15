@@ -359,6 +359,44 @@ export const researchReviewTasks = sqliteTable("research_review_tasks", {
   index("research_review_tasks_company_idx").on(table.companyId, table.status, table.dueAt),
 ]);
 
+export const researchMonitoringCheckpoints = sqliteTable("research_monitoring_checkpoints", {
+  companyId: text("company_id").primaryKey().references(() => researchCompanies.id, { onDelete: "cascade" }),
+  baselineAt: text("baseline_at").notNull(),
+  lastOpenedAt: text("last_opened_at"),
+  lastReviewedAt: text("last_reviewed_at"),
+  lastAutoSyncAt: text("last_auto_sync_at"),
+  monitoringStatus: text("monitoring_status", { enum: ["BUILDING", "ACTIVE", "PAUSED", "ERROR"] }).notNull().default("ACTIVE"),
+  ...timestamps,
+}, (table) => [
+  index("research_monitoring_status_sync_idx").on(table.monitoringStatus, table.lastAutoSyncAt),
+]);
+
+export const researchInboxItems = sqliteTable("research_inbox_items", {
+  id: text("id").primaryKey(),
+  companyId: text("company_id").notNull().references(() => researchCompanies.id, { onDelete: "cascade" }),
+  itemType: text("item_type", { enum: ["DOCUMENT", "CLAIM", "CLAIM_RELATION", "RISK", "CATALYST", "SOURCE_FAILURE"] }).notNull(),
+  severity: text("severity", { enum: ["CRITICAL", "HIGH", "MEDIUM", "LOW"] }).notNull(),
+  title: text("title").notNull(),
+  summary: text("summary"),
+  reason: text("reason").notNull(),
+  eventAt: text("event_at").notNull(),
+  documentId: text("document_id").references(() => researchDocuments.id, { onDelete: "cascade" }),
+  claimId: text("claim_id").references(() => researchClaims.id, { onDelete: "cascade" }),
+  claimRelationId: text("claim_relation_id").references(() => researchClaimRelations.id, { onDelete: "cascade" }),
+  catalystId: text("catalyst_id").references(() => researchCatalysts.id, { onDelete: "cascade" }),
+  riskId: text("risk_id").references(() => researchRisks.id, { onDelete: "cascade" }),
+  dedupeKey: text("dedupe_key").notNull(),
+  status: text("status", { enum: ["UNREAD", "READ", "ACKNOWLEDGED", "DISMISSED"] }).notNull().default("UNREAD"),
+  requiresAction: integer("requires_action", { mode: "boolean" }).notNull().default(false),
+  readAt: text("read_at"),
+  acknowledgedAt: text("acknowledged_at"),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("research_inbox_dedupe_uq").on(table.dedupeKey),
+  index("research_inbox_status_severity_event_idx").on(table.status, table.severity, table.eventAt),
+  index("research_inbox_company_status_event_idx").on(table.companyId, table.status, table.eventAt),
+]);
+
 export const researchAuditLogs = sqliteTable("research_audit_logs", {
   id: text("id").primaryKey(),
   entityType: text("entity_type").notNull(),
@@ -456,6 +494,8 @@ export const researchSchema = {
   researchCatalysts,
   researchRisks,
   researchReviewTasks,
+  researchMonitoringCheckpoints,
+  researchInboxItems,
   researchAuditLogs,
   researchAiProcessingRecords,
   researchNotes,

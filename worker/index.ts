@@ -1,11 +1,13 @@
 /** Cloudflare Worker entry point for the vinext-starter template. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
+import { runResearchMonitoringCycle } from "../lib/research/monitoring-cycle";
 
 interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   FILES: R2Bucket;
+  SEC_USER_AGENT?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -26,9 +28,19 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+let nextOpportunisticMonitoringAt = 0;
+
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    // A research page visit is enough to start a due-only background cycle.
+    // The module throttle prevents asset/API requests from creating a sync storm.
+    if (request.method === "GET" && (url.pathname.startsWith("/research") || url.pathname === "/api/research")
+      && Date.now() >= nextOpportunisticMonitoringAt) {
+      nextOpportunisticMonitoringAt = Date.now() + 5 * 60_000;
+      ctx.waitUntil(runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }).catch(() => undefined));
+    }
 
     if (url.pathname === "/_vinext/image") {
       const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];
@@ -42,6 +54,9 @@ const worker = {
     }
 
     return handler.fetch(request, env, ctx);
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }));
   },
 };
 

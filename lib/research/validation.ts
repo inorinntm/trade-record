@@ -258,6 +258,15 @@ export const reviewTaskSchema = z.object({
   snoozedUntil: optionalDate,
 });
 
+export const markInboxItemSchema = z.object({
+  id,
+  status: z.enum(["READ", "ACKNOWLEDGED", "DISMISSED"]),
+});
+
+export const markCompanyReviewedSchema = z.object({
+  companyId: id,
+});
+
 export const softDeleteEntitySchema = z.enum([
   "company", "source", "feedSubscription", "document", "claim", "claimRelation", "scenario",
   "scenarioEvidence", "catalyst", "risk", "reviewTask", "note",
@@ -285,6 +294,8 @@ export const researchActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("createNote"), data: createNoteSchema }),
   z.object({ action: z.literal("setDocumentEngagement"), data: setDocumentEngagementSchema }),
   z.object({ action: z.literal("reviewTask"), data: reviewTaskSchema }),
+  z.object({ action: z.literal("markInboxItem"), data: markInboxItemSchema }),
+  z.object({ action: z.literal("markCompanyReviewed"), data: markCompanyReviewedSchema }),
   z.object({ action: z.literal("importTradingTickers"), data: z.object({}).strict().optional().default({}) }),
   z.object({ action: z.literal("softDelete"), data: softDeleteSchema }),
   z.object({ action: z.literal("restore"), data: softDeleteSchema }),

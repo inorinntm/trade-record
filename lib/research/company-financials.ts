@@ -346,7 +346,13 @@ export async function ensureKnownCompanyFinancials(asOf = new Date()): Promise<v
   const companies = await d1.prepare("SELECT id,ticker FROM research_companies WHERE archived_at IS NULL")
     .all<{ id: string; ticker: string }>();
   for (const company of companies.results) {
-    for (const document of getKnownCompanyDocuments(company.ticker)) {
+    const knownDocuments = getKnownCompanyDocuments(company.ticker);
+    if (!knownDocuments.length) continue;
+    const dossierMarkerId = `research-starter-dossier-v2:${company.id}`;
+    const dossierReady = await d1.prepare("SELECT id FROM research_audit_logs WHERE id=? LIMIT 1")
+      .bind(dossierMarkerId).first<{ id: string }>();
+    if (dossierReady) continue;
+    for (const document of knownDocuments) {
       const sourceId = `research-source-${document.ticker.toLowerCase()}-${document.sourceKey}`;
       await d1.prepare(`INSERT INTO research_sources
         (id,name,domain,source_type,credibility_level,default_reliability_score,notes,is_active,failed_link_count,created_at,updated_at,deleted_at)
@@ -395,5 +401,9 @@ export async function ensureKnownCompanyFinancials(asOf = new Date()): Promise<v
             document.catalyst.expectedDate, documentId, now, now).run();
       }
     }
+    await d1.prepare(`INSERT OR IGNORE INTO research_audit_logs
+      (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+      VALUES (?,'Company',?,'STARTER_DOSSIER_READY',NULL,?,'SYSTEM','company-starter-dossier',?)`)
+      .bind(dossierMarkerId, company.id, JSON.stringify({ version: 2, ticker: company.ticker, documents: knownDocuments.length }), now).run();
   }
 }

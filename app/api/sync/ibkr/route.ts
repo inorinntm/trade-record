@@ -60,11 +60,12 @@ export async function POST(request: Request) {
   try {
     const xml = await fetchFlexReport({ token: config.token, queryId: config.queryId });
     const parsed = parseFlexReport(xml, config.timezone);
-    const [existingExecutions, existingTrades, existingOrders, existingLifecycleFills, setting] = await Promise.all([
+    const [existingExecutions, existingTrades, existingOrders, existingLifecycleFills, existingBenchmarks, setting] = await Promise.all([
       d1.prepare("SELECT id,trade_id FROM executions WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
       d1.prepare("SELECT id,ticker,status,opened_at FROM trades WHERE account_mode=?").bind(accountMode).all<{ id: string; ticker: string; status: string; opened_at: string | null }>(),
       d1.prepare("SELECT id,trade_id FROM orders WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
       d1.prepare("SELECT trade_id,side,quantity FROM executions WHERE account_mode=?").bind(accountMode).all<{ trade_id: string; side: "BUY" | "SELL"; quantity: string }>(),
+      d1.prepare("SELECT id FROM executions WHERE account_mode=? AND benchmark_price IS NOT NULL").bind(accountMode).all<{ id: string }>(),
       d1.prepare("SELECT base_currency, initial_cash_hkd, default_fx_rate FROM settings LIMIT 1").first<{ base_currency: string; initial_cash_hkd: string; default_fx_rate: string }>(),
     ]);
     const detectedCurrency = (
@@ -75,6 +76,7 @@ export async function POST(request: Request) {
     ).trim().toUpperCase();
     const fallbackFxRate = detectedCurrency === "USD" ? "1" : setting?.default_fx_rate || "1";
     const executionTrade = new Map(existingExecutions.results.map((row) => [row.id, row.trade_id]));
+    const benchmarkedExecutionIds = new Set(existingBenchmarks.results.map((row) => row.id));
     const tradeIds = new Set(existingTrades.results.map((row) => row.id));
     const orderTrade = new Map(existingOrders.results.map((row) => [row.id, row.trade_id]));
     const quantityByTrade = new Map<string, Decimal>();
@@ -176,22 +178,28 @@ export async function POST(request: Request) {
       for (const trade of parsed.trades) byTicker.set(trade.ticker, [...(byTicker.get(trade.ticker) || []), trade]);
       const fxByTicker = new Map(parsed.prices.map((price) => [price.ticker, price.fxRate]));
       for (const [ticker, tickerTrades] of byTicker) {
+        const pendingTrades = tickerTrades.filter((trade) => !benchmarkedExecutionIds.has(scopedIbkrId(accountMode, trade.executionId)));
+        // Daily prices are refreshed separately. Do not spend a Massive call
+        // when every fill for this ticker already has its one-minute VWAP.
+        if (!pendingTrades.length) continue;
         try {
           const chartTo = Date.now();
           const chartFrom = chartTo - 7 * 24 * 60 * 60 * 1000;
-          const timestamps = tickerTrades.map((trade) => new Date(trade.executedAtUtc).getTime());
+          const timestamps = pendingTrades.map((trade) => new Date(trade.executedAtUtc).getTime());
           const earliestExecution = Math.floor(Math.min(...timestamps) / 60_000) * 60_000;
           const combinedFrom = Math.min(chartFrom, Math.max(earliestExecution, chartTo - 30 * 24 * 60 * 60 * 1000));
           const chartData = await fetchMassiveBars({ apiKey: env.MASSIVE_API_KEY, ticker, multiplier: 1, timespan: "minute", from: combinedFrom, to: chartTo });
-          for (const trade of tickerTrades) {
+          for (const trade of pendingTrades) {
             const benchmark = minuteBenchmark(chartData.bars, trade.executedAtUtc);
             if (!benchmark) continue;
             statements.push(d1.prepare("UPDATE executions SET benchmark_price=?,benchmark_source=?,benchmark_at=?,updated_at=? WHERE id=? AND account_mode=?")
               .bind(benchmark.price, benchmark.source, benchmark.benchmarkAt, now, scopedIbkrId(accountMode, trade.executionId), accountMode));
             benchmarked++;
+            benchmarkedExecutionIds.add(scopedIbkrId(accountMode, trade.executionId));
           }
           const chartBars = chartData.bars.slice(-120);
-          statements.push(d1.prepare("DELETE FROM market_bars WHERE ticker=?").bind(ticker));
+          // Preserve daily history if a later daily request is rate-limited.
+          statements.push(d1.prepare("DELETE FROM market_bars WHERE ticker=? AND interval='1m'").bind(ticker));
           for (const bar of chartBars) {
             const barTime = new Date(bar.t).toISOString();
             statements.push(d1.prepare("INSERT INTO market_bars (id,ticker,interval,bar_time,open,high,low,close,vwap,volume,source,fetched_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,vwap=excluded.vwap,volume=excluded.volume,source=excluded.source,fetched_at=excluded.fetched_at,updated_at=excluded.updated_at")

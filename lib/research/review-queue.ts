@@ -6,16 +6,18 @@ export interface ReviewQueueTaskLike {
   documentId?: string | null;
   claimId?: string | null;
   taskType?: string | null;
-  aiSuggestion?: string | null;
-  suggestion?: string | null;
+  aiSuggestion?: unknown;
+  suggestion?: unknown;
   status?: string | null;
   snoozedUntil?: string | null;
   priorityScore?: number | null;
   createdAt?: string | null;
 }
 
-export function parseReviewSuggestion(value?: string | null): Record<string, unknown> | null {
+export function parseReviewSuggestion(value?: unknown): Record<string, unknown> | null {
   if (!value) return null;
+  if (typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value !== "string") return null;
   try {
     const parsed = JSON.parse(value) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;

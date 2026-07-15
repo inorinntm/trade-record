@@ -76,7 +76,10 @@ async function readState() {
     db.select().from(syncRuns).orderBy(desc(syncRuns.startedAt)).limit(20),
     db.select().from(accountSnapshots).orderBy(desc(accountSnapshots.reportDate), desc(accountSnapshots.syncedAt)).limit(30),
     db.select().from(dailyAccountPerformance).orderBy(desc(dailyAccountPerformance.reportDate), desc(dailyAccountPerformance.syncedAt)).limit(730),
-    db.select().from(marketBars).orderBy(asc(marketBars.ticker), asc(marketBars.barTime)).limit(1000),
+    // Each ticker stores up to 260 daily and 120 minute bars. A global 1,000
+    // row cap truncated alphabetically-later tickers (VT in particular), even
+    // though their latest price mark had already synchronized.
+    db.select().from(marketBars).orderBy(marketBars.ticker, marketBars.barTime),
   ]);
   return { settings: settingRows[0], trades: tradeRows, orders: orderRows, executions: executionRows, reviews: reviewRows, journals: journalRows, priceMarks: priceRows, events: eventRows, attachments: attachmentRows, syncRuns: syncRows, accountSnapshots: snapshotRows, dailyAccountPerformance: dailyPerformanceRows, marketBars: barRows };
 }

@@ -228,7 +228,7 @@ export type ResearchReviewTask = {
   status?: string;
   sourceLevel?: SourceLevel | null;
   materiality?: Materiality | null;
-  aiSuggestion?: string | null;
+  aiSuggestion?: unknown;
   evidence?: string | null;
   snoozedUntil?: string | null;
   createdAt?: string;

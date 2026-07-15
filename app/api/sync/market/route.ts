@@ -15,7 +15,13 @@ export async function POST(request: Request) {
   } catch { /* Backward-compatible empty request body. */ }
 
   const d1 = getD1();
-  const openTrades = await d1.prepare("SELECT DISTINCT trades.ticker,COALESCE(price_marks.fx_rate,trades.fx_rate,'1') AS fx_rate FROM trades LEFT JOIN price_marks ON price_marks.ticker=trades.ticker WHERE trades.account_mode=? AND trades.status='open' ORDER BY trades.ticker")
+  const openTrades = await d1.prepare(`SELECT DISTINCT trades.ticker,COALESCE(price_marks.fx_rate,trades.fx_rate,'1') AS fx_rate,
+      COALESCE(history.last_bar,'') AS last_bar
+    FROM trades
+    LEFT JOIN price_marks ON price_marks.ticker=trades.ticker
+    LEFT JOIN (SELECT ticker,MAX(bar_time) AS last_bar FROM market_bars WHERE interval='1d' GROUP BY ticker) history ON history.ticker=trades.ticker
+    WHERE trades.account_mode=? AND trades.status='open'
+    ORDER BY COALESCE(history.last_bar,''),trades.ticker`)
     .bind(accountMode).all<{ ticker: string; fx_rate: string }>();
   const now = new Date().toISOString();
   const to = now.slice(0, 10);

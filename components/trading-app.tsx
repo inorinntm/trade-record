@@ -11,6 +11,7 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, Pi
 import type { AccountMode, AppState, Strategy, Trade } from "../lib/types";
 import { detectAccountCurrency, supportedPerformanceCurrency } from "../lib/account-currency";
 import type { AiRecord } from "../lib/ai-record";
+import { reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
 import { calculatePosition, calculateSlippage, cashFlow } from "../lib/finance";
 import { summarizeLifecycle } from "../lib/lifecycle";
 import { buildMarketChartSeries, type MarketChartInterval } from "../lib/market-series";
@@ -158,11 +159,11 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const [ibkr, setIbkr] = useState<IntegrationStatus>({ configured: false });
   const [ai, setAi] = useState<IntegrationStatus>({ configured: false });
 
-  const reload = async () => {
-    setLoading(true);
+  const reload = async ({ blocking = false }: { blocking?: boolean } = {}) => {
+    if (blocking) setLoading(true);
     try { setState(await api("/api/state") as unknown as AppState); }
     catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "读取失败" }); }
-    finally { setLoading(false); }
+    finally { if (blocking) setLoading(false); }
   };
   const loadIntegrations = async () => {
     const [ibkrStatus, aiStatus] = await Promise.all([api("/api/sync/ibkr"), api("/api/ai/record")]);
@@ -172,7 +173,7 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   useEffect(() => {
     // Initial data hydration is intentionally started once on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void reload(); void loadIntegrations();
+    void reload({ blocking: true }); void loadIntegrations();
   }, []);
   useEffect(() => {
     const savedMode = localStorage.getItem("trade-record-account-mode");
@@ -311,22 +312,38 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
   const latestSync = state.syncRuns?.[0];
   const accountHint = a.snapshot ? `IBKR Flex · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? "本地估算" : `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`;
   const allocations: Array<{ name: string; key: string; value: number }> = [...strategies.map((strategy) => ({ name: strategyLabel[strategy], key: strategy, value: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0)).toNumber() })), { name: "Cash", key: "Cash", value: Decimal.max(a.cash, 0).toNumber() }].filter((item) => item.value > 0);
-  const performance = strategies.map((strategy) => ({ name: strategyLabel[strategy], pnl: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.realizedHkd).plus(item.unrealizedHkd), new Decimal(0)).toDecimalPlaces(2).toNumber() }));
+  const recordedStrategyPerformance = strategies.map((strategy) => ({ name: strategyLabel[strategy], pnl: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.realizedHkd).plus(item.unrealizedHkd), new Decimal(0)).toDecimalPlaces(2).toNumber() }));
   const dailyNav = state.dailyAccountPerformance.filter((row) => row.currency === currency && row.fromDate === row.toDate).sort((left, right) => left.reportDate.localeCompare(right.reportDate)).map((row) => ({ date: flexDateKey(row.reportDate), label: flexDateKey(row.reportDate).slice(5), nav: Number(row.endingNav), pnl: Number(row.dailyPnl) }));
   const navSeries = dailyNav.length ? dailyNav : a.snapshot ? [{ date: flexDateKey(a.snapshot.reportDate), label: flexDateKey(a.snapshot.reportDate).slice(5), nav: a.equity.toNumber(), pnl: 0 }] : [];
   const latestDaily = dailyNav.at(-1);
-  // IBKR commissions are stored in the trade currency and the performance
-  // engine treats them as USD. Do not multiply them by a stale pre-migration
-  // HKD FX rate when the account base currency is now USD.
+  const ibkrPerformance = summarizeIbkrAccountPerformance(state.dailyAccountPerformance, currency);
+  // Use execution-derived values only when Flex does not provide authoritative
+  // Change in NAV rows for the account currency.
   const commissionsInDisplayCurrency = state.executions.reduce((sum, fill) => sum.plus(
     d(fill.commission).mul(currency === "USD" ? 1 : fill.fxRate),
   ), new Decimal(0));
-  const pnlDrivers = [
+  const accountCommissions = ibkrPerformance && !d(ibkrPerformance.commissions).isZero()
+    ? d(ibkrPerformance.commissions)
+    : commissionsInDisplayCurrency.neg();
+  const pnlDrivers = ibkrPerformance ? [
+    { name: "账户净盈亏", value: d(ibkrPerformance.totalPnl).toDecimalPlaces(2).toNumber() },
+    { name: "已实现", value: d(ibkrPerformance.realized).toDecimalPlaces(2).toNumber() },
+    { name: "未实现变化", value: d(ibkrPerformance.changeInUnrealized).toDecimalPlaces(2).toNumber() },
+    { name: "佣金", value: accountCommissions.toDecimalPlaces(2).toNumber() },
+    { name: "费用 / 其他", value: d(ibkrPerformance.fees).plus(ibkrPerformance.other).toDecimalPlaces(2).toNumber() },
+  ] : [
     { name: "已实现", value: a.realized.toDecimalPlaces(2).toNumber() },
     { name: "未实现", value: a.unrealized.toDecimalPlaces(2).toNumber() },
     { name: "佣金", value: commissionsInDisplayCurrency.neg().toDecimalPlaces(2).toNumber() },
     { name: "买贵滑点", value: a.cumulativeSlippageHkd.neg().toDecimalPlaces(2).toNumber() },
   ];
+  const strategyReconciliation = ibkrPerformance
+    ? reconcileStrategyPerformance(recordedStrategyPerformance, ibkrPerformance.totalPnl)
+    : { rows: recordedStrategyPerformance, attributed: recordedStrategyPerformance.reduce((sum, row) => sum + row.pnl, 0), residual: 0 };
+  const performance = strategyReconciliation.rows;
+  const accountPerformancePeriod = ibkrPerformance
+    ? `${flexDateKey(ibkrPerformance.fromDate)} → ${flexDateKey(ibkrPerformance.toDate)} · ${ibkrPerformance.reportDays} 个报告日`
+    : "暂无 IBKR Change in NAV";
   const pnlDriverDomain = paddedChartDomain(pnlDrivers.map((row) => row.value));
   const strategyDomain = paddedChartDomain(performance.map((row) => row.pnl));
   const recentExecutions = state.executions.slice(0, 6);
@@ -348,13 +365,13 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
     </section>
     <section className="dashboard-visual-grid dashboard-secondary-row">
       <MarketPriceChart state={state}/>
-      <Panel title="盈亏与交易成本" subtitle="交易记录口径 · 各项独立，不作相加" className="pnl-driver-panel">
+      <Panel title="盈亏与交易成本" subtitle={ibkrPerformance ? `IBKR Change in NAV · ${accountPerformancePeriod}` : "交易记录估算 · 各项独立，不作相加"} className="pnl-driver-panel">
         <ResponsiveContainer width="100%" height={202}><BarChart data={pnlDrivers} layout="vertical" margin={{ top: 6, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={pnlDriverDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={62}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), currency]}/><Bar dataKey="value" radius={[0,5,5,0]} barSize={22}>{pnlDrivers.map((row) => <Cell key={row.name} fill={row.value >= 0 ? "#41c7a5" : "#f06f7f"}/>) }<LabelList dataKey="value" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer>
-        <div className="execution-quality-strip"><span><b>{state.executions.length}</b> 笔成交</span><span><b>{a.slippageCoverage}</b> 笔有 VWAP</span><span><b>{a.adverseFillCount}</b> 笔买贵</span><span><b>{money(a.cumulativeImprovementHkd, currency)}</b> 价格改善</span></div>
+        <div className="execution-quality-strip">{ibkrPerformance ? <><span><b>{money(ibkrPerformance.totalPnl, currency)}</b> IBKR 总盈亏</span><span><b>{money(accountCommissions, currency)}</b> 成交佣金</span><span><b>{ibkrPerformance.reportDays}</b> 个报告日</span></> : <><span><b>{state.executions.length}</b> 笔成交</span><span><b>{a.slippageCoverage}</b> 笔有 VWAP</span><span><b>{a.adverseFillCount}</b> 笔买贵</span><span><b>{money(a.cumulativeImprovementHkd, currency)}</b> 价格改善</span></>}</div>
       </Panel>
     </section>
     <section className="dashboard-visual-grid dashboard-lower-row">
-      <Panel title="策略表现" subtitle={`已实现 + 未实现 · ${currency}`} className="strategy-chart-panel"><ResponsiveContainer width="100%" height={184}><BarChart data={performance} layout="vertical" margin={{ top: 4, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={strategyDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={68}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "策略盈亏"]}/><Bar dataKey="pnl" radius={[0,5,5,0]} barSize={20}>{performance.map((row) => <Cell key={row.name} fill={row.pnl >= 0 ? "#5ea7ff" : "#f06f7f"}/>) }<LabelList dataKey="pnl" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer></Panel>
+      <Panel title="策略表现" subtitle={ibkrPerformance ? `交易记录归因 + 未归因残差 = IBKR 总盈亏 · ${currency}` : `已实现 + 未实现 · ${currency}`} className="strategy-chart-panel"><ResponsiveContainer width="100%" height={184}><BarChart data={performance} layout="vertical" margin={{ top: 4, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={strategyDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={112}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "策略盈亏"]}/><Bar dataKey="pnl" radius={[0,5,5,0]} barSize={20}>{performance.map((row) => <Cell key={row.name} fill={row.name.startsWith("未归因") ? "#748194" : row.pnl >= 0 ? "#5ea7ff" : "#f06f7f"}/>) }<LabelList dataKey="pnl" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer></Panel>
       <Panel title="最近成交" subtitle={`${recentExecutions.length} 笔 · 点击进入完整交易`} className="recent-executions-panel"><div className="dashboard-recent-list">{recentExecutions.map((fill) => <Link href={`/trades/${fill.tradeId}`} key={fill.id}><span className={`side ${fill.side.toLowerCase()}`}>{fill.side}</span><div><b>{fill.ticker}</b><small>{dateText(fill.executedAtUtc)} · {fill.exchange || "IBKR"}</small></div><strong>{number(fill.quantity, 4)} @ {money(fill.fillPrice, "USD", 4)}</strong><ChevronRight size={14}/></Link>)}{!recentExecutions.length && <div className="compact-chart-empty"><Activity/><span>同步后显示最近成交</span></div>}</div></Panel>
     </section>
   </div>;

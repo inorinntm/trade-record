@@ -15,4 +15,16 @@ describe("Massive market data", () => {
     expect(String(url)).not.toContain("secret");
     expect(options.headers.Authorization).toBe("Bearer secret");
   });
+
+  it("retries a transient rate limit without changing the ticker request", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: "rate limited" }), { status: 429 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "OK", results: [] }), { status: 200 }));
+    await expect(fetchMassiveBars({
+      apiKey: "secret", ticker: "VT", multiplier: 1, timespan: "day", from: "2026-01-01", to: "2026-07-15",
+      fetchImpl: fetchMock as typeof fetch, retryDelayMs: 0,
+    })).resolves.toMatchObject({ status: "OK" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/VT/");
+  });
 });

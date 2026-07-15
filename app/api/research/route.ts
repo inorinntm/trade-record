@@ -1,4 +1,4 @@
-import { desc, isNull } from "drizzle-orm";
+import { desc, getTableColumns, isNull, sql } from "drizzle-orm";
 import { env } from "cloudflare:workers";
 import { ZodError } from "zod";
 import { ensureResearchDatabase } from "../../../db/research-bootstrap";
@@ -12,7 +12,6 @@ import {
   researchCompanies,
   researchDocuments,
   researchDocumentEngagements,
-  researchDocumentTranslations,
   researchFeedSubscriptions,
   researchFetchRuns,
   researchNotes,
@@ -55,13 +54,34 @@ import {
 import { runResearchSync } from "../../../lib/research/ingestion";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
+let referenceDataFreshUntil = 0;
+let referenceDataRefresh: Promise<void> | null = null;
 
 function nowIso() { return new Date().toISOString(); }
 function id() { return crypto.randomUUID(); }
 function nullable(value: string | null | undefined) { return value?.trim() ? value.trim() : null; }
 function iso(value: string | null | undefined) { return value ? new Date(value).toISOString() : null; }
 function json(value: unknown) { return JSON.stringify(value); }
+function parsedJson(value: string | null | undefined): unknown {
+  if (!value) return null;
+  try { return JSON.parse(value) as unknown; } catch { return value; }
+}
 function runtimeVariables(): Record<string, string | undefined> { return env as unknown as Record<string, string | undefined>; }
+
+async function ensureResearchReferenceData() {
+  if (Date.now() < referenceDataFreshUntil) return;
+  referenceDataRefresh ??= Promise.all([
+    ensureExpectedResearchActivities(),
+    ensureMarketInformationFlow(),
+    ensureKnownCompanyFinancials(),
+  ]).then(() => undefined);
+  try {
+    await referenceDataRefresh;
+    referenceDataFreshUntil = Date.now() + 5 * 60_000;
+  } finally {
+    referenceDataRefresh = null;
+  }
+}
 
 function auditStatement(
   d1: D1Database,
@@ -109,14 +129,29 @@ function apiError(error: unknown) {
 
 async function readResearchState() {
   const db = getDb();
-  const [companies, sources, feedSubscriptions, fetchRuns, rawDocuments, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, rawReviewTasks, notes, auditLogs, aiProcessingRecords] = await Promise.all([
+  const { rawText: omittedRawText, ...documentListColumns } = getTableColumns(researchDocuments);
+  void omittedRawText;
+  const [companies, sources, feedSubscriptions, fetchRuns, rawDocuments, documentEngagements, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, rawReviewTasks, notes, auditLogs, aiProcessingRecords] = await Promise.all([
     db.select().from(researchCompanies).where(isNull(researchCompanies.archivedAt)).orderBy(desc(researchCompanies.updatedAt)),
     db.select().from(researchSources).where(isNull(researchSources.deletedAt)).orderBy(researchSources.credibilityLevel, researchSources.name),
     db.select().from(researchFeedSubscriptions).where(isNull(researchFeedSubscriptions.deletedAt)).orderBy(desc(researchFeedSubscriptions.updatedAt)),
     db.select().from(researchFetchRuns).orderBy(desc(researchFetchRuns.startedAt)).limit(100),
-    db.select().from(researchDocuments).where(isNull(researchDocuments.deletedAt)).orderBy(desc(researchDocuments.importedAt)).limit(500),
+    db.select({
+      ...documentListColumns,
+      // Full text is loaded by the document detail endpoint. The list only needs a
+      // short financial excerpt for the earnings overview, avoiding a multi-MB
+      // response on every background refresh.
+      rawTextPreview: sql<string | null>`case
+        when ${researchDocuments.activityKind} = 'EARNINGS'
+          or ${researchDocuments.documentType} = 'EARNINGS_RELEASE'
+          or ${researchDocuments.tags} like '%10-Q%'
+          or ${researchDocuments.tags} like '%10-K%'
+        then substr(${researchDocuments.rawText}, 1, 4000)
+        else null
+      end`,
+      rawTextLength: sql<number>`length(${researchDocuments.rawText})`,
+    }).from(researchDocuments).where(isNull(researchDocuments.deletedAt)).orderBy(desc(researchDocuments.importedAt)).limit(500),
     db.select().from(researchDocumentEngagements).orderBy(desc(researchDocumentEngagements.updatedAt)),
-    db.select().from(researchDocumentTranslations).orderBy(desc(researchDocumentTranslations.updatedAt)),
     db.select().from(researchClaims).where(isNull(researchClaims.deletedAt)).orderBy(desc(researchClaims.updatedAt)).limit(1_000),
     db.select().from(researchClaimSources).where(isNull(researchClaimSources.deletedAt)).orderBy(researchClaimSources.discoveredAt),
     db.select().from(researchClaimRelations).where(isNull(researchClaimRelations.deletedAt)).orderBy(desc(researchClaimRelations.updatedAt)),
@@ -126,15 +161,42 @@ async function readResearchState() {
     db.select().from(researchRisks).where(isNull(researchRisks.deletedAt)).orderBy(desc(researchRisks.updatedAt)),
     db.select().from(researchReviewTasks).where(isNull(researchReviewTasks.deletedAt)).orderBy(desc(researchReviewTasks.priorityScore), researchReviewTasks.createdAt),
     db.select().from(researchNotes).where(isNull(researchNotes.deletedAt)).orderBy(desc(researchNotes.createdAt)),
-    db.select().from(researchAuditLogs).orderBy(desc(researchAuditLogs.createdAt)).limit(500),
-    db.select().from(researchAiProcessingRecords).orderBy(desc(researchAiProcessingRecords.createdAt)).limit(200),
+    db.select({
+      id: researchAuditLogs.id,
+      entityType: researchAuditLogs.entityType,
+      entityId: researchAuditLogs.entityId,
+      action: researchAuditLogs.action,
+      oldValue: sql<string | null>`substr(${researchAuditLogs.oldValue}, 1, 1200)`,
+      newValue: sql<string | null>`substr(${researchAuditLogs.newValue}, 1, 1200)`,
+      actorType: researchAuditLogs.actorType,
+      actorLabel: researchAuditLogs.actorLabel,
+      createdAt: researchAuditLogs.createdAt,
+    }).from(researchAuditLogs).orderBy(desc(researchAuditLogs.createdAt)).limit(300),
+    db.select({
+      id: researchAiProcessingRecords.id,
+      documentId: researchAiProcessingRecords.documentId,
+      taskType: researchAiProcessingRecords.taskType,
+      provider: researchAiProcessingRecords.provider,
+      model: researchAiProcessingRecords.model,
+      // List cards only need processing status. Parsed output is retained for the
+      // latest earnings intelligence view; every full record remains available
+      // from the document detail endpoint.
+      parsedOutput: sql<string | null>`case when exists (
+        select 1 from research_documents as d
+        where d.id = ${researchAiProcessingRecords.documentId}
+          and (d.activity_kind = 'EARNINGS' or d.document_type = 'EARNINGS_RELEASE' or d.tags like '%10-Q%' or d.tags like '%10-K%')
+      ) then ${researchAiProcessingRecords.parsedOutput} else null end`,
+      status: researchAiProcessingRecords.status,
+      errorMessage: researchAiProcessingRecords.errorMessage,
+      generatedAt: researchAiProcessingRecords.generatedAt,
+      createdAt: researchAiProcessingRecords.createdAt,
+    }).from(researchAiProcessingRecords).orderBy(desc(researchAiProcessingRecords.createdAt)).limit(200),
   ]);
 
-  const documents = rawDocuments.map(({ rawText, ...document }) => ({
-    ...document,
-    rawTextPreview: rawText.slice(0, 4_000),
-    rawTextLength: rawText.length,
-  }));
+  const documents = rawDocuments;
+  // Translation bodies can be very large and are fetched with the activity detail
+  // only when the user opens a document.
+  const documentTranslations: never[] = [];
   const visibleCompanies = companies.filter((company) => company.id !== MARKET_HUB_COMPANY_ID);
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const favoriteDocumentIds = new Set(documentEngagements.filter((item) => item.isFavorite).map((item) => item.documentId));
@@ -144,12 +206,15 @@ async function readResearchState() {
     isFavorite: favoriteDocumentIds.has(document.id),
   }))).map((item) => item.document.id));
   const actionableReviewTaskRows = selectActionableReviewTasks(rawReviewTasks, currentDocumentIds);
-  const reviewTasks = actionableReviewTaskRows.map((task) => ({
-    ...task,
-    aiSuggestion: task.suggestion,
-    evidence: task.evidenceSnapshot,
-    sourceLevel: task.sourceLevelSnapshot,
-  }));
+  const reviewTasks = actionableReviewTaskRows.map((task) => {
+    const { suggestion, evidenceSnapshot, sourceLevelSnapshot, ...listTask } = task;
+    return {
+      ...listTask,
+      aiSuggestion: parsedJson(suggestion),
+      evidence: evidenceSnapshot,
+      sourceLevel: sourceLevelSnapshot,
+    };
+  });
   const companyById = new Map(companies.map((company) => [company.id, company]));
   const formalClaims = claims.filter(isFormalResearchClaim);
   const end = new Date();
@@ -198,16 +263,28 @@ async function readResearchState() {
       failedFetchRuns: fetchRuns.filter((run) => ["FAILED", "RATE_LIMITED"].includes(run.status)).length,
     },
     sourceDistribution,
-    dailyBrief,
   };
 
-  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief };
+  const dailyBriefPayload = {
+    generatedAt: end.toISOString(),
+    items: dailyBrief.slice(0, 30).map((item) => ({
+      id: item.id,
+      companyId: item.companyId,
+      type: item.itemType,
+      title: item.headline,
+      summary: item.details,
+      importance: item.materiality,
+      occurredAt: item.occurredAt,
+    })),
+  };
+
+  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief: dailyBriefPayload };
 }
 
 export async function GET() {
   try {
     await ensureResearchDatabase();
-    await Promise.all([ensureExpectedResearchActivities(), ensureMarketInformationFlow(), ensureKnownCompanyFinancials()]);
+    await ensureResearchReferenceData();
     await reconcilePendingOfficialFactReviews(getD1());
     return Response.json(await readResearchState());
   } catch (error) {
@@ -569,6 +646,7 @@ export async function POST(request: Request) {
           .bind(`research-cik-${companyId}`, companyId, "CIK", profile.cik, now, now));
       }
       await d1.batch(subscriptionStatements);
+      referenceDataFreshUntil = 0;
       const [secSync, mediaSync] = await Promise.allSettled([
         runResearchSync({ provider: "SEC", companyId }, { secUserAgent, maxDocuments: 6 }),
         runResearchSync({ provider: "MEDIA", companyId }, { secUserAgent, maxDocuments: 6 }),
@@ -604,6 +682,7 @@ export async function POST(request: Request) {
           .bind(companyId, input.ticker, input.companyName, nullable(input.legalName), nullable(input.exchange), nullable(input.country), nullable(input.sector), nullable(input.industry), nullable(input.description), nullable(input.website), nullable(input.investorRelationsUrl), company.cik, input.researchStatus, nullable(input.currentThesis), json(input.tags), input.currentThesis ? now : null, iso(input.nextReviewDate), now, now),
         auditStatement(d1, "Company", companyId, "CREATED", null, { ...company, currentThesis: nullable(input.currentThesis) }),
       ]);
+      referenceDataFreshUntil = 0;
       return ok({ id: companyId, ticker: input.ticker, companyName: input.companyName }, 201);
     }
 

@@ -31,6 +31,7 @@ export interface ResearchSyncOptions {
   fetchImpl?: FetchLike;
   now?: () => Date;
   maxDocuments?: number;
+  respectSchedule?: boolean;
 }
 
 export interface ResearchSyncRunResult {
@@ -72,6 +73,7 @@ interface SubscriptionRow {
   etag: string | null;
   last_modified: string | null;
   poll_interval_minutes: number;
+  next_poll_at: string | null;
 }
 
 const knownCompanyFeeds: Record<string, {
@@ -295,7 +297,7 @@ async function ensureSecSubscription(
   now: string,
 ): Promise<SubscriptionRow> {
   const feedUrl = `${SEC_SUBMISSIONS_URL}/CIK${cik}.json`;
-  const existing = await d1.prepare(`SELECT id,company_id,source_id,connector_type,feed_url,external_company_id,cursor,etag,last_modified,poll_interval_minutes
+  const existing = await d1.prepare(`SELECT id,company_id,source_id,connector_type,feed_url,external_company_id,cursor,etag,last_modified,poll_interval_minutes,next_poll_at
     FROM research_feed_subscriptions WHERE company_id=? AND connector_type='SEC_SUBMISSIONS' AND deleted_at IS NULL LIMIT 1`)
     .bind(company.id).first<SubscriptionRow>();
   if (existing) {
@@ -310,7 +312,7 @@ async function ensureSecSubscription(
     .bind(id, company.id, source.id, "SEC_SUBMISSIONS", feedUrl, cik, now, now).run();
   return {
     id, company_id: company.id, source_id: source.id, connector_type: "SEC_SUBMISSIONS", feed_url: feedUrl,
-    external_company_id: cik, cursor: null, etag: null, last_modified: null, poll_interval_minutes: 5,
+    external_company_id: cik, cursor: null, etag: null, last_modified: null, poll_interval_minutes: 5, next_poll_at: null,
   };
 }
 
@@ -503,6 +505,7 @@ async function syncSec(company: CompanyRow, options: ResearchSyncOptions, shared
       errors: [message],
     }];
   }
+  if (options.respectSchedule && subscription.next_poll_at && Date.parse(subscription.next_poll_at) > Date.parse(now)) return [];
   const runId = await startRun(d1, subscription, "SEC", now);
 
   try {
@@ -685,17 +688,27 @@ async function syncFeedProvider(company: CompanyRow, options: ResearchSyncOption
   const connectorTypes = provider === "IR"
     ? "'IR_RSS','IR_ATOM','IR_EVENT_RSS','IR_PRESENTATION_RSS'"
     : "'MEDIA_RSS','MEDIA_ATOM'";
-  const subscriptions = await d1.prepare(`SELECT s.id,s.company_id,s.source_id,s.connector_type,s.feed_url,s.external_company_id,s.cursor,s.etag,s.last_modified,s.poll_interval_minutes
+  const subscriptions = await d1.prepare(`SELECT s.id,s.company_id,s.source_id,s.connector_type,s.feed_url,s.external_company_id,s.cursor,s.etag,s.last_modified,s.poll_interval_minutes,s.next_poll_at
     FROM research_feed_subscriptions s WHERE s.company_id=? AND s.connector_type IN (${connectorTypes})
     AND s.is_enabled=1 AND s.deleted_at IS NULL ORDER BY s.created_at`)
     .bind(company.id).all<SubscriptionRow>();
   if (!subscriptions.results.length) throw new Error(`No enabled ${provider} feed is configured for this company.`);
+  const now = (options.now?.() ?? new Date()).toISOString();
+  const dueSubscriptions = options.respectSchedule
+    ? subscriptions.results.filter((subscription) => !subscription.next_poll_at || Date.parse(subscription.next_poll_at) <= Date.parse(now))
+    : subscriptions.results;
+  if (!dueSubscriptions.length) return [];
   const results: ResearchSyncRunResult[] = [];
-  for (const subscription of subscriptions.results) {
-    const source = await d1.prepare("SELECT id,credibility_level FROM research_sources WHERE id=? AND deleted_at IS NULL LIMIT 1")
-      .bind(subscription.source_id).first<SourceRow>();
-    if (!source) throw new Error(`IR source is missing for subscription ${subscription.id}.`);
-    results.push(await syncIrSubscription(company, source, subscription, options));
+  // Fetch independent feeds in small parallel batches. This keeps a company
+  // refresh responsive without opening an unbounded number of outbound calls.
+  for (let offset = 0; offset < dueSubscriptions.length; offset += 3) {
+    const batch = await Promise.all(dueSubscriptions.slice(offset, offset + 3).map(async (subscription) => {
+      const source = await d1.prepare("SELECT id,credibility_level FROM research_sources WHERE id=? AND deleted_at IS NULL LIMIT 1")
+        .bind(subscription.source_id).first<SourceRow>();
+      if (!source) throw new Error(`IR source is missing for subscription ${subscription.id}.`);
+      return syncIrSubscription(company, source, subscription, options);
+    }));
+    results.push(...batch);
   }
   return results;
 }
@@ -740,11 +753,13 @@ export async function runMarketResearchSync(options: ResearchSyncOptions = {}): 
   await ensureResearchDatabase();
   const now = options.now?.() ?? new Date();
   await ensureMarketInformationFlow(now);
-  const officialReleases = await syncOfficialMarketReleases(now, options.fetchImpl);
-  const result = await runResearchSync({ provider: "MEDIA", companyId: MARKET_HUB_COMPANY_ID }, {
-    ...options,
-    maxDocuments: options.maxDocuments ?? 6,
-  });
+  const [officialReleases, result] = await Promise.all([
+    syncOfficialMarketReleases(now, options.fetchImpl),
+    runResearchSync({ provider: "MEDIA", companyId: MARKET_HUB_COMPANY_ID }, {
+      ...options,
+      maxDocuments: options.maxDocuments ?? 6,
+    }),
+  ]);
   return { ...result, officialReleases };
 }
 

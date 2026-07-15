@@ -23,6 +23,8 @@ export async function fetchMassiveBars(options: {
   from: number | string;
   to: number | string;
   fetchImpl?: typeof fetch;
+  maxAttempts?: number;
+  retryDelayMs?: number;
 }) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const ticker = encodeURIComponent(options.ticker.toUpperCase());
@@ -30,10 +32,20 @@ export async function fetchMassiveBars(options: {
   url.searchParams.set("adjusted", "true");
   url.searchParams.set("sort", "asc");
   url.searchParams.set("limit", "50000");
-  const response = await fetchImpl(url, { headers: { Authorization: `Bearer ${options.apiKey}` } });
-  const payload = await response.json() as MassiveBarsResponse;
-  if (!response.ok) throw new Error(payload.message || payload.error || `Massive API ${response.status}`);
-  return { bars: payload.results ?? [], status: payload.status || "OK" };
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 2);
+  let lastMessage = "Massive request failed";
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const response = await fetchImpl(url, { headers: { Authorization: `Bearer ${options.apiKey}` } });
+    const payload = await response.json() as MassiveBarsResponse;
+    if (response.ok) return { bars: payload.results ?? [], status: payload.status || "OK" };
+    lastMessage = payload.message || payload.error || `Massive API ${response.status}`;
+    const retryable = response.status === 429 || response.status >= 500;
+    if (!retryable || attempt === maxAttempts) throw new Error(lastMessage);
+    const retryAfterMs = Number(response.headers.get("retry-after") || 0) * 1_000;
+    const delay = Math.min(2_000, retryAfterMs || (options.retryDelayMs ?? 350) * attempt);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  throw new Error(lastMessage);
 }
 
 export function minuteBenchmark(bars: MassiveBar[], executedAtUtc: string) {

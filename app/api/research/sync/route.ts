@@ -8,6 +8,7 @@ const syncInputSchema = z.object({
     z.enum(["SEC", "IR", "MEDIA", "MARKET"]),
   ),
   companyId: z.string().trim().min(1).max(200).optional(),
+  refreshMode: z.enum(["MANUAL", "BACKGROUND"]).default("MANUAL"),
 }).strict();
 
 function runtimeVariables(): Record<string, string | undefined> {
@@ -53,7 +54,12 @@ export async function POST(request: Request): Promise<Response> {
   }
   try {
     const input = syncInputSchema.parse(await request.json());
-    const syncOptions = { secUserAgent: variables.SEC_USER_AGENT, irUserAgent: variables.SEC_USER_AGENT };
+    const syncOptions = {
+      secUserAgent: variables.SEC_USER_AGENT,
+      irUserAgent: variables.SEC_USER_AGENT,
+      respectSchedule: input.refreshMode === "BACKGROUND",
+      maxDocuments: input.refreshMode === "BACKGROUND" ? 4 : 8,
+    };
     const result = input.provider === "MARKET"
       ? await runMarketResearchSync(syncOptions)
       : await runResearchSync({ provider: input.provider, companyId: input.companyId }, syncOptions);

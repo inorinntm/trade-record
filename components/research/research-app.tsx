@@ -196,8 +196,8 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const [dark, setDark] = useState(true);
   const [form, setForm] = useState<ResearchFormKind | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async ({ blocking = false }: { blocking?: boolean } = {}) => {
+    if (blocking) setLoading(true);
     try {
       const response = await fetch("/api/research", { cache: "no-store" });
       const result = await response.json() as unknown;
@@ -206,14 +206,14 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     } catch (error) {
       setNotice({ tone: "error", message: error instanceof Error ? error.message : "研究数据读取失败" });
     } finally {
-      setLoading(false);
+      if (blocking) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     // Initial API hydration runs once; subsequent refreshes are user actions.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load();
+    void load({ blocking: true });
   }, [load]);
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
 
@@ -231,28 +231,31 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     await load();
   };
 
-  const sync = async (provider: "sec" | "ir" | "media" | "market", targetCompanyId?: string, options: { silent?: boolean } = {}) => {
+  const sync = useCallback(async (provider: "sec" | "ir" | "media" | "market", targetCompanyId?: string, options: { silent?: boolean; refresh?: boolean } = {}) => {
     if (!options.silent) {
       setSyncing(provider);
       setNotice(null);
     }
     try {
-      const response = await fetch("/api/research/sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, companyId: targetCompanyId }) });
-      const result = await response.json() as { error?: unknown; message?: unknown; importedDocuments?: number };
+      const response = await fetch("/api/research/sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, companyId: targetCompanyId, refreshMode: options.silent ? "BACKGROUND" : "MANUAL" }) });
+      const result = await response.json() as { error?: unknown; message?: unknown; runs?: Array<{ importedCount?: number }> };
       if (!response.ok) throw new Error(String(result.error || `${provider.toUpperCase()} 同步失败`));
       if (!options.silent) setNotice({ tone: "success", message: String(result.message || "信息订阅已更新") });
-      await load();
-      void fetch("/api/research/ai/preload", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(provider === "market" ? { marketOnly: true, limit: 2 } : { companyId: targetCompanyId, limit: 2 }),
-      }).catch(() => undefined);
+      if (options.refresh !== false) await load();
+      const importedCount = result.runs?.reduce((sum, run) => sum + Number(run.importedCount || 0), 0) ?? 0;
+      if (importedCount > 0) {
+        void fetch("/api/research/ai/preload", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(provider === "market" ? { marketOnly: true, limit: 2 } : { companyId: targetCompanyId, limit: 2 }),
+        }).catch(() => undefined);
+      }
     } catch (error) {
       if (!options.silent) setNotice({ tone: "error", message: error instanceof Error ? error.message : "信息更新失败" });
     } finally {
       if (!options.silent) setSyncing(null);
     }
-  };
+  }, [load]);
 
   return <div className="research-shell">
     <aside className={`research-sidebar ${mobileNav ? "research-sidebar-open" : ""}`}>
@@ -279,7 +282,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
         {view === "dashboard" && <ResearchDashboard data={data} setForm={setForm} mutate={mutate}/>} 
         {view === "market" && <MarketView data={data} mutate={mutate} sync={sync} syncing={syncing === "market"}/>}
         {view === "companies" && <CompaniesView data={data} setForm={setForm} mutate={mutate}/>} 
-        {view === "company" && <CompanyView data={data} companyId={companyId || ""} setForm={setForm} mutate={mutate} sync={sync}/>} 
+        {view === "company" && <CompanyView data={data} companyId={companyId || ""} setForm={setForm} mutate={mutate} sync={sync} refresh={load}/>}
         {view === "documents" && <DocumentsView data={data} setForm={setForm} refresh={load}/>} 
         {view === "claims" && <ClaimsView data={data} setForm={setForm} mutate={mutate}/>} 
         {view === "review" && <ReviewView data={data} mutate={mutate}/>} 
@@ -340,7 +343,7 @@ function MarketView({
 }: {
   data: ResearchPayload;
   mutate: ResearchMutation;
-  sync: (provider: "sec" | "ir" | "media" | "market", companyId?: string) => Promise<void>;
+  sync: (provider: "sec" | "ir" | "media" | "market", companyId?: string, options?: { silent?: boolean; refresh?: boolean }) => Promise<void>;
   syncing: boolean;
 }) {
   const [category, setCategory] = useState<MarketCategory>("ALL");
@@ -353,7 +356,7 @@ function MarketView({
     const syncKey = `research-market-auto-sync:${new Date().toISOString().slice(0, 13)}`;
     if (window.sessionStorage.getItem(syncKey)) return;
     window.sessionStorage.setItem(syncKey, "1");
-    void sync("market");
+    void sync("market", undefined, { silent: true });
   }, [sync]);
   const marketDocuments = data.documents.filter((document) => listValue(document.tags).includes("market-flow"));
   const visible = marketDocuments.filter((document) => category === "ALL" || marketCategory(document) === category);
@@ -404,7 +407,7 @@ function CompanyCard({ company, data }: { company: ResearchCompany; data: Resear
   return <Link href={`/research/companies/${company.id}`} className="research-company-card"><header><span className="research-ticker">{company.ticker}</span><span className={`research-status research-status-${(company.researchStatus || "WATCHING").toLowerCase()}`}>{(company.researchStatus || "WATCHING").replaceAll("_", " ")}</span></header><h3>{companyLabel(company)}</h3><p>{company.currentThesis || "尚未填写当前研究 Thesis。"}</p><div className="research-tag-row">{tags(company.tags).slice(0, 4).map((tag) => <span key={tag}>{tag}</span>)}{company.sector && <span>{company.sector}</span>}</div><div className="research-company-counts"><span><b>{documents.length}</b> documents</span><span><b>{claims.length}</b> claims</span><span className={pending ? "research-count-alert" : ""}><b>{pending}</b> review</span></div><footer><span>{mainRisk ? <><ShieldAlert size={14}/>{mainRisk.title}</> : <><ShieldCheck size={14}/>暂无活跃风险</>}</span><span>{nextCatalyst ? dateText(nextCatalyst.expectedDate, true) : dateText(company.nextReviewDate, true)}<ChevronRight size={14}/></span></footer></Link>;
 }
 
-function CompanyView({ data, companyId, setForm, mutate, sync }: { data: ResearchPayload; companyId: string; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation; sync: (provider: "sec" | "ir" | "media" | "market", companyId?: string, options?: { silent?: boolean }) => Promise<void> }) {
+function CompanyView({ data, companyId, setForm, mutate, sync, refresh }: { data: ResearchPayload; companyId: string; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation; sync: (provider: "sec" | "ir" | "media" | "market", companyId?: string, options?: { silent?: boolean; refresh?: boolean }) => Promise<void>; refresh: () => Promise<void> }) {
   const company = data.companies.find((item) => item.id === companyId);
   const automaticSyncStarted = useRef(false);
   useEffect(() => {
@@ -417,11 +420,11 @@ function CompanyView({ data, companyId, setForm, mutate, sync }: { data: Researc
     const hasIr = company.ticker.toUpperCase() === "NVDA" || subscriptions.some((item) => item.connectorType?.startsWith("IR_"));
     const hasMedia = company.ticker.toUpperCase() === "NVDA" || subscriptions.some((item) => item.connectorType?.startsWith("MEDIA_"));
     void Promise.allSettled([
-      sync("sec", company.id, { silent: true }),
-      ...(hasIr ? [sync("ir", company.id, { silent: true })] : []),
-      ...(hasMedia ? [sync("media", company.id, { silent: true })] : []),
-    ]);
-  }, [company, data.feedSubscriptions, sync]);
+      sync("sec", company.id, { silent: true, refresh: false }),
+      ...(hasIr ? [sync("ir", company.id, { silent: true, refresh: false })] : []),
+      ...(hasMedia ? [sync("media", company.id, { silent: true, refresh: false })] : []),
+    ]).then(() => refresh());
+  }, [company, data.feedSubscriptions, refresh, sync]);
   if (!company) return <ResearchEmptyPage icon={<Building2/>} title="找不到这家 Live 公司" text="它可能尚未创建、已归档，或属于被隐藏的 Demo 数据。" href="/research/companies" actionText="返回公司清单"/>;
   const documents = data.documents.filter((item) => item.companyId === company.id);
   const claims = data.claims.filter((item) => item.companyId === company.id && isFormalResearchClaim(item));
@@ -960,7 +963,7 @@ function ReviewSuggestionPreview({ task }: { task: ResearchReviewTask }) {
     materiality: typeof (item as Record<string, unknown>).materiality === "string" ? String((item as Record<string, unknown>).materiality) : null,
   })) : [];
   if (!task.aiSuggestion) return null;
-  return <div className="research-ai-suggestion"><CircleGauge size={17}/><div><b>AI 建议 · 尚未进入正式研究</b>{summary && <p>{summary}</p>}{keyPoints.length > 0 && <ul>{keyPoints.slice(0, 6).map((item) => <li key={item}>{item}</li>)}</ul>}{claims.length > 0 && <div className="research-review-claim-suggestions">{claims.map((claim, index) => <article key={`${String(claim.claimText || "claim")}-${index}`}><div><span className="research-pill">{String(claim.claimType || "CLAIM")}</span><span className={`research-pill research-material-${String(claim.materiality || "MEDIUM").toLowerCase()}`}>{String(claim.materiality || "MEDIUM")}</span></div><p>{String(claim.claimText || "")}</p>{Boolean(claim.evidenceQuote) && <blockquote>{String(claim.evidenceQuote)}</blockquote>}</article>)}</div>}{!parsed && <p>{task.aiSuggestion}</p>}</div></div>;
+  return <div className="research-ai-suggestion"><CircleGauge size={17}/><div><b>AI 建议 · 尚未进入正式研究</b>{summary && <p>{summary}</p>}{keyPoints.length > 0 && <ul>{keyPoints.slice(0, 6).map((item) => <li key={item}>{item}</li>)}</ul>}{claims.length > 0 && <div className="research-review-claim-suggestions">{claims.map((claim, index) => <article key={`${String(claim.claimText || "claim")}-${index}`}><div><span className="research-pill">{String(claim.claimType || "CLAIM")}</span><span className={`research-pill research-material-${String(claim.materiality || "MEDIUM").toLowerCase()}`}>{String(claim.materiality || "MEDIUM")}</span></div><p>{String(claim.claimText || "")}</p>{Boolean(claim.evidenceQuote) && <blockquote>{String(claim.evidenceQuote)}</blockquote>}</article>)}</div>}{!parsed && <p>{String(task.aiSuggestion)}</p>}</div></div>;
 }
 
 function ReviewView({ data, mutate }: { data: ResearchPayload; mutate: ResearchMutation }) {

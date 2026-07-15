@@ -776,6 +776,17 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
       break;
     }
   }
+  const recoveredCompanyIds = [...new Set(runs.filter((run) => run.status === "SUCCEEDED").map((run) => run.companyId))];
+  if (recoveredCompanyIds.length) {
+    const recoveredAt = (options.now?.() ?? new Date()).toISOString();
+    const statements = recoveredCompanyIds.map((companyId) => d1.prepare(`UPDATE research_inbox_items
+      SET status='ACKNOWLEDGED',read_at=COALESCE(read_at,?),acknowledged_at=?,updated_at=?
+      WHERE company_id=? AND item_type='SOURCE_FAILURE' AND status='UNREAD' AND title LIKE ?`)
+      .bind(recoveredAt, recoveredAt, recoveredAt, companyId, `${input.provider} %`));
+    if (input.provider === "SEC") statements.push(d1.prepare(`UPDATE research_sources
+      SET last_failure_at=NULL,failed_link_count=0,updated_at=? WHERE source_type='SEC' AND deleted_at IS NULL`).bind(recoveredAt));
+    await d1.batch(statements);
+  }
   return { ok: runs.every((run) => run.status === "SUCCEEDED" || run.status === "PARTIAL"), runs };
 }
 

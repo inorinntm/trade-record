@@ -190,6 +190,16 @@ export function parseSecSubmissions(payload: unknown, relevantOnly = true): SecF
   return filings;
 }
 
+export function filingsAfterSecCursor(filings: SecFiling[], cursor: string | null | undefined): SecFiling[] {
+  const normalizedCursor = cursor?.trim();
+  if (!normalizedCursor) return filings;
+  const cursorIndex = filings.findIndex((filing) => filing.accessionNumber === normalizedCursor);
+  // If the cursor has fallen out of the SEC's recent window, establish a new
+  // bounded baseline from the newest filings instead of crawling old history.
+  if (cursorIndex < 0) return filings.slice(0, 20);
+  return filings.slice(0, cursorIndex);
+}
+
 function decodeHtmlEntities(value: string): string {
   const named: Record<string, string> = {
     amp: "&", apos: "'", gt: ">", lt: "<", nbsp: " ", quot: '"', ensp: " ", emsp: " ", ndash: "–", mdash: "—",

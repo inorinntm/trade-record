@@ -7,6 +7,7 @@ import {
   SecRateLimitError,
   normalizeCik,
   sha256Hex,
+  filingsAfterSecCursor,
   type FetchLike,
   type SecFiling,
 } from "./connectors/sec";
@@ -533,10 +534,11 @@ async function syncSec(company: CompanyRow, options: ResearchSyncOptions, shared
   try {
     const filings = await client.listCompanyFilings(cik);
     const existing = await existingExternalIds(d1, source.id);
-    const missing = filings.filter((filing) => !existing.has(filing.externalId));
+    const candidates = filingsAfterSecCursor(filings, subscription.cursor);
+    const missing = candidates.filter((filing) => !existing.has(filing.externalId));
     const selected = missing.slice(0, options.maxDocuments ?? MAX_DOCUMENTS_PER_SYNC);
     let importedCount = 0;
-    let duplicateCount = filings.length - missing.length;
+    let duplicateCount = candidates.length - missing.length;
     let failedCount = 0;
     const errors: string[] = [];
 
@@ -571,7 +573,11 @@ async function syncSec(company: CompanyRow, options: ResearchSyncOptions, shared
       runId, subscriptionId: subscription.id, companyId: company.id, provider: "SEC", status,
       discoveredCount: filings.length, importedCount, duplicateCount, failedCount, errors,
     };
-    await finishRun(d1, subscription, result, now, filings[0]?.accessionNumber ?? subscription.cursor);
+    const hasUnprocessedNewFilings = Boolean(subscription.cursor) && missing.length > selected.length;
+    const cursorAfter = status === "SUCCEEDED" && !hasUnprocessedNewFilings
+      ? filings[0]?.accessionNumber ?? subscription.cursor
+      : subscription.cursor;
+    await finishRun(d1, subscription, result, now, cursorAfter);
     return [result];
   } catch (error) {
     return [await failRun(d1, subscription, "SEC", runId, error, now)];

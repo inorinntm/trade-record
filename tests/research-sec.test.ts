@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   SecClient,
   buildSecArchiveUrl,
+  filingsAfterSecCursor,
   isRelevantSecForm,
   normalizeCik,
   parseSecSubmissions,
@@ -46,6 +47,13 @@ describe("SEC research connector", () => {
     });
     expect(filings).toHaveLength(1);
     expect(filings[0]).toMatchObject({ externalId: "sec:0001045810-26-000123:nvda-20260714.htm", form: "8-K", accessionNumber: "0001045810-26-000123", isXbrl: true });
+  });
+
+  it("uses the latest accession as a forward-only cursor", () => {
+    const filings = ["0003", "0002", "0001"].map((accessionNumber) => ({ accessionNumber })) as Array<ReturnType<typeof parseSecSubmissions>[number]>;
+    expect(filingsAfterSecCursor(filings, null)).toEqual(filings);
+    expect(filingsAfterSecCursor(filings, "0002")).toEqual([filings[0]]);
+    expect(filingsAfterSecCursor(filings, "0003")).toEqual([]);
   });
 
   it("requires a real contact email in the declared user agent", () => {

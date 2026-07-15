@@ -12,6 +12,7 @@ import {
   type SecFiling,
 } from "./connectors/sec";
 import { classifyFeedDocument } from "./activity-classification";
+import { ensureDetectedFutureActivities } from "./future-activity-detection";
 import {
   ensureMarketInformationFlow,
   isImportantMarketHeadline,
@@ -673,7 +674,8 @@ async function syncIrSubscription(
         const sourceLevel = official ? "A" : provider === "MEDIA"
           ? mediaCredibility(item.author, fetched.url || item.url, source.credibility_level)
           : source.credibility_level;
-        const classification = classifyFeedDocument(subscription.connector_type, item.title, item.url);
+        const classification = classifyFeedDocument(subscription.connector_type, item.title, item.url,
+          `${item.summary || ""}\n${fetched.text || ""}`);
         const hash = fetched.text ? fetched.contentHash : fetched.rawContentHash;
         const rawObjectKey = `research-documents/ir/${safeSegment(company.id)}/items/${safeSegment(item.externalId)}/${fetched.rawContentHash}.${extensionFor(fetched.contentType)}`;
         const outcome = await persistDocument({
@@ -792,6 +794,9 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
     if (input.provider === "SEC") statements.push(d1.prepare(`UPDATE research_sources
       SET last_failure_at=NULL,failed_link_count=0,updated_at=? WHERE source_type='SEC' AND deleted_at IS NULL`).bind(recoveredAt));
     await d1.batch(statements);
+  }
+  if (runs.some((run) => run.status === "SUCCEEDED" || run.status === "PARTIAL")) {
+    await ensureDetectedFutureActivities(options.now?.() ?? new Date(), input.companyId);
   }
   return { ok: runs.every((run) => run.status === "SUCCEEDED" || run.status === "PARTIAL"), runs };
 }

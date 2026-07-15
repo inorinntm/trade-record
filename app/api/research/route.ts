@@ -49,6 +49,7 @@ import { selectActionableReviewTasks } from "../../../lib/research/review-queue"
 import { ensureExpectedResearchActivities } from "../../../lib/research/expected-activities";
 import { ensureMarketInformationFlow, MARKET_HUB_COMPANY_ID } from "../../../lib/research/market-flow";
 import { ensureKnownCompanyFinancials } from "../../../lib/research/company-financials";
+import { ensureDetectedFutureActivities } from "../../../lib/research/future-activity-detection";
 import {
   companyMediaDiscoveryFeed,
   resolveCompanySubscriptionProfile,
@@ -73,11 +74,11 @@ function runtimeVariables(): Record<string, string | undefined> { return env as 
 
 async function ensureResearchReferenceData() {
   if (Date.now() < referenceDataFreshUntil) return;
-  referenceDataRefresh ??= Promise.all([
-    ensureExpectedResearchActivities(),
-    ensureMarketInformationFlow(),
-    ensureKnownCompanyFinancials(),
-  ]).then(() => undefined);
+  referenceDataRefresh ??= (async () => {
+    await Promise.all([ensureKnownCompanyFinancials(), ensureMarketInformationFlow()]);
+    await ensureDetectedFutureActivities();
+    await ensureExpectedResearchActivities();
+  })();
   try {
     await referenceDataRefresh;
     referenceDataFreshUntil = Date.now() + 5 * 60_000;

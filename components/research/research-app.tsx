@@ -575,8 +575,23 @@ function activityDate(document: ResearchDocument): string {
 }
 
 function activityDateLabel(document: ResearchDocument): string {
-  if (document.eventAt && document.eventEndAt) return `${dateText(document.eventAt, true)}–${dateText(document.eventEndAt, true)}`;
-  return dateText(activityDate(document));
+  const documentTags = listValue(document.tags);
+  const timeZone = documentTags.find((tag) => tag.startsWith("event-timezone:"))?.slice("event-timezone:".length);
+  const hasExplicitTime = documentTags.includes("event-has-time");
+  const format = (value: string) => {
+    if (timeZone) {
+      try {
+        return new Intl.DateTimeFormat("zh-CN", {
+          year: "numeric", month: "short", day: "numeric",
+          ...(hasExplicitTime ? { hour: "2-digit" as const, minute: "2-digit" as const, timeZoneName: "short" as const } : {}),
+          timeZone,
+        }).format(new Date(value));
+      } catch { /* Fall back to the user's display timezone for malformed imported metadata. */ }
+    }
+    return dateText(value, true);
+  };
+  if (document.eventAt && document.eventEndAt) return `${format(document.eventAt)}–${format(document.eventEndAt)}`;
+  return document.eventAt ? format(document.eventAt) : dateText(activityDate(document));
 }
 
 function isOfficialDocument(document: ResearchDocument, data: ResearchPayload): boolean {

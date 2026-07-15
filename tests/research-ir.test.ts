@@ -6,6 +6,7 @@ import {
   parseIrFeed,
 } from "../lib/research/connectors/ir";
 import { classifyFeedDocument } from "../lib/research/activity-classification";
+import { detectFutureActivity } from "../lib/research/future-activity-detection";
 
 describe("IR RSS/Atom connector", () => {
   it("parses RSS, preserves GUID identity and canonicalizes tracking URLs", () => {
@@ -90,7 +91,48 @@ describe("IR RSS/Atom connector", () => {
   });
 
   it("classifies an earnings conference call as earnings, not a generic conference", () => {
-    expect(classifyFeedDocument("IR_EVENT_RSS", "NVIDIA Sets Conference Call for Second-Quarter Financial Results", "https://investor.example.com/event"))
+    expect(classifyFeedDocument("IR_EVENT_RSS", "8/26/2026 : NVIDIA 2nd Quarter FY27 Financial Results", "https://investor.example.com/events-and-presentations/event-details/2026/results"))
       .toEqual({ documentType: "EARNINGS_RELEASE", activityKind: "EARNINGS" });
+  });
+
+  it("reads an official event page and uses the future event time instead of the feed publication time", () => {
+    expect(detectFutureActivity({
+      title: "8/26/2026 : NVIDIA 2nd Quarter FY27 Financial Results",
+      url: "https://investor.nvidia.com/events-and-presentations/events-and-presentations/event-details/2026/results/default.aspx",
+      text: "NVIDIA 2nd Quarter FY27 Financial Results August 26, 2026 02:00 PM PT Listen to Webcast",
+      publishedAt: "2026-07-14T21:27:27.000Z",
+      sourceLevel: "A",
+      isPrimarySource: true,
+      now: new Date("2026-07-15T00:00:00.000Z"),
+    })).toMatchObject({
+      activityKind: "EARNINGS",
+      documentType: "EARNINGS_RELEASE",
+      eventAt: "2026-08-26T21:00:00.000Z",
+      eventDate: "2026-08-26",
+      dateConfidence: "CONFIRMED",
+      eventTimeZone: "America/Los_Angeles",
+      hasExplicitTime: true,
+      directEventDocument: true,
+    });
+  });
+
+  it("keeps a media-reported earnings date as an expected, source-linked activity", () => {
+    expect(detectFutureActivity({
+      title: "NVIDIA earnings are due August 26, 2026",
+      summary: "The company is scheduled to report second-quarter financial results on August 26, 2026.",
+      sourceLevel: "B",
+      isPrimarySource: false,
+      now: new Date("2026-07-15T00:00:00.000Z"),
+    })).toMatchObject({ activityKind: "EARNINGS", eventDate: "2026-08-26", dateConfidence: "EXPECTED", directEventDocument: false });
+  });
+
+  it("ignores dated content that is not a material investor activity", () => {
+    expect(detectFutureActivity({
+      title: "GeForce NOW summer membership promotion",
+      summary: "The discount ends August 26, 2026.",
+      sourceLevel: "A",
+      isPrimarySource: true,
+      now: new Date("2026-07-15T00:00:00.000Z"),
+    })).toBeNull();
   });
 });

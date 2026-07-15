@@ -99,7 +99,7 @@ vi.mock("../db/research-bootstrap", () => ({
 
 vi.mock("cloudflare:workers", () => ({
   env: {
-    SEC_USER_AGENT: "Trade Record Research ops@example.com",
+    SEC_USER_AGENT: "Trade Record Research ops@research-tool.app",
   },
 }));
 
@@ -116,7 +116,7 @@ describe("SEC ingestion preflight failure persistence", () => {
     const result = await runResearchSync(
       { provider: "SEC", companyId: "company-1" },
       {
-        secUserAgent: "Trade Record Research ops@example.com",
+        secUserAgent: "Trade Record Research ops@research-tool.app",
         fetchImpl: fetchMock,
         now: () => now,
       },

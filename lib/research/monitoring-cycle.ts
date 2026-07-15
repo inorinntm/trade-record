@@ -7,6 +7,9 @@ export type ResearchMonitoringCycleOptions = {
   now?: () => Date;
 };
 
+type MonitoringCycleResult = Awaited<ReturnType<typeof executeResearchMonitoringCycle>>;
+let activeMonitoringCycle: Promise<MonitoringCycleResult> | null = null;
+
 type ProviderResult = {
   provider: "SEC" | "IR" | "MEDIA" | "MARKET";
   ok: boolean;
@@ -14,7 +17,7 @@ type ProviderResult = {
   error: string | null;
 };
 
-export async function runResearchMonitoringCycle(options: ResearchMonitoringCycleOptions = {}) {
+async function executeResearchMonitoringCycle(options: ResearchMonitoringCycleOptions = {}) {
   const syncOptions = {
     secUserAgent: options.secUserAgent,
     irUserAgent: options.secUserAgent,
@@ -55,4 +58,15 @@ export async function runResearchMonitoringCycle(options: ResearchMonitoringCycl
     providers,
     completedAt: now,
   };
+}
+
+export async function runResearchMonitoringCycle(options: ResearchMonitoringCycleOptions = {}): Promise<MonitoringCycleResult> {
+  if (activeMonitoringCycle) return activeMonitoringCycle;
+  const execution = executeResearchMonitoringCycle(options);
+  activeMonitoringCycle = execution;
+  try {
+    return await execution;
+  } finally {
+    if (activeMonitoringCycle === execution) activeMonitoringCycle = null;
+  }
 }

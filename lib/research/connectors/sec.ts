@@ -2,7 +2,10 @@ export const SEC_TICKER_EXCHANGE_URL = "https://www.sec.gov/files/company_ticker
 export const SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions";
 export const SEC_ARCHIVES_URL = "https://www.sec.gov/Archives/edgar/data";
 
-const DEFAULT_MIN_REQUEST_INTERVAL_MS = 550;
+// Stay far below the SEC's published 10 requests/second ceiling. A single
+// personal-research workflow does not benefit from approaching that limit.
+const DEFAULT_MIN_REQUEST_INTERVAL_MS = 1_000;
+const CONTACT_EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -57,6 +60,15 @@ export class SecRateLimitError extends Error {
     this.name = "SecRateLimitError";
     this.retryAfterMs = retryAfterMs;
   }
+}
+
+export function validateSecUserAgent(value: string): string {
+  const userAgent = value.trim();
+  if (!userAgent) throw new Error("SEC_USER_AGENT is required for SEC automated access.");
+  if (!CONTACT_EMAIL_PATTERN.test(userAgent) || /your-email|sample|example\.com/i.test(userAgent)) {
+    throw new Error("SEC_USER_AGENT must identify this app and include a real contact email, for example: Trade Record Research admin@your-domain.com");
+  }
+  return userAgent;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -245,8 +257,7 @@ export class SecClient {
   private requestGate: Promise<void> = Promise.resolve();
 
   constructor(options: SecClientOptions) {
-    this.userAgent = options.userAgent.trim();
-    if (!this.userAgent) throw new Error("SEC_USER_AGENT is required for SEC automated access.");
+    this.userAgent = validateSecUserAgent(options.userAgent);
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.minRequestIntervalMs = Math.max(DEFAULT_MIN_REQUEST_INTERVAL_MS, options.minRequestIntervalMs ?? DEFAULT_MIN_REQUEST_INTERVAL_MS);
     this.clock = options.now ?? Date.now;
@@ -269,7 +280,7 @@ export class SecClient {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await this.waitForRateLimit();
       const response = await this.fetchImpl(parsed, {
-        headers: { "User-Agent": this.userAgent, Accept: accept },
+        headers: { "User-Agent": this.userAgent, Accept: accept, "Accept-Encoding": "gzip, deflate" },
         redirect: "follow",
       });
       if (response.ok) return response;

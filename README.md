@@ -98,7 +98,7 @@ Research Inbox 使用每家公司的订阅基线和复查检查点，只保存�
 
 ```dotenv
 # SEC 要求自动客户端提供应用名称和联系邮箱
-SEC_USER_AGENT=Trade Record Research your-email@example.com
+SEC_USER_AGENT=Trade Record Research admin@your-real-domain.com
 
 # 可选：保护定时同步 API
 RESEARCH_SYNC_SECRET=

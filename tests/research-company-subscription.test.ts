@@ -31,7 +31,7 @@ describe("one-click research company subscription", () => {
 
     const profile = await resolveCompanySubscriptionProfile({
       ticker: "msft",
-      secUserAgent: "Trade Record Research ops@example.com",
+      secUserAgent: "Trade Record Research ops@research-tool.app",
       massiveApiKey: "test-key",
       fetchImpl: fetchMock,
     });
@@ -70,7 +70,7 @@ describe("one-click research company subscription", () => {
     });
     const profile = await resolveCompanySubscriptionProfile({
       ticker: "MSFT",
-      secUserAgent: "Trade Record Research ops@example.com",
+      secUserAgent: "Trade Record Research ops@research-tool.app",
       massiveApiKey: "test-key",
       fetchImpl: fetchMock,
     });

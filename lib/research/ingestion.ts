@@ -114,6 +114,27 @@ const knownMediaFeeds: Record<string, Array<{
   }],
 };
 
+const SEC_COOLDOWN_MS = 15 * 60_000;
+
+async function secCooldownActive(d1: D1Database, now: string): Promise<boolean> {
+  const source = await d1.prepare(`SELECT last_failure_at AS lastFailureAt FROM research_sources
+    WHERE source_type='SEC' AND deleted_at IS NULL ORDER BY last_failure_at DESC LIMIT 1`)
+    .first<{ lastFailureAt: string | null }>();
+  const lastFailureAt = Date.parse(source?.lastFailureAt ?? "");
+  return Number.isFinite(lastFailureAt) && lastFailureAt + SEC_COOLDOWN_MS > Date.parse(now);
+}
+
+async function applySecCooldown(d1: D1Database, now: string): Promise<void> {
+  const nextPollAt = new Date(Date.parse(now) + SEC_COOLDOWN_MS).toISOString();
+  await d1.batch([
+    d1.prepare(`UPDATE research_sources SET last_failure_at=?,updated_at=?
+      WHERE source_type='SEC' AND deleted_at IS NULL`).bind(now, now),
+    d1.prepare(`UPDATE research_feed_subscriptions SET next_poll_at=CASE
+      WHEN next_poll_at IS NULL OR next_poll_at<? THEN ? ELSE next_poll_at END,updated_at=?
+      WHERE connector_type IN ('SEC_SUBMISSIONS','SEC_RSS') AND deleted_at IS NULL`).bind(nextPollAt, nextPollAt, now),
+  ]);
+}
+
 async function ensureKnownCompanyFeeds(d1: D1Database, company: CompanyRow, now: string): Promise<void> {
   const preset = knownCompanyFeeds[company.ticker.toUpperCase()];
   if (!preset) return;
@@ -717,6 +738,10 @@ async function syncFeedProvider(company: CompanyRow, options: ResearchSyncOption
 export async function runResearchSync(input: ResearchSyncInput, options: ResearchSyncOptions = {}): Promise<{ ok: boolean; runs: ResearchSyncRunResult[] }> {
   await ensureResearchDatabase();
   const d1 = getD1();
+  const syncStartedAt = (options.now?.() ?? new Date()).toISOString();
+  if (input.provider === "SEC" && options.respectSchedule && await secCooldownActive(d1, syncStartedAt)) {
+    return { ok: true, runs: [] };
+  }
   let companies: CompanyRow[];
   if (input.companyId) {
     companies = [await getCompany(d1, input.companyId)];
@@ -742,7 +767,14 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
   for (const company of companies) {
     if (input.provider === "IR") await ensureKnownCompanyFeeds(d1, company, (options.now?.() ?? new Date()).toISOString());
     if (input.provider === "MEDIA") await ensureKnownMediaFeeds(d1, company, (options.now?.() ?? new Date()).toISOString());
-    runs.push(...(input.provider === "SEC" ? await syncSec(company, options, secClient) : await syncFeedProvider(company, options, input.provider)));
+    const companyRuns = input.provider === "SEC"
+      ? await syncSec(company, options, secClient)
+      : await syncFeedProvider(company, options, input.provider);
+    runs.push(...companyRuns);
+    if (input.provider === "SEC" && companyRuns.some((run) => run.status === "RATE_LIMITED")) {
+      await applySecCooldown(d1, (options.now?.() ?? new Date()).toISOString());
+      break;
+    }
   }
   return { ok: runs.every((run) => run.status === "SUCCEEDED" || run.status === "PARTIAL"), runs };
 }

@@ -6,6 +6,7 @@ import {
   normalizeCik,
   parseSecSubmissions,
   parseTickerExchangePayload,
+  validateSecUserAgent,
 } from "../lib/research/connectors/sec";
 
 describe("SEC research connector", () => {
@@ -47,24 +48,31 @@ describe("SEC research connector", () => {
     expect(filings[0]).toMatchObject({ externalId: "sec:0001045810-26-000123:nvda-20260714.htm", form: "8-K", accessionNumber: "0001045810-26-000123", isXbrl: true });
   });
 
-  it("declares its user agent and serializes requests below two per second", async () => {
+  it("requires a real contact email in the declared user agent", () => {
+    expect(() => validateSecUserAgent("Trade Record Research")).toThrow(/contact email/i);
+    expect(() => validateSecUserAgent("Trade Record Research your-email@example.com")).toThrow(/contact email/i);
+    expect(validateSecUserAgent("Trade Record Research ops@real-domain.test")).toBe("Trade Record Research ops@real-domain.test");
+  });
+
+  it("declares its user agent and serializes requests at one per second", async () => {
     let clock = 0;
     const requestTimes: number[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       requestTimes.push(clock);
-      expect(new Headers(init?.headers).get("user-agent")).toBe("Trade Record Research ops@example.com");
+      expect(new Headers(init?.headers).get("user-agent")).toBe("Trade Record Research ops@research-tool.app");
+      expect(new Headers(init?.headers).get("accept-encoding")).toBe("gzip, deflate");
       const url = String(input);
       if (url.includes("company_tickers_exchange")) return new Response(JSON.stringify({ fields: ["cik", "name", "ticker", "exchange"], data: [[1045810, "NVIDIA CORP", "NVDA", "Nasdaq"]] }));
       return new Response(JSON.stringify({ cik: "1045810", filings: { recent: { accessionNumber: [], form: [], primaryDocument: [] } } }));
     });
     const client = new SecClient({
-      userAgent: "Trade Record Research ops@example.com",
+      userAgent: "Trade Record Research ops@research-tool.app",
       fetchImpl: fetchMock,
       now: () => clock,
       sleep: async (milliseconds) => { clock += milliseconds; },
     });
     await client.resolveTicker("NVDA");
     await client.listCompanyFilings("1045810");
-    expect(requestTimes).toEqual([0, 550]);
+    expect(requestTimes).toEqual([0, 1_000]);
   });
 });

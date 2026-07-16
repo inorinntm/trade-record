@@ -473,6 +473,25 @@ async function archiveExistingSecNoise(d1: D1Database, companyId: string, now: s
   }
 }
 
+async function archiveExistingLowSignalOfficialDocuments(d1: D1Database, subscriptionId: string, now: string): Promise<void> {
+  const rows = await d1.prepare(`SELECT id,title,summary FROM research_documents
+    WHERE feed_subscription_id=? AND deleted_at IS NULL ORDER BY created_at`)
+    .bind(subscriptionId).all<{ id: string; title: string; summary: string | null }>();
+  const lowSignal = rows.results.filter((row) => !isMaterialOfficialDisclosure(row));
+  for (let offset = 0; offset < lowSignal.length; offset += 40) {
+    const statements: D1PreparedStatement[] = [];
+    for (const item of lowSignal.slice(offset, offset + 40)) {
+      statements.push(
+        d1.prepare("UPDATE research_documents SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now, now, item.id),
+        d1.prepare(`INSERT INTO research_audit_logs
+          (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at) VALUES (?,?,?,?,?,?,'SYSTEM','ir-ingestion',?)`)
+          .bind(crypto.randomUUID(), "Document", item.id, "SOFT_DELETED_LOW_SIGNAL_IR", JSON.stringify({ title: item.title }), JSON.stringify({ reason: "not-material-to-equity-research" }), now),
+      );
+    }
+    if (statements.length) await d1.batch(statements);
+  }
+}
+
 async function persistDocument(input: PersistedDocumentInput): Promise<"imported" | "duplicate"> {
   const d1 = getD1();
   const files = getFiles();
@@ -665,6 +684,9 @@ async function syncIrSubscription(
   const runId = await startRun(d1, subscription, provider, now);
   const client = new IrClient({ userAgent: options.irUserAgent || options.secUserAgent, fetchImpl: options.fetchImpl });
   try {
+    if (provider === "IR" && ["IR_RSS", "IR_ATOM"].includes(subscription.connector_type)) {
+      await archiveExistingLowSignalOfficialDocuments(d1, subscription.id, now);
+    }
     const needsMetadata = await d1.prepare(`SELECT COUNT(*) AS count FROM research_documents
       WHERE source_id=? AND deleted_at IS NULL AND (preview_image_url IS NULL OR
       (activity_kind='PRESENTATION' AND download_url IS NULL) OR

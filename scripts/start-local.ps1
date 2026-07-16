@@ -11,6 +11,8 @@ $outLog = Join-Path $root ".local-server.log"
 $errorLog = Join-Path $root ".local-server-error.log"
 $researchWorkerPidFile = Join-Path $root ".research-sync-worker.pid"
 $researchWorkerScript = Join-Path $root "scripts\research-sync-worker.ps1"
+$ibkrWorkerPidFile = Join-Path $root ".ibkr-sync-worker.pid"
+$ibkrWorkerScript = Join-Path $root "scripts\ibkr-sync-worker.ps1"
 $serverRunner = Join-Path $root "scripts\run-local-server.cmd"
 
 function Test-TradeRecord {
@@ -80,6 +82,7 @@ if (-not (Test-Path (Join-Path $root ".dev.vars"))) {
 
 Remove-StaleProcessFile $pidFile
 Remove-StaleProcessFile $researchWorkerPidFile
+Remove-StaleProcessFile $ibkrWorkerPidFile
 
 if (-not (Test-TradeRecord)) {
   $server = Get-TrackedProcess
@@ -94,6 +97,10 @@ if (-not (Test-TradeRecord)) {
 }
 
 if (-not $NoAutoSync) {
+  if (-not (Test-Path -LiteralPath $ibkrWorkerPidFile)) {
+    $ibkrWorker = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $ibkrWorkerScript -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    Set-Content -LiteralPath $ibkrWorkerPidFile -Value $ibkrWorker.Id -Encoding ascii
+  }
   $autoSync = Select-String -LiteralPath (Join-Path $root ".dev.vars") -Pattern '^\s*RESEARCH_AUTO_SYNC\s*=\s*true\s*$' -Quiet
   if ($autoSync -and -not (Test-Path -LiteralPath $researchWorkerPidFile)) {
     $worker = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $researchWorkerScript -WorkingDirectory $root -WindowStyle Hidden -PassThru

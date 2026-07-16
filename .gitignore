@@ -48,5 +48,8 @@ next-env.d.ts
 .trade-record-local.pid
 .research-sync-worker.pid
 .research-sync.log
+.ibkr-sync-worker.pid
+.ibkr-auto-sync.log
+.ibkr-auto-sync-date
 .local-server*.log
 *.tsbuildinfo

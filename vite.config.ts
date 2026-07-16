@@ -14,6 +14,12 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 const localBindingConfig = {
   main: "./worker/index.ts",
   compatibility_flags: ["nodejs_compat"],
+  // Research monitoring runs every two hours. The two after-hours triggers
+  // cover both US daylight and standard time; the Worker gates on New York
+  // local time and sync history, so only the 22:15 run performs IBKR sync.
+  triggers: {
+    crons: ["0 */2 * * *", "15 2 * * 2-6", "15 3 * * 2-6"],
+  },
   d1_databases: d1
     ? [
         {

@@ -2,12 +2,18 @@
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { runResearchMonitoringCycle } from "../lib/research/monitoring-cycle";
+import { completedAfterAutoSyncCutoff, ibkrAutoSyncWindow } from "../lib/ibkr-auto-sync";
 
 interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   FILES: R2Bucket;
   SEC_USER_AGENT?: string;
+  IBKR_FLEX_TOKEN?: string;
+  IBKR_FLEX_QUERY_ID?: string;
+  IBKR_PAPER_FLEX_TOKEN?: string;
+  IBKR_PAPER_FLEX_QUERY_ID?: string;
+  MASSIVE_API_KEY?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -29,6 +35,42 @@ interface ExecutionContext {
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
 let nextOpportunisticMonitoringAt = 0;
+let nextOpportunisticIbkrAt = 0;
+
+type ScheduledAccountMode = "live" | "paper";
+
+async function latestSuccessfulFlexSync(env: Env, mode: ScheduledAccountMode): Promise<string | null> {
+  const provider = mode === "paper" ? "ibkr-paper-flex" : "ibkr-flex";
+  try {
+    const row = await env.DB.prepare("SELECT completed_at FROM sync_runs WHERE account_mode=? AND provider=? AND status='success' ORDER BY completed_at DESC LIMIT 1")
+      .bind(mode, provider).first<{ completed_at: string | null }>();
+    return row?.completed_at || null;
+  } catch {
+    // The route will bootstrap the trading tables on a brand-new database.
+    return null;
+  }
+}
+
+async function postInternalRoute(path: string, accountMode: ScheduledAccountMode, env: Env, ctx: ExecutionContext): Promise<Response> {
+  return handler.fetch(new Request(`https://trade-record.internal${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ accountMode }),
+  }), env, ctx);
+}
+
+async function runDueIbkrSync(env: Env, ctx: ExecutionContext, now = new Date()): Promise<void> {
+  if (!ibkrAutoSyncWindow(now).due) return;
+  const modes: Array<{ mode: ScheduledAccountMode; configured: boolean }> = [
+    { mode: "live", configured: Boolean(env.IBKR_FLEX_TOKEN && env.IBKR_FLEX_QUERY_ID) },
+    { mode: "paper", configured: Boolean(env.IBKR_PAPER_FLEX_TOKEN && env.IBKR_PAPER_FLEX_QUERY_ID) },
+  ];
+  for (const { mode, configured } of modes) {
+    if (!configured || completedAfterAutoSyncCutoff(await latestSuccessfulFlexSync(env, mode), now)) continue;
+    const accountResponse = await postInternalRoute("/api/sync/ibkr", mode, env, ctx);
+    if (accountResponse.ok && env.MASSIVE_API_KEY) await postInternalRoute("/api/sync/market", mode, env, ctx);
+  }
+}
 
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -40,6 +82,14 @@ const worker = {
       && Date.now() >= nextOpportunisticMonitoringAt) {
       nextOpportunisticMonitoringAt = Date.now() + 5 * 60_000;
       ctx.waitUntil(runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }).catch(() => undefined));
+    }
+
+    // A normal visit after the post-market cutoff catches up a missed cron
+    // without blocking or reloading the page. D1 history prevents a second
+    // successful run for the same New York trading date.
+    if (request.method === "GET" && !url.pathname.startsWith("/_vinext/") && Date.now() >= nextOpportunisticIbkrAt) {
+      nextOpportunisticIbkrAt = Date.now() + 10 * 60_000;
+      ctx.waitUntil(runDueIbkrSync(env, ctx).catch(() => undefined));
     }
 
     if (url.pathname === "/_vinext/image") {
@@ -56,7 +106,12 @@ const worker = {
     return handler.fetch(request, env, ctx);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }));
+    ctx.waitUntil((async () => {
+      await Promise.allSettled([
+        runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }),
+        runDueIbkrSync(env, ctx),
+      ]);
+    })());
   },
 };
 

@@ -30,7 +30,16 @@ Copy-Item .dev.vars.example .dev.vars
 npm run local
 ```
 
-日常使用直接双击桌面上的 **Trade Record** 快捷方式，或运行项目根目录的 `Trade Record.cmd`。启动器会检测已有服务、清理失效 PID，并在首次依赖优化时最多等待 3 分钟；成功后会自动打开 `http://127.0.0.1:4173`。停止时可运行 `scripts/stop-local.ps1`。
+日常使用直接双击桌面上的 **Trade Record** 快捷方式，或运行项目根目录的 `Trade Record.cmd`。启动器会检测已有服务、清理失效 PID，并在首次依赖优化时最多等待 3 分钟；成功后会自动打开 `http://127.0.0.1:4173`，同时启动本机 IBKR 盘后同步 Worker。停止时可运行 `scripts/stop-local.ps1`。
+
+## IBKR 盘后自动同步与图表口径
+
+- Cloudflare Worker 在美股交易日纽约时间 22:15 后执行 Flex 与持仓日线同步；夏令时和冬令时使用两个 UTC Trigger，并由 Worker 按纽约本地时间去重。
+- 如果平台定时事件延迟，用户下一次打开站点会在后台补跑当日任务，不阻塞页面，也不会触发整页刷新。
+- 本地启动器会常驻一个轻量 Worker，每 15 分钟检查一次是否到达盘后窗口；同一纽约交易日成功后不再重复。
+- 总览的净值、盈亏成本、策略表现与持仓行情共用 `7天 / 30天 / 90天 / 今年 / 全部` 范围。账户结构是当前快照，不应用历史范围。
+- 策略图只统计所选范围内按平仓日归属的完整交易。“非策略对账差额”仅用于解释 `IBKR 账户总盈亏 − 已平仓交易盈亏`，不再作为策略柱；差额可能包含未平仓市值变化、股息、利息、费用、汇率折算或未匹配成交。
+- 净值历史只能展示 Flex 实际返回并已保存的报告日。扩大图表范围不会补造缺失数据；需要更早历史时，应在 Flex Query 中扩大报告周期后重新同步。
 
 Research 数据库会在第一次访问 Research API 时幂等建立。系统不会写入 Demo 文档或 Demo Claims。
 
@@ -181,6 +190,6 @@ npm run build
 - PDF 卡片可直接预览第一页；服务端生成持久化缩略图仍是后续功能。
 - Transcript 仅在公司或媒体实际提供时显示；否则保留 Webcast/Replay。
 - AI 输出只作为 Pending Review suggestion；没有 AI Key 时核心流程仍可手动完成。
-- Worker 已包含定时监控入口，并在 Research 页面活跃时自动检查；无人访问时的固定频率执行仍取决于部署平台是否启用 Cron Trigger。
+- Worker 已配置 Research 定时监控和 IBKR 盘后 Cron Trigger，并保留页面访问时的 due-only 补跑机制。
 
 下一阶段优先项：公司 IR 历史事件适配器、媒体原始发布者直链解析与来源链自动建议、PDF/Transcript 结构化解析和跨文档事件去重。

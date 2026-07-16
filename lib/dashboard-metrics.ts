@@ -16,7 +16,43 @@ export type DailyAccountPerformanceLike = {
   other: string | number;
 };
 
+export type DashboardChartPeriod = "7D" | "30D" | "90D" | "YTD" | "ALL";
+
+export const dashboardChartPeriods: Array<{ value: DashboardChartPeriod; label: string }> = [
+  { value: "7D", label: "7天" },
+  { value: "30D", label: "30天" },
+  { value: "90D", label: "90天" },
+  { value: "YTD", label: "今年" },
+  { value: "ALL", label: "全部" },
+];
+
 const d = (value: Decimal.Value | null | undefined) => new Decimal(value ?? 0);
+
+export function dashboardPeriodStart(period: DashboardChartPeriod, asOf = new Date()): number | null {
+  if (period === "ALL") return null;
+  if (period === "YTD") return Date.UTC(asOf.getUTCFullYear(), 0, 1);
+  const days = period === "7D" ? 7 : period === "30D" ? 30 : 90;
+  return asOf.getTime() - days * 86_400_000;
+}
+
+export function filterDashboardPeriod<T>(
+  rows: readonly T[],
+  period: DashboardChartPeriod,
+  dateOf: (row: T) => string,
+  asOf = new Date(),
+): T[] {
+  const start = dashboardPeriodStart(period, asOf);
+  if (start === null) return [...rows];
+  const end = asOf.getTime();
+  return rows.filter((row) => {
+    const value = dateOf(row);
+    const normalized = /^\d{8}$/.test(value)
+      ? `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T00:00:00.000Z`
+      : /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00.000Z` : value;
+    const timestamp = new Date(normalized).getTime();
+    return Number.isFinite(timestamp) && timestamp >= start && timestamp <= end;
+  });
+}
 
 /**
  * Uses only one-day Change in NAV rows. Flex reports can contain both daily
@@ -56,8 +92,8 @@ export function reconcileStrategyPerformance<T extends { pnl: number }>(rows: T[
   return {
     attributed: attributed.toDecimalPlaces(2).toNumber(),
     residual: residual.toNumber(),
-    rows: residual.abs().lt(0.005)
-      ? rows
-      : [...rows, { name: "未归因 / 账户其他", pnl: residual.toNumber() }],
+    // The residual is a reconciliation item, not a strategy. Keep it out of
+    // the strategy series so the chart never suggests otherwise.
+    rows,
   };
 }

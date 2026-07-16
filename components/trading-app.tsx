@@ -11,7 +11,7 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, Pi
 import type { AccountMode, AppState, Strategy, Trade } from "../lib/types";
 import { detectAccountCurrency, supportedPerformanceCurrency } from "../lib/account-currency";
 import type { AiRecord } from "../lib/ai-record";
-import { reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
+import { dashboardChartPeriods, filterDashboardPeriod, reconcileStrategyPerformance, summarizeIbkrAccountPerformance, type DashboardChartPeriod } from "../lib/dashboard-metrics";
 import { calculatePosition, calculateSlippage, cashFlow } from "../lib/finance";
 import { summarizeLifecycle } from "../lib/lifecycle";
 import { buildMarketChartSeries, type MarketChartInterval } from "../lib/market-series";
@@ -24,7 +24,7 @@ type Notice = { type: "success" | "error"; message: string } | null;
 type IntegrationStatus = { configured: boolean; liveConfigured?: boolean; paperConfigured?: boolean; model?: string; provider?: string; hasToken?: boolean; hasQueryId?: boolean; marketDataConfigured?: boolean; marketDataSource?: string };
 
 const strategies: Strategy[] = ["Unclassified", "Core", "Satellite", "Swing", "Moonshot"];
-const strategyLabel: Record<Strategy, string> = { Unclassified: "未分类", Core: "Core", Satellite: "Satellite", Swing: "Swing", Moonshot: "Moonshot" };
+const strategyLabel: Record<Strategy, string> = { Unclassified: "未分类策略", Core: "Core", Satellite: "Satellite", Swing: "Swing", Moonshot: "Moonshot" };
 const colors: Record<string, string> = { Unclassified: "#748194", Core: "#5ea7ff", Satellite: "#41c7a5", Swing: "#eab464", Moonshot: "#a98be8", Cash: "#64748b" };
 const nav = [
   ["dashboard", "总览", LayoutDashboard, "/"],
@@ -34,7 +34,6 @@ const nav = [
   ["executions", "交易记录", Activity, "/executions"],
   ["positions", "持仓", WalletCards, "/positions"],
   ["journal", "AI 记录", Bot, "/journal"],
-  ["research", "研究信息流", LibraryBig, "/research"],
   ["data", "数据与设置", Database, "/data"],
 ] as const;
 
@@ -236,10 +235,10 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const title = activeView === "trade" ? "交易详情" : nav.find(([key]) => key === activeView)?.[1] || "总览";
   return <div className="app-shell">
     <aside className={`sidebar ${sidebarCollapsed ? "compact" : ""} ${mobileNav ? "open" : ""}`}>
-      <Link className="brand" href="/"><span className="brand-mark">TR</span><span><strong>Trade Record</strong><small>IBKR 个人交易记录</small></span></Link>
+      <div className="brand"><Link className="brand-mark brand-research-switch" href="/research" title="切换到研究信息流" aria-label="切换到研究信息流"><LibraryBig size={19}/></Link><Link className="brand-copy" href="/"><strong>Trade Record</strong><small>IBKR 个人交易记录</small></Link></div>
       <button className="sidebar-collapse desktop-only" onClick={toggleSidebar} aria-label={sidebarCollapsed ? "展开导航" : "收起导航"} title={sidebarCollapsed ? "展开导航" : "收起导航"}>{sidebarCollapsed ? <PanelLeftOpen size={16}/> : <PanelLeftClose size={16}/>}</button>
       <nav>{nav.map(([key, label, Icon, href]) => <Link href={href} key={key} title={sidebarCollapsed ? label : undefined} className={activeView === key ? "active" : ""}><Icon size={18}/><span>{label}</span></Link>)}</nav>
-      <div className="sidebar-foot"><span className="status-dot"/>按需同步 · 只读记录<small>Asia/Tokyo · {accountCurrency}</small></div>
+      <div className="sidebar-foot"><span className="status-dot"/>盘后自动同步 · 只读记录<small>Asia/Tokyo · {accountCurrency}</small></div>
     </aside>
     {mobileNav && <button className="nav-backdrop" onClick={() => setMobileNav(false)} aria-label="关闭导航"/>}
     <main className={`main ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
@@ -307,21 +306,34 @@ function analytics(state: AppState) {
 }
 
 function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { state: AppState; ibkr: IntegrationStatus; ai: IntegrationStatus; syncing: boolean; sync: () => Promise<void>; mutate: Mutate; accountMode: AccountMode }) {
+  const [chartPeriod, setChartPeriod] = useState<DashboardChartPeriod>("30D");
+  const [chartAsOf] = useState(() => new Date());
   const a = analytics(state);
   const currency = detectAccountCurrency(state);
   const latestSync = state.syncRuns?.[0];
   const accountHint = a.snapshot ? `IBKR Flex · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? "本地估算" : `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`;
   const allocations: Array<{ name: string; key: string; value: number }> = [...strategies.map((strategy) => ({ name: strategyLabel[strategy], key: strategy, value: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0)).toNumber() })), { name: "Cash", key: "Cash", value: Decimal.max(a.cash, 0).toNumber() }].filter((item) => item.value > 0);
-  const recordedStrategyPerformance = strategies.map((strategy) => ({ name: strategyLabel[strategy], pnl: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.realizedHkd).plus(item.unrealizedHkd), new Decimal(0)).toDecimalPlaces(2).toNumber() }));
-  const dailyNav = state.dailyAccountPerformance.filter((row) => row.currency === currency && row.fromDate === row.toDate).sort((left, right) => left.reportDate.localeCompare(right.reportDate)).map((row) => ({ date: flexDateKey(row.reportDate), label: flexDateKey(row.reportDate).slice(5), nav: Number(row.endingNav), pnl: Number(row.dailyPnl) }));
-  const navSeries = dailyNav.length ? dailyNav : a.snapshot ? [{ date: flexDateKey(a.snapshot.reportDate), label: flexDateKey(a.snapshot.reportDate).slice(5), nav: a.equity.toNumber(), pnl: 0 }] : [];
-  const latestDaily = dailyNav.at(-1);
-  const ibkrPerformance = summarizeIbkrAccountPerformance(state.dailyAccountPerformance, currency);
+  const allDailyRows = state.dailyAccountPerformance.filter((row) => row.currency === currency && row.fromDate === row.toDate).sort((left, right) => left.reportDate.localeCompare(right.reportDate));
+  const rangeDailyRows = filterDashboardPeriod(allDailyRows, chartPeriod, (row) => row.reportDate, chartAsOf);
+  const dailyNav = rangeDailyRows.map((row) => ({ date: flexDateKey(row.reportDate), label: flexDateKey(row.reportDate).slice(5), nav: Number(row.endingNav), pnl: Number(row.dailyPnl) }));
+  const navSeries = dailyNav.length ? dailyNav : !allDailyRows.length && a.snapshot ? [{ date: flexDateKey(a.snapshot.reportDate), label: flexDateKey(a.snapshot.reportDate).slice(5), nav: a.equity.toNumber(), pnl: 0 }] : [];
+  const latestDaily = allDailyRows.at(-1);
+  const ibkrPerformance = summarizeIbkrAccountPerformance(rangeDailyRows, currency);
+  const rangeExecutions = filterDashboardPeriod(state.executions, chartPeriod, (fill) => fill.executedAtUtc, chartAsOf);
+  const rangePerformanceRecords = filterDashboardPeriod(buildPerformanceRecords(state.trades, state.executions), chartPeriod, (record) => record.closedAt, chartAsOf).filter((record) => !record.ambiguous);
+  const strategyCurrencyKey = currency === "USD" ? "pnlUsd" : "pnlHkd";
+  const recordedStrategyPerformance = strategies.map((strategy) => ({
+    name: strategyLabel[strategy],
+    pnl: rangePerformanceRecords.filter((record) => record.strategy === strategy).reduce((sum, record) => sum.plus(record[strategyCurrencyKey]), new Decimal(0)).toDecimalPlaces(2).toNumber(),
+  })).filter((row) => Math.abs(row.pnl) >= 0.005);
   // Use execution-derived values only when Flex does not provide authoritative
   // Change in NAV rows for the account currency.
-  const commissionsInDisplayCurrency = state.executions.reduce((sum, fill) => sum.plus(
+  const commissionsInDisplayCurrency = rangeExecutions.reduce((sum, fill) => sum.plus(
     d(fill.commission).mul(currency === "USD" ? 1 : fill.fxRate),
   ), new Decimal(0));
+  const rangeSlippage = rangeExecutions.map((fill) => ({ fill, result: calculateSlippage(fill) })).filter((item) => item.result.total !== null)
+    .reduce((sum, item) => sum.plus(d(item.result.total).mul(currency === "USD" ? 1 : item.fill.fxRate)), new Decimal(0));
+  const completedTradePnl = recordedStrategyPerformance.reduce((sum, row) => sum.plus(row.pnl), new Decimal(0));
   const accountCommissions = ibkrPerformance && !d(ibkrPerformance.commissions).isZero()
     ? d(ibkrPerformance.commissions)
     : commissionsInDisplayCurrency.neg();
@@ -332,46 +344,47 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
     { name: "佣金", value: accountCommissions.toDecimalPlaces(2).toNumber() },
     { name: "费用 / 其他", value: d(ibkrPerformance.fees).plus(ibkrPerformance.other).toDecimalPlaces(2).toNumber() },
   ] : [
-    { name: "已实现", value: a.realized.toDecimalPlaces(2).toNumber() },
-    { name: "未实现", value: a.unrealized.toDecimalPlaces(2).toNumber() },
+    { name: "完整交易", value: completedTradePnl.toDecimalPlaces(2).toNumber() },
     { name: "佣金", value: commissionsInDisplayCurrency.neg().toDecimalPlaces(2).toNumber() },
-    { name: "买贵滑点", value: a.cumulativeSlippageHkd.neg().toDecimalPlaces(2).toNumber() },
+    { name: "成交滑点", value: rangeSlippage.neg().toDecimalPlaces(2).toNumber() },
   ];
   const strategyReconciliation = ibkrPerformance
     ? reconcileStrategyPerformance(recordedStrategyPerformance, ibkrPerformance.totalPnl)
     : { rows: recordedStrategyPerformance, attributed: recordedStrategyPerformance.reduce((sum, row) => sum + row.pnl, 0), residual: 0 };
   const performance = strategyReconciliation.rows;
+  const chartPeriodLabel = dashboardChartPeriods.find((item) => item.value === chartPeriod)?.label || chartPeriod;
   const accountPerformancePeriod = ibkrPerformance
     ? `${flexDateKey(ibkrPerformance.fromDate)} → ${flexDateKey(ibkrPerformance.toDate)} · ${ibkrPerformance.reportDays} 个报告日`
-    : "暂无 IBKR Change in NAV";
+    : `${chartPeriodLabel}内暂无 IBKR Change in NAV`;
+  const navCoverage = allDailyRows.length ? `${flexDateKey(allDailyRows[0].reportDate)} → ${flexDateKey(allDailyRows.at(-1)!.reportDate)}` : null;
   const pnlDriverDomain = paddedChartDomain(pnlDrivers.map((row) => row.value));
   const strategyDomain = paddedChartDomain(performance.map((row) => row.pnl));
   const recentExecutions = state.executions.slice(0, 6);
   return <div className="page-stack dashboard-page">
     <section className="sync-hero">
-      <div><span className="eyebrow">ON-DEMAND SYNC</span><h2>记录来自 IBKR，行情来自 Massive</h2><p>按一次按钮同步成交、账户快照、日线行情，并用 1 分钟 VWAP 估算成交滑点；IBKR 失败时仍会单独更新已有持仓行情。</p><div className="connection-row"><Badge ok={ibkr.configured} text={ibkr.configured ? "IBKR 已配置" : "IBKR 待配置"}/><Badge ok={Boolean(ibkr.marketDataConfigured)} text={ibkr.marketDataConfigured ? "Massive 已连接 · 延迟行情" : "Massive 待配置"}/><Badge ok={ai.configured} text={ai.configured ? `AI 已连接 · ${ai.model}` : "AI 待配置"}/></div></div>
+      <div><span className="eyebrow">AUTO + MANUAL SYNC</span><h2>记录来自 IBKR，行情来自 Massive</h2><p>美股交易日纽约时间 22:15 后后台同步 Flex 与持仓日线；手动按钮仍可随时补同步。净值与盈亏按 Flex 已生成的报告日逐日累积。</p><div className="connection-row"><Badge ok={ibkr.configured} text={ibkr.configured ? "IBKR 已配置" : "IBKR 待配置"}/><Badge ok={Boolean(ibkr.marketDataConfigured)} text={ibkr.marketDataConfigured ? "Massive 已连接 · 延迟行情" : "Massive 待配置"}/><Badge ok={ai.configured} text={ai.configured ? `AI 已连接 · ${ai.model}` : "AI 待配置"}/></div></div>
       <button className="sync-main-button" onClick={() => void sync()} disabled={syncing || !ibkr.configured}>{syncing ? <RefreshCcw className="spin"/> : <RefreshCcw/>}<span><b>{syncing ? `正在同步 ${accountMode.toUpperCase()}` : ibkr.configured ? `同步 ${accountMode.toUpperCase()} 账户与行情` : `${accountMode.toUpperCase()} Flex 待配置`}</b><small>{latestSync ? `上次：${dateText(latestSync.completedAt || latestSync.startedAt)}` : accountMode === "paper" ? "需要独立的 Paper Token / Query ID" : "首次同步"}</small></span></button>
     </section>
     <AiRecorder configured={ai.configured} mutate={mutate} accountMode={accountMode} compact/>
-    <div className="section-heading dashboard-heading"><div><h2>账户概览</h2><p>图表优先 · 当前账户的净值、结构、盈亏和执行质量</p></div><span>{accountHint}</span></div>
+    <div className="section-heading dashboard-heading"><div><h2>账户概览</h2><p>所有时序与盈亏图使用同一范围；账户结构始终是当前快照</p></div><div className="dashboard-range-controls"><span>{accountHint}</span><div className="dashboard-range-switch" role="group" aria-label="总览图表时间范围">{dashboardChartPeriods.map((item) => <button type="button" key={item.value} className={chartPeriod === item.value ? "active" : ""} onClick={() => setChartPeriod(item.value)}>{item.label}</button>)}</div></div></div>
     <section className="dashboard-visual-grid dashboard-primary-row">
       <Panel title="账户净值" subtitle={`IBKR Change in NAV · ${currency}`} className="nav-chart-panel">
-        <div className="dashboard-inline-stats"><div><span>净值</span><b>{money(a.equity, currency)}</b></div><div><span>现金</span><b>{money(a.cash, currency)}</b></div><div><span>持仓</span><b>{money(a.invested, currency)}</b></div><div><span>当日盈亏</span><b className={latestDaily && latestDaily.pnl < 0 ? "loss" : "profit"}>{latestDaily ? `${latestDaily.pnl >= 0 ? "+" : ""}${money(latestDaily.pnl, currency)}` : "—"}</b></div></div>
-        {navSeries.length ? <><ResponsiveContainer width="100%" height={202}><AreaChart data={navSeries} margin={{ top: 12, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="dashboardNavFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5ea7ff" stopOpacity={0.3}/><stop offset="100%" stopColor="#5ea7ff" stopOpacity={0.02}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={34}/><YAxis width={62} domain={["auto", "auto"]} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><Tooltip labelFormatter={(_, payload) => payload?.[0]?.payload?.date || ""} formatter={(value) => [money(String(value), currency), "账户净值"]}/><Area type="monotone" dataKey="nav" stroke="#5ea7ff" strokeWidth={2.2} fill="url(#dashboardNavFill)" dot={{ r: navSeries.length === 1 ? 4 : 2.5 }} activeDot={{ r: 4 }}/></AreaChart></ResponsiveContainer>{navSeries.length === 1 && <p className="chart-data-note">当前只有 1 个 IBKR 报告日；继续同步后这里会形成净值曲线。</p>}</> : <div className="compact-chart-empty"><ChartNoAxesCombined/><span>首次同步后生成净值曲线</span></div>}
+        <div className="dashboard-inline-stats"><div><span>净值</span><b>{money(a.equity, currency)}</b></div><div><span>现金</span><b>{money(a.cash, currency)}</b></div><div><span>持仓</span><b>{money(a.invested, currency)}</b></div><div><span>当日盈亏</span><b className={latestDaily && Number(latestDaily.dailyPnl) < 0 ? "loss" : "profit"}>{latestDaily ? `${Number(latestDaily.dailyPnl) >= 0 ? "+" : ""}${money(latestDaily.dailyPnl, currency)}` : "—"}</b></div></div>
+        {navSeries.length ? <><ResponsiveContainer width="100%" height={202}><AreaChart data={navSeries} margin={{ top: 12, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="dashboardNavFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5ea7ff" stopOpacity={0.3}/><stop offset="100%" stopColor="#5ea7ff" stopOpacity={0.02}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={34}/><YAxis width={62} domain={["auto", "auto"]} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><Tooltip labelFormatter={(_, payload) => payload?.[0]?.payload?.date || ""} formatter={(value) => [money(String(value), currency), "账户净值"]}/><Area type="monotone" dataKey="nav" stroke="#5ea7ff" strokeWidth={2.2} fill="url(#dashboardNavFill)" dot={{ r: navSeries.length === 1 ? 4 : 2.5 }} activeDot={{ r: 4 }}/></AreaChart></ResponsiveContainer>{navSeries.length === 1 && <p className="chart-data-note">当前范围只有 1 个 IBKR 报告日；自动同步会逐日累积净值曲线。</p>}{navCoverage && <p className="chart-data-note">当前 Flex 可用历史：{navCoverage}。选择更长范围只展示已同步数据，不会补造缺失日期。</p>}</> : <div className="compact-chart-empty"><ChartNoAxesCombined/><span>{allDailyRows.length ? `${chartPeriodLabel}范围内没有净值数据` : "首次同步后生成净值曲线"}</span></div>}
       </Panel>
-      <Panel title="账户结构" subtitle="现金与持仓策略占比" className="allocation-chart-panel">
+      <Panel title="账户结构" subtitle="当前快照 · 不受时间范围影响" className="allocation-chart-panel">
         {allocations.length ? <div className="allocation-visual"><div className="allocation-donut"><ResponsiveContainer width="100%" height={178}><PieChart><Pie data={allocations} dataKey="value" innerRadius={49} outerRadius={72} paddingAngle={2} stroke="none">{allocations.map((item) => <Cell key={item.key} fill={colors[item.key]}/>)}</Pie><Tooltip formatter={(value) => money(String(value), currency)}/></PieChart></ResponsiveContainer><div><b>{money(a.equity, currency)}</b><span>账户净值</span></div></div><div className="allocation-legend">{allocations.map((item) => <div key={item.key}><span style={{ background: colors[item.key] }}/><b>{item.name}</b><small>{a.equity.isZero() ? "—" : `${d(item.value).div(a.equity).mul(100).toDecimalPlaces(1)}%`}</small></div>)}</div></div> : <div className="compact-chart-empty"><WalletCards/><span>等待账户结构数据</span></div>}
       </Panel>
     </section>
     <section className="dashboard-visual-grid dashboard-secondary-row">
-      <MarketPriceChart state={state}/>
+      <MarketPriceChart state={state} period={chartPeriod} asOf={chartAsOf}/>
       <Panel title="盈亏与交易成本" subtitle={ibkrPerformance ? `IBKR Change in NAV · ${accountPerformancePeriod}` : "交易记录估算 · 各项独立，不作相加"} className="pnl-driver-panel">
         <ResponsiveContainer width="100%" height={202}><BarChart data={pnlDrivers} layout="vertical" margin={{ top: 6, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={pnlDriverDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={62}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), currency]}/><Bar dataKey="value" radius={[0,5,5,0]} barSize={22}>{pnlDrivers.map((row) => <Cell key={row.name} fill={row.value >= 0 ? "#41c7a5" : "#f06f7f"}/>) }<LabelList dataKey="value" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer>
         <div className="execution-quality-strip">{ibkrPerformance ? <><span><b>{money(ibkrPerformance.totalPnl, currency)}</b> IBKR 总盈亏</span><span><b>{money(accountCommissions, currency)}</b> 成交佣金</span><span><b>{ibkrPerformance.reportDays}</b> 个报告日</span></> : <><span><b>{state.executions.length}</b> 笔成交</span><span><b>{a.slippageCoverage}</b> 笔有 VWAP</span><span><b>{a.adverseFillCount}</b> 笔买贵</span><span><b>{money(a.cumulativeImprovementHkd, currency)}</b> 价格改善</span></>}</div>
       </Panel>
     </section>
     <section className="dashboard-visual-grid dashboard-lower-row">
-      <Panel title="策略表现" subtitle={ibkrPerformance ? `交易记录归因 + 未归因残差 = IBKR 总盈亏 · ${currency}` : `已实现 + 未实现 · ${currency}`} className="strategy-chart-panel"><ResponsiveContainer width="100%" height={184}><BarChart data={performance} layout="vertical" margin={{ top: 4, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={strategyDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={112}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "策略盈亏"]}/><Bar dataKey="pnl" radius={[0,5,5,0]} barSize={20}>{performance.map((row) => <Cell key={row.name} fill={row.name.startsWith("未归因") ? "#748194" : row.pnl >= 0 ? "#5ea7ff" : "#f06f7f"}/>) }<LabelList dataKey="pnl" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer></Panel>
+      <Panel title="策略表现" subtitle={`按平仓日统计完整交易 · ${chartPeriodLabel} · ${currency}`} className="strategy-chart-panel">{performance.length ? <ResponsiveContainer width="100%" height={184}><BarChart data={performance} layout="vertical" margin={{ top: 4, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={strategyDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={112}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), "策略盈亏"]}/><Bar dataKey="pnl" radius={[0,5,5,0]} barSize={20}>{performance.map((row) => <Cell key={row.name} fill={row.pnl >= 0 ? "#5ea7ff" : "#f06f7f"}/>) }<LabelList dataKey="pnl" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer> : <div className="compact-chart-empty strategy-empty"><ChartNoAxesCombined/><span>{chartPeriodLabel}内没有已完成且可归因的交易</span></div>}{ibkrPerformance && <div className="strategy-reconciliation"><span>非策略对账差额</span><b className={strategyReconciliation.residual < 0 ? "loss" : "profit"}>{money(strategyReconciliation.residual, currency)}</b><small>IBKR 账户总盈亏 − 本范围内已平仓交易盈亏。它可能包含未平仓市值变化、股息、利息、费用、汇率折算或尚未匹配的成交，因此不再作为“策略”画柱。</small></div>}</Panel>
       <Panel title="最近成交" subtitle={`${recentExecutions.length} 笔 · 点击进入完整交易`} className="recent-executions-panel"><div className="dashboard-recent-list">{recentExecutions.map((fill) => <Link href={`/trades/${fill.tradeId}`} key={fill.id}><span className={`side ${fill.side.toLowerCase()}`}>{fill.side}</span><div><b>{fill.ticker}</b><small>{dateText(fill.executedAtUtc)} · {fill.exchange || "IBKR"}</small></div><strong>{number(fill.quantity, 4)} @ {money(fill.fillPrice, "USD", 4)}</strong><ChevronRight size={14}/></Link>)}{!recentExecutions.length && <div className="compact-chart-empty"><Activity/><span>同步后显示最近成交</span></div>}</div></Panel>
     </section>
   </div>;
@@ -511,18 +524,19 @@ function Panel({ title, subtitle, children, defaultOpen, collapsible, className 
   return <section className={`panel drawer-panel ${open ? "open" : "closed"} ${className}`}><header><button className="drawer-toggle" onClick={() => setOpen((current) => !current)} aria-expanded={open}><div><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div><span>{open ? "收起" : "展开"}<ChevronDown size={16}/></span></button></header>{open && <div className="drawer-body">{children}</div>}</section>;
 }
 
-function MarketPriceChart({ state }: { state: AppState }) {
+function MarketPriceChart({ state, period, asOf }: { state: AppState; period: DashboardChartPeriod; asOf: Date }) {
   const tickers = useMemo(() => [...new Set(state.marketBars.map((bar) => bar.ticker))], [state.marketBars]);
   const [requestedTicker, setRequestedTicker] = useState(tickers[0] || "");
   const [interval, setInterval] = useState<MarketChartInterval>("1D");
   const ticker = tickers.includes(requestedTicker) ? requestedTicker : tickers[0] || "";
-  const bars = useMemo(() => buildMarketChartSeries(state.marketBars.filter((bar) => bar.ticker === ticker), interval), [state.marketBars, ticker, interval]);
+  const bars = useMemo(() => buildMarketChartSeries(filterDashboardPeriod(state.marketBars.filter((bar) => bar.ticker === ticker), period, (bar) => bar.barTime, asOf), interval), [state.marketBars, ticker, interval, period, asOf]);
   const first = bars[0];
   const latest = bars.at(-1);
   const change = first && latest ? d(latest.price).minus(first.price) : new Decimal(0);
   const changePercent = first && !d(first.price).isZero() ? change.div(first.price).mul(100) : new Decimal(0);
   const formatAxis = (value: string) => marketPeriodText(value);
-  return <Panel title="持仓行情" subtitle={`Massive 延迟行情 · ${interval === "1D" ? "日线" : "周线"} · 休市时显示最近有效收盘价`}>
+  const periodLabel = dashboardChartPeriods.find((item) => item.value === period)?.label || period;
+  return <Panel title="持仓行情" subtitle={`Massive 延迟行情 · ${periodLabel} · ${interval === "1D" ? "日线" : "周线"} · 休市时显示最近有效收盘价`}>
     <div className="market-chart-toolbar">
       <div className="ticker-tabs">{tickers.map((item) => <button key={item} className={item === ticker ? "active" : ""} onClick={() => setRequestedTicker(item)}>{item}</button>)}</div>
       <div className="chart-interval-switch" role="group" aria-label="持仓行情周期"><button className={interval === "1D" ? "active" : ""} onClick={() => setInterval("1D")}>1D</button><button className={interval === "1W" ? "active" : ""} onClick={() => setInterval("1W")}>1W</button></div>

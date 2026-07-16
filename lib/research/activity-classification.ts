@@ -5,7 +5,7 @@ export type FeedDocumentClassification = {
 
 export function isMaterialOfficialDisclosure(item: { title: string; summary: string | null }): boolean {
   const value = `${item.title} ${item.summary || ""}`.toLowerCase();
-  return /earnings|financial results|guidance|revenue|profit|margin|cash flow|quarter(?:ly)?|annual report|10-[kq]|8-k|investor day|conference|presentation|transcript|product launch|launches|launched|unveils|introduced|partnership|contract|agreement|purchase order|customer|regulat|approval|acquisition|merger|capital raise|debt|offering|repurchase|buyback|dividend|chief executive|chief financial|\bceo\b|\bcfo\b|resign|appoint|supply|manufactur|investment|spend|billion|million/.test(value);
+  return /earnings|financial results|financial highlights|financial statements|guidance|revenue|profit|margin|cash flow|quarter(?:ly)?|annual report|annual meeting|shareholder meeting|stockholder meeting|proxy statement|10-[kq]|8-k|investor day|conference|presentation|transcript|product launch|launches|launched|unveils|introduced|partnership|contract|agreement|purchase order|customer|regulat|approval|acquisition|merger|capital raise|debt|offering|repurchase|buyback|dividend|chief executive|chief financial|\bceo\b|\bcfo\b|resign|appoint|supply|manufactur|investment|spend|billion|million/.test(value);
 }
 
 export function classifyFeedDocument(connectorType: string, title: string, url: string, content = ""): FeedDocumentClassification {

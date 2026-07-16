@@ -449,7 +449,7 @@ async function archiveExistingSecNoise(d1: D1Database, companyId: string, now: s
     let tags: unknown = [];
     try { tags = JSON.parse(row.tags || "[]"); } catch { tags = []; }
     const formTags = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
-    const lowSignalForm = formTags.some((tag) => /^(?:(?:3|4|5)(?:\/A)?|424B[12378])$/i.test(tag));
+    const lowSignalForm = formTags.some((tag) => /^(?:(?:3|4|5)(?:\/A)?|424B[12378]|(?:SC |SCHEDULE )?13G(?:\/A)?)$/i.test(tag));
     const keys = [row.accessionNumber ? `accession:${row.accessionNumber}` : null, row.canonicalUrl ? `url:${row.canonicalUrl}` : null]
       .filter((key): key is string => Boolean(key));
     const duplicate = keys.some((key) => seen.has(key));
@@ -684,7 +684,7 @@ async function syncIrSubscription(
   const runId = await startRun(d1, subscription, provider, now);
   const client = new IrClient({ userAgent: options.irUserAgent || options.secUserAgent, fetchImpl: options.fetchImpl });
   try {
-    if (provider === "IR" && ["IR_RSS", "IR_ATOM"].includes(subscription.connector_type)) {
+    if (provider === "IR" && ["IR_RSS", "IR_ATOM", "IR_PAGE"].includes(subscription.connector_type)) {
       await archiveExistingLowSignalOfficialDocuments(d1, subscription.id, now);
     }
     const needsMetadata = await d1.prepare(`SELECT COUNT(*) AS count FROM research_documents

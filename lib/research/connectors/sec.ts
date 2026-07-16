@@ -103,7 +103,7 @@ export function isRelevantSecForm(value: string): boolean {
   // large financial institutions and overwhelm a personal-equity workflow.
   // Keep the offering forms that normally represent a material priced raise.
   if (/^424B[45]$/i.test(amendable)) return true;
-  if (/^(?:SC |SCHEDULE )?13[DG]$/i.test(amendable)) return true;
+  if (/^(?:SC |SCHEDULE )?13D$/i.test(amendable)) return true;
   return amendable === "DEF 14A" || amendable === "DEF14A";
 }
 

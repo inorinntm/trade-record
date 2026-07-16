@@ -233,7 +233,7 @@ export function parseIrFeed(xml: string, feedUrl: string): IrFeedItem[] {
   return items;
 }
 
-const IR_PAGE_RELEVANCE = /earnings|financial results|quarterly results|annual report|10-[kq]|investor day|company update|conference|presentation|webcast|transcript|shareholders?|press release|dividend|repurchase|buyback|stress test|capital raise|merger|acquisition|chief executive|chief financial|\bceo\b|\bcfo\b|guidance/i;
+const IR_PAGE_RELEVANCE = /earnings|financial results|quarterly results|annual report|10-[kq]|investor day|company update|conference|presentation|webcast|transcript|annual meeting|shareholder meeting|stockholder meeting|proxy statement|press release|dividend|repurchase|buyback|stress test|capital raise|merger|acquisition|chief executive|chief financial|\bceo\b|\bcfo\b|guidance/i;
 const IR_PAGE_GENERIC_LABEL = /^(?:learn more|read more|view|view all|view document|view more|download|press release|document)$/i;
 const IR_PAGE_SECTION_LABEL = /^(?:quarterly earnings|press releases?|events?(?:\s*&\s*|\s+and\s+)presentations?|annual report(?:\s*&\s*proxy)?|investor relations)$/i;
 const IR_PAGE_DATE_LABEL = /^(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}/i;

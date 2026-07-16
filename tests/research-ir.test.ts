@@ -13,7 +13,9 @@ describe("IR RSS/Atom connector", () => {
   it("keeps market-relevant official updates and filters promotional newsroom noise", () => {
     expect(isMaterialOfficialDisclosure({ title: "Apple to increase spend with Broadcom by billions", summary: null })).toBe(true);
     expect(isMaterialOfficialDisclosure({ title: "Apple reports second quarter results", summary: null })).toBe(true);
+    expect(isMaterialOfficialDisclosure({ title: "2026 Proxy Statement", summary: null })).toBe(true);
     expect(isMaterialOfficialDisclosure({ title: "Major League Soccer returns to Apple TV tomorrow", summary: null })).toBe(false);
+    expect(isMaterialOfficialDisclosure({ title: "Shareholder Info", summary: null })).toBe(false);
     expect(isMaterialOfficialDisclosure({ title: "Gamers save $35 during a summer promotion", summary: null })).toBe(false);
   });
 

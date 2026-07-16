@@ -103,11 +103,20 @@ export function buildLiveAccountSnapshots(values: IbkrLiveSnapshot["accountValue
     const netRows = rows.filter((row) => row.tag === "NetLiquidation");
     const baseRow = netRows.find((row) => row.currency === "BASE") || netRows.find((row) => row.currency === explicitCurrency) || netRows[0];
     if (!baseRow || !Number.isFinite(Number(baseRow.value))) continue;
-    const currency = explicitCurrency || (/^[A-Z]{3}$/i.test(baseRow.currency) ? baseRow.currency.toUpperCase() : "USD");
+    // Gateway can emit several `Currency` rows (for example HKD cash inside a
+    // USD account). NetLiquidation's own denomination is the account currency.
+    const currency = /^[A-Z]{3}$/i.test(baseRow.currency)
+      ? baseRow.currency.toUpperCase()
+      : explicitCurrency || "USD";
     const value = (tags: string[]) => {
-      const candidates = rows.filter((row) => tags.includes(row.tag));
-      const row = candidates.find((item) => item.currency === "BASE") || candidates.find((item) => item.currency === currency) || candidates[0];
-      return row && Number.isFinite(Number(row.value)) ? String(Number(row.value)) : "0";
+      for (const tag of tags) {
+        const candidates = rows.filter((row) => row.tag === tag);
+        const row = candidates.find((item) => item.currency.toUpperCase() === currency)
+          || candidates.find((item) => item.currency === "BASE")
+          || candidates[0];
+        if (row && Number.isFinite(Number(row.value))) return String(Number(row.value));
+      }
+      return "0";
     };
     result.push({
       accountId,

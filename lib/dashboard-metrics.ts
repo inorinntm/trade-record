@@ -27,6 +27,13 @@ export type HistoricalFxRateLike = {
   fxRate: string | number;
 };
 
+export type AccountNavSnapshotLike = {
+  provider: string;
+  currency: string;
+  netLiquidation: string | number;
+  reportDate: string;
+};
+
 export type DashboardChartPeriod = "7D" | "30D" | "90D" | "YTD" | "ALL";
 
 export const dashboardChartPeriods: Array<{ value: DashboardChartPeriod; label: string }> = [
@@ -86,6 +93,42 @@ export function normalizeDailyPerformanceCurrency<T extends ConvertibleDailyAcco
   });
 }
 
+/**
+ * Removes history before the latest unexplained account reset. Paper accounts
+ * are frequently reset or have their base currency changed; without an
+ * explicit cash-flow entry that discontinuity is not investment P&L.
+ */
+export function selectContinuousPerformanceSegment<T extends ConvertibleDailyAccountPerformanceLike>(rows: readonly T[]): T[] {
+  const sorted = [...rows].sort((left, right) => left.reportDate.localeCompare(right.reportDate));
+  let segmentStart = 0;
+  sorted.forEach((row, index) => {
+    const startingNav = d(row.startingNav).abs();
+    const endingNav = d(row.endingNav).abs();
+    if (startingNav.lt(100)) return;
+    const externalFlows = d(row.externalFlows).abs();
+    const hasRecordedFlow = externalFlows.gt(Decimal.max(1, startingNav.mul(0.01)));
+    const navRatio = endingNav.div(startingNav);
+    const discontinuity = navRatio.lt(0.35) || navRatio.gt(3.5);
+    if (!hasRecordedFlow && discontinuity && d(row.dailyPnl).abs().gte(startingNav.mul(0.65))) segmentStart = index + 1;
+  });
+  return sorted.slice(segmentStart);
+}
+
+export function prepareAccountPerformanceRows<T extends ConvertibleDailyAccountPerformanceLike>(
+  rows: readonly T[],
+  targetCurrency: string,
+  rates: readonly HistoricalFxRateLike[],
+  accountMode: "live" | "paper",
+) {
+  const daily = rows.filter((row) => row.fromDate === row.toDate);
+  // A Paper base-currency change starts a new history. Converting the old
+  // segment would make that reset look like genuine account performance.
+  const normalized = accountMode === "paper"
+    ? daily.filter((row) => row.currency.toUpperCase() === targetCurrency.toUpperCase()).map((row) => ({ ...row, currency: targetCurrency.toUpperCase() }))
+    : normalizeDailyPerformanceCurrency(daily, targetCurrency, rates);
+  return selectContinuousPerformanceSegment(normalized);
+}
+
 export function dashboardPeriodStart(period: DashboardChartPeriod, asOf = new Date()): number | null {
   if (period === "ALL") return null;
   if (period === "YTD") return Date.UTC(asOf.getUTCFullYear(), 0, 1);
@@ -117,7 +160,11 @@ export function filterDashboardPeriod<T>(
  * rows and an overlapping period-total row, so summing every row would count
  * the same P&L twice.
  */
-export function summarizeIbkrAccountPerformance(rows: DailyAccountPerformanceLike[], currency: string) {
+export function summarizeIbkrAccountPerformance(
+  rows: ConvertibleDailyAccountPerformanceLike[],
+  currency: string,
+  currentSnapshot?: AccountNavSnapshotLike | null,
+) {
   const daily = rows
     .filter((row) => row.currency.toUpperCase() === currency.toUpperCase() && row.fromDate === row.toDate)
     .sort((left, right) => left.reportDate.localeCompare(right.reportDate));
@@ -128,12 +175,22 @@ export function summarizeIbkrAccountPerformance(rows: DailyAccountPerformanceLik
     daily.reduce((total, row) => total.plus(row[field]), new Decimal(0));
   const commissions = sum("commissions");
   const fees = sum("fees");
+  const first = daily[0];
+  const last = daily.at(-1)!;
+  const liveNetLiquidation = Number(currentSnapshot?.netLiquidation);
+  const usesLiveSnapshot = currentSnapshot?.provider === "ibkr-live"
+    && currentSnapshot.currency.toUpperCase() === currency.toUpperCase()
+    && currentSnapshot.reportDate >= last.reportDate
+    && Number.isFinite(liveNetLiquidation);
+  const totalPnl = usesLiveSnapshot
+    ? new Decimal(liveNetLiquidation).minus(first.startingNav).minus(daily.reduce((total, row) => total.plus(row.externalFlows), new Decimal(0)))
+    : sum("dailyPnl");
 
   return {
     fromDate: daily[0].reportDate,
     toDate: daily.at(-1)!.reportDate,
     reportDays: daily.length,
-    totalPnl: sum("dailyPnl").toString(),
+    totalPnl: totalPnl.toString(),
     realized: sum("realized").toString(),
     changeInUnrealized: sum("changeInUnrealized").toString(),
     // A few Flex layouts export expenses as positive magnitudes. Normalize
@@ -141,6 +198,8 @@ export function summarizeIbkrAccountPerformance(rows: DailyAccountPerformanceLik
     commissions: (commissions.gt(0) ? commissions.neg() : commissions).toString(),
     fees: (fees.gt(0) ? fees.neg() : fees).toString(),
     other: sum("dividends").plus(sum("interest")).plus(sum("fxTranslation")).plus(sum("other")).toString(),
+    usesLiveSnapshot,
+    latestNav: usesLiveSnapshot ? String(liveNetLiquidation) : String(last.endingNav),
   };
 }
 

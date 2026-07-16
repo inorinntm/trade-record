@@ -11,7 +11,7 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, Pi
 import type { AccountMode, AppState, Strategy, Trade } from "../lib/types";
 import { detectAccountCurrency, supportedPerformanceCurrency } from "../lib/account-currency";
 import type { AiRecord } from "../lib/ai-record";
-import { dashboardChartPeriods, filterDashboardPeriod, normalizeDailyPerformanceCurrency, reconcileStrategyPerformance, summarizeIbkrAccountPerformance, type DashboardChartPeriod } from "../lib/dashboard-metrics";
+import { dashboardChartPeriods, filterDashboardPeriod, prepareAccountPerformanceRows, reconcileStrategyPerformance, summarizeIbkrAccountPerformance, type DashboardChartPeriod } from "../lib/dashboard-metrics";
 import { calculatePosition, calculateSlippage, cashFlow } from "../lib/finance";
 import { summarizeLifecycle } from "../lib/lifecycle";
 import { buildMarketChartSeries, type MarketChartInterval } from "../lib/market-series";
@@ -319,18 +319,32 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
   const a = analytics(state);
   const currency = detectAccountCurrency(state);
   const latestSync = state.syncRuns?.[0];
-  const accountHint = a.snapshot ? `IBKR Flex · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? "本地估算" : `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`;
+  const accountHint = a.snapshot ? `${a.snapshot.provider === "ibkr-live" ? "IB Gateway 实时" : "IBKR Flex"} · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? "本地估算" : `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`;
   const allocations: Array<{ name: string; key: string; value: number }> = [...strategies.map((strategy) => ({ name: strategyLabel[strategy], key: strategy, value: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0)).toNumber() })), { name: "Cash", key: "Cash", value: Decimal.max(a.cash, 0).toNumber() }].filter((item) => item.value > 0);
-  const allDailyRows = normalizeDailyPerformanceCurrency(
-    state.dailyAccountPerformance.filter((row) => row.fromDate === row.toDate),
+  const allDailyRows = prepareAccountPerformanceRows(
+    state.dailyAccountPerformance,
     currency,
     state.executions,
-  ).sort((left, right) => left.reportDate.localeCompare(right.reportDate));
+    accountMode,
+  );
   const rangeDailyRows = filterDashboardPeriod(allDailyRows, chartPeriod, (row) => row.reportDate, chartAsOf);
   const dailyNav = rangeDailyRows.map((row) => ({ date: flexDateKey(row.reportDate), label: flexDateKey(row.reportDate).slice(5), nav: Number(row.endingNav), pnl: Number(row.dailyPnl) }));
-  const navSeries = dailyNav.length ? dailyNav : !allDailyRows.length && a.snapshot ? [{ date: flexDateKey(a.snapshot.reportDate), label: flexDateKey(a.snapshot.reportDate).slice(5), nav: a.equity.toNumber(), pnl: 0 }] : [];
+  const liveSnapshotInRange = a.snapshot?.provider === "ibkr-live" && a.snapshot.currency === currency
+    && filterDashboardPeriod([a.snapshot], chartPeriod, (row) => row.reportDate, chartAsOf).length > 0;
+  const navSeries = [...dailyNav];
+  if (liveSnapshotInRange && a.snapshot) {
+    const livePoint = { date: flexDateKey(a.snapshot.reportDate), label: flexDateKey(a.snapshot.reportDate).slice(5), nav: a.equity.toNumber(), pnl: 0 };
+    const sameDate = navSeries.findIndex((row) => row.date === livePoint.date);
+    if (sameDate >= 0) navSeries[sameDate] = livePoint;
+    else navSeries.push(livePoint);
+  } else if (!navSeries.length && !allDailyRows.length && a.snapshot) {
+    navSeries.push({ date: flexDateKey(a.snapshot.reportDate), label: flexDateKey(a.snapshot.reportDate).slice(5), nav: a.equity.toNumber(), pnl: 0 });
+  }
   const latestDaily = allDailyRows.at(-1);
-  const ibkrPerformance = summarizeIbkrAccountPerformance(rangeDailyRows, currency);
+  const ibkrPerformance = summarizeIbkrAccountPerformance(rangeDailyRows, currency, a.snapshot);
+  const latestAccountChange = ibkrPerformance?.usesLiveSnapshot && latestDaily
+    ? a.equity.minus(latestDaily.endingNav)
+    : latestDaily ? d(latestDaily.dailyPnl) : null;
   const rangeExecutions = filterDashboardPeriod(state.executions, chartPeriod, (fill) => fill.executedAtUtc, chartAsOf);
   const rangePerformanceRecords = filterDashboardPeriod(buildPerformanceRecords(state.trades, state.executions), chartPeriod, (record) => record.closedAt, chartAsOf).filter((record) => !record.ambiguous);
   const strategyCurrencyKey = currency === "USD" ? "pnlUsd" : "pnlHkd";
@@ -367,10 +381,12 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
   const performance = strategyReconciliation.rows;
   const chartPeriodLabel = dashboardChartPeriods.find((item) => item.value === chartPeriod)?.label || chartPeriod;
   const accountPerformancePeriod = ibkrPerformance
-    ? `${flexDateKey(ibkrPerformance.fromDate)} → ${flexDateKey(ibkrPerformance.toDate)} · ${ibkrPerformance.reportDays} 个报告日`
+    ? `${flexDateKey(ibkrPerformance.fromDate)} → ${ibkrPerformance.usesLiveSnapshot && a.snapshot ? flexDateKey(a.snapshot.reportDate) : flexDateKey(ibkrPerformance.toDate)} · ${ibkrPerformance.reportDays} 个 Flex 报告日${ibkrPerformance.usesLiveSnapshot ? " + Gateway 实时净值" : ""}`
     : `${chartPeriodLabel}内暂无 IBKR Change in NAV`;
   const navCoverage = allDailyRows.length ? `${flexDateKey(allDailyRows[0].reportDate)} → ${flexDateKey(allDailyRows.at(-1)!.reportDate)}` : null;
-  const convertedNavRows = allDailyRows.filter((row) => row.convertedFromCurrency);
+  const convertedNavRows = allDailyRows.flatMap((row) => "convertedFromCurrency" in row && typeof row.convertedFromCurrency === "string"
+    ? [{ ...row, convertedFromCurrency: row.convertedFromCurrency }]
+    : []);
   const pnlDriverDomain = paddedChartDomain(pnlDrivers.map((row) => row.value));
   const strategyDomain = paddedChartDomain(performance.map((row) => row.pnl));
   const recentExecutions = state.executions.slice(0, 6);
@@ -383,7 +399,7 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
     <div className="section-heading dashboard-heading"><div><h2>账户概览</h2><p>所有时序与盈亏图使用同一范围；账户结构始终是当前快照</p></div><div className="dashboard-range-controls"><span>{accountHint}</span><div className="dashboard-range-switch" role="group" aria-label="总览图表时间范围">{dashboardChartPeriods.map((item) => <button type="button" key={item.value} className={chartPeriod === item.value ? "active" : ""} onClick={() => setChartPeriod(item.value)}>{item.label}</button>)}</div></div></div>
     <section className="dashboard-visual-grid dashboard-primary-row">
       <Panel title="账户净值" subtitle={`IBKR Change in NAV · ${currency}`} className="nav-chart-panel">
-        <div className="dashboard-inline-stats"><div><span>净值</span><b>{money(a.equity, currency)}</b></div><div><span>现金</span><b>{money(a.cash, currency)}</b></div><div><span>持仓</span><b>{money(a.invested, currency)}</b></div><div><span>当日盈亏</span><b className={latestDaily && Number(latestDaily.dailyPnl) < 0 ? "loss" : "profit"}>{latestDaily ? `${Number(latestDaily.dailyPnl) >= 0 ? "+" : ""}${money(latestDaily.dailyPnl, currency)}` : "—"}</b></div></div>
+        <div className="dashboard-inline-stats"><div><span>净值</span><b>{money(a.equity, currency)}</b></div><div><span>现金</span><b>{money(a.cash, currency)}</b></div><div><span>持仓</span><b>{money(a.invested, currency)}</b></div><div><span>{ibkrPerformance?.usesLiveSnapshot ? "Flex 后净值变化" : "当日盈亏"}</span><b className={latestAccountChange?.lt(0) ? "loss" : "profit"}>{latestAccountChange ? `${latestAccountChange.gte(0) ? "+" : ""}${money(latestAccountChange, currency)}` : "—"}</b></div></div>
         {navSeries.length ? <><ResponsiveContainer width="100%" height={202}><AreaChart data={navSeries} margin={{ top: 12, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="dashboardNavFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5ea7ff" stopOpacity={0.3}/><stop offset="100%" stopColor="#5ea7ff" stopOpacity={0.02}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" interval={navSeries.length <= 12 ? 0 : "preserveStartEnd"} minTickGap={24} tickMargin={6}/><YAxis width={62} domain={["auto", "auto"]} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><Tooltip labelFormatter={(_, payload) => payload?.[0]?.payload?.date || ""} formatter={(value) => [money(String(value), currency), "账户净值"]}/><Area type="monotone" dataKey="nav" stroke="#5ea7ff" strokeWidth={2.2} fill="url(#dashboardNavFill)" dot={{ r: navSeries.length === 1 ? 4 : 2.5 }} activeDot={{ r: 4 }}/></AreaChart></ResponsiveContainer>{navSeries.length === 1 && <p className="chart-data-note">当前范围只有 1 个 IBKR 报告日；自动同步会逐日累积净值曲线。</p>}{navCoverage && <p className="chart-data-note">数据库当前最早报告日为 {flexDateKey(allDailyRows[0].reportDate)}，覆盖至 {flexDateKey(allDailyRows.at(-1)!.reportDate)}；若开户更早，请将 Flex Query Period 改为 Since Inception 后同步。周末和休市日不会补造数据点。</p>}{convertedNavRows.length > 0 && <p className="chart-data-note chart-conversion-note">{convertedNavRows.map((row) => flexDateKey(row.reportDate)).join("、")} 的 {convertedNavRows[0].convertedFromCurrency} 净值已按当日 Flex 汇率换算为 {currency} 后显示。</p>}</> : <div className="compact-chart-empty"><ChartNoAxesCombined/><span>{allDailyRows.length ? `${chartPeriodLabel}范围内没有净值数据` : "首次同步后生成净值曲线"}</span></div>}
       </Panel>
       <Panel title="账户结构" subtitle="当前快照 · 不受时间范围影响" className="allocation-chart-panel">
@@ -395,6 +411,7 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
       <Panel title="盈亏与交易成本" subtitle={ibkrPerformance ? `IBKR Change in NAV · ${accountPerformancePeriod}` : "交易记录估算 · 各项独立，不作相加"} className="pnl-driver-panel">
         <ResponsiveContainer width="100%" height={202}><BarChart data={pnlDrivers} layout="vertical" margin={{ top: 6, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={pnlDriverDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={62}/><ReferenceLine x={0} stroke="#64748b"/><Tooltip formatter={(value) => [money(String(value), currency), currency]}/><Bar dataKey="value" radius={[0,5,5,0]} barSize={22}>{pnlDrivers.map((row) => <Cell key={row.name} fill={row.value >= 0 ? "#41c7a5" : "#f06f7f"}/>) }<LabelList dataKey="value" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer>
         <div className="execution-quality-strip">{ibkrPerformance ? <><span><b>{money(ibkrPerformance.totalPnl, currency)}</b> IBKR 总盈亏</span><span><b>{money(accountCommissions, currency)}</b> 成交佣金</span><span><b>{ibkrPerformance.reportDays}</b> 个报告日</span></> : <><span><b>{state.executions.length}</b> 笔成交</span><span><b>{a.slippageCoverage}</b> 笔有 VWAP</span><span><b>{a.adverseFillCount}</b> 笔买贵</span><span><b>{money(a.cumulativeImprovementHkd, currency)}</b> 价格改善</span></>}</div>
+        {ibkrPerformance?.usesLiveSnapshot && <p className="chart-data-note">总盈亏已延伸到 IB Gateway 当前净值；当日资金流要等下一份 Flex 报告才能最终校准。</p>}
       </Panel>
     </section>
     <section className="dashboard-visual-grid dashboard-lower-row">
@@ -469,7 +486,7 @@ function TradingCalendar({ state, accountMode }: { state: AppState; accountMode:
   const [asOf] = useState(() => new Date());
   const detectedCurrency = detectAccountCurrency(state);
   const realRecords = useMemo(() => buildPerformanceRecords(state.trades, state.executions).filter((record) => !record.ambiguous), [state.trades, state.executions]);
-  const realDailyRows = useMemo(() => state.dailyAccountPerformance.filter((row) => row.currency === detectedCurrency && row.fromDate === row.toDate), [state.dailyAccountPerformance, detectedCurrency]);
+  const realDailyRows = useMemo(() => prepareAccountPerformanceRows(state.dailyAccountPerformance, detectedCurrency, state.executions, accountMode), [state.dailyAccountPerformance, state.executions, detectedCurrency, accountMode]);
   const [basis, setBasis] = useState<"account" | "trades">("account");
   const [currency, setCurrency] = useState<"USD" | "HKD">(() => supportedPerformanceCurrency(detectAccountCurrency(state)));
   const today = dateKeyInTimeZone(asOf);

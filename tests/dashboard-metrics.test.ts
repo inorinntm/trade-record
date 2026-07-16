@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { filterDashboardPeriod, normalizeDailyPerformanceCurrency, reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
+import { filterDashboardPeriod, normalizeDailyPerformanceCurrency, prepareAccountPerformanceRows, reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
 
 const row = (date: string, dailyPnl: number, commissions: number) => ({
   currency: "USD", reportDate: date, fromDate: date, toDate: date,
+  startingNav: 1000, endingNav: 1000 + dailyPnl, externalFlows: 0,
   dailyPnl, realized: dailyPnl, changeInUnrealized: 0, commissions,
   dividends: 0, interest: 0, fees: 0, fxTranslation: 0, other: 0,
 });
@@ -38,5 +39,24 @@ describe("dashboard account metrics", () => {
     expect(converted).toHaveLength(1);
     expect(converted[0]).toMatchObject({ currency: "USD", convertedFromCurrency: "HKD", conversionRate: 7.8397 });
     expect(Number(converted[0].endingNav)).toBeCloseTo(1276.3099, 3);
+  });
+
+  it("starts Paper performance after an unexplained account reset", () => {
+    const prepared = prepareAccountPerformanceRows([
+      { ...row("20260713", -123713.5, -1), startingNav: 127566.1, endingNav: 3852.6 },
+      { ...row("20260714", -5.44, -1), startingNav: 3852.6, endingNav: 3847.16 },
+      { ...row("20260715", 13.16, -1), startingNav: 3847.16, endingNav: 3860.32 },
+      { ...row("20260710", 48, -1), currency: "HKD", startingNav: 1_000_000, endingNav: 1_000_048 },
+    ], "USD", [], "paper");
+    expect(prepared.map((item) => item.reportDate)).toEqual(["20260714", "20260715"]);
+  });
+
+  it("extends the current continuous NAV result with a live Gateway snapshot", () => {
+    const summary = summarizeIbkrAccountPerformance([
+      { ...row("20260714", -5.44, -1), startingNav: 3852.617, endingNav: 3847.177 },
+      { ...row("20260715", 13.156, -1), startingNav: 3847.177, endingNav: 3860.333 },
+    ], "USD", { provider: "ibkr-live", currency: "USD", netLiquidation: 3809.88, reportDate: "20260716" });
+    expect(summary).toMatchObject({ usesLiveSnapshot: true, latestNav: "3809.88" });
+    expect(Number(summary?.totalPnl)).toBeCloseTo(-42.737, 3);
   });
 });

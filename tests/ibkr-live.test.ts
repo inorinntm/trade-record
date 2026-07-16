@@ -15,6 +15,17 @@ describe("IBKR live bridge normalization", () => {
     ])).toEqual([{ accountId: "DU123", currency: "USD", netLiquidation: "10025.5", cash: "2025.5", stock: "8000" }]);
   });
 
+  it("uses NetLiquidation currency instead of a foreign cash Currency row", () => {
+    expect(buildLiveAccountSnapshots([
+      { accountId: "DU123", tag: "Currency", value: "HKD", currency: "HKD" },
+      { accountId: "DU123", tag: "Currency", value: "USD", currency: "USD" },
+      { accountId: "DU123", tag: "NetLiquidation", value: "3809.88", currency: "USD" },
+      { accountId: "DU123", tag: "CashBalance", value: "30000", currency: "HKD" },
+      { accountId: "DU123", tag: "TotalCashValue", value: "-1121.71", currency: "USD" },
+      { accountId: "DU123", tag: "GrossPositionValue", value: "4906.68", currency: "USD" },
+    ])).toEqual([{ accountId: "DU123", currency: "USD", netLiquidation: "3809.88", cash: "-1121.71", stock: "4906.68" }]);
+  });
+
   it("keeps option local symbols distinct", () => {
     expect(liveInstrumentKey({ ticker: "AAPL", localSymbol: "AAPL  260821C00200000", securityType: "OPT" })).toBe("AAPL 260821C00200000");
   });

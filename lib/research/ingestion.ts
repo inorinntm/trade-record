@@ -449,7 +449,8 @@ async function archiveExistingSecNoise(d1: D1Database, companyId: string, now: s
     let tags: unknown = [];
     try { tags = JSON.parse(row.tags || "[]"); } catch { tags = []; }
     const formTags = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
-    const lowSignalForm = formTags.some((tag) => /^(?:(?:3|4|5)(?:\/A)?|424B[12378]|(?:SC |SCHEDULE )?13G(?:\/A)?)$/i.test(tag));
+    const lowSignalSecPattern = /^(?:(?:3|4|5)(?:\/A)?|424B[12378]|(?:SC |SCHEDULE )?13G(?:\/A)?)(?:\s|\u00b7|-|$)/i;
+    const lowSignalForm = formTags.some((tag) => lowSignalSecPattern.test(tag)) || lowSignalSecPattern.test(row.title.trim());
     const keys = [row.accessionNumber ? `accession:${row.accessionNumber}` : null, row.canonicalUrl ? `url:${row.canonicalUrl}` : null]
       .filter((key): key is string => Boolean(key));
     const duplicate = keys.some((key) => seen.has(key));

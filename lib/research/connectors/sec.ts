@@ -98,7 +98,7 @@ export function normalizeCik(value: string | number): string {
 export function isRelevantSecForm(value: string): boolean {
   const form = value.trim().toUpperCase().replace(/\s+/g, " ");
   const amendable = /\/A$/.test(form) ? form.slice(0, -2) : form;
-  if (["10-K", "10-Q", "8-K", "6-K", "20-F", "S-1", "S-3", "3", "4", "5"].includes(amendable)) return true;
+  if (["10-K", "10-Q", "8-K", "6-K", "20-F", "S-1", "S-3"].includes(amendable)) return true;
   if (/^424B\d*$/i.test(amendable)) return true;
   if (/^(?:SC |SCHEDULE )?13[DG]$/i.test(amendable)) return true;
   return amendable === "DEF 14A" || amendable === "DEF14A";

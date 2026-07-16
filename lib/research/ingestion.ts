@@ -1,6 +1,6 @@
 import { getD1, getFiles } from "../../db";
 import { ensureResearchDatabase } from "../../db/research-bootstrap";
-import { IrClient, isOfficialIrUrl } from "./connectors/ir";
+import { IrClient, isOfficialIrUrl, parseIrListingPage, type IrFeedResult } from "./connectors/ir";
 import {
   SEC_SUBMISSIONS_URL,
   SecClient,
@@ -85,6 +85,22 @@ const knownCompanyFeeds: Record<string, {
   cik?: string;
   feeds: Array<{ sourceId: string; sourceName: string; domain: string; connectorType: string; feedUrl: string }>;
 }> = {
+  AAPL: {
+    website: "https://www.apple.com/",
+    investorRelationsUrl: "https://investor.apple.com/investor-relations/",
+    cik: "0000320193",
+    feeds: [
+      { sourceId: "research-source-aapl-newsroom", sourceName: "Apple Newsroom", domain: "apple.com", connectorType: "IR_RSS", feedUrl: "https://www.apple.com/newsroom/rss-feed.rss" },
+    ],
+  },
+  JPM: {
+    website: "https://www.jpmorganchase.com/",
+    investorRelationsUrl: "https://www.jpmorganchase.com/ir",
+    cik: "0000019617",
+    feeds: [
+      { sourceId: "research-source-jpm-ir", sourceName: "JPMorganChase Investor Relations", domain: "jpmorganchase.com", connectorType: "IR_PAGE", feedUrl: "https://www.jpmorganchase.com/ir" },
+    ],
+  },
   NVDA: {
     website: "https://www.nvidia.com/",
     investorRelationsUrl: "https://investor.nvidia.com/",
@@ -139,16 +155,25 @@ async function applySecCooldown(d1: D1Database, now: string): Promise<void> {
 
 async function ensureKnownCompanyFeeds(d1: D1Database, company: CompanyRow, now: string): Promise<void> {
   const preset = knownCompanyFeeds[company.ticker.toUpperCase()];
-  if (!preset) return;
-  company.website ||= preset.website;
-  company.investor_relations_url ||= preset.investorRelationsUrl;
-  company.cik ||= preset.cik ?? null;
+  const website = preset?.website ?? company.website;
+  const investorRelationsUrl = preset?.investorRelationsUrl ?? company.investor_relations_url;
+  const feeds = preset?.feeds ?? (investorRelationsUrl ? [{
+    sourceId: `research-source-${safeSegment(company.ticker.toLowerCase())}-ir`,
+    sourceName: `${company.company_name} Investor Relations`,
+    domain: new URL(investorRelationsUrl).hostname,
+    connectorType: "IR_PAGE",
+    feedUrl: investorRelationsUrl,
+  }] : []);
+  if (!feeds.length) return;
+  company.website ||= website;
+  company.investor_relations_url ||= investorRelationsUrl;
+  company.cik ||= preset?.cik ?? null;
   const statements: D1PreparedStatement[] = [
     d1.prepare(`UPDATE research_companies SET website=COALESCE(website,?),investor_relations_url=COALESCE(investor_relations_url,?),
-      cik=COALESCE(cik,?),updated_at=? WHERE id=?`).bind(preset.website, preset.investorRelationsUrl, preset.cik ?? null, now, company.id),
+      cik=COALESCE(cik,?),updated_at=? WHERE id=?`).bind(website, investorRelationsUrl, preset?.cik ?? null, now, company.id),
   ];
   const sourceIds = new Set<string>();
-  for (const feed of preset.feeds) {
+  for (const feed of feeds) {
     if (!sourceIds.has(feed.sourceId)) {
       sourceIds.add(feed.sourceId);
       statements.push(d1.prepare(`INSERT OR IGNORE INTO research_sources
@@ -161,6 +186,11 @@ async function ensureKnownCompanyFeeds(d1: D1Database, company: CompanyRow, now:
       VALUES (?,?,?,?,?,30,1,0,?,?,?,NULL)`)
       .bind(`research-sub-${company.id}-${feed.connectorType.toLowerCase()}-${safeSegment(feed.feedUrl).slice(-48)}`,
         company.id, feed.sourceId, feed.connectorType, feed.feedUrl, now, now, now));
+    statements.push(
+      d1.prepare("UPDATE research_sources SET is_active=1,deleted_at=NULL,updated_at=? WHERE id=?").bind(now, feed.sourceId),
+      d1.prepare(`UPDATE research_feed_subscriptions SET source_id=?,is_enabled=1,deleted_at=NULL,next_poll_at=?,updated_at=?
+        WHERE company_id=? AND connector_type=? AND feed_url=?`).bind(feed.sourceId, now, now, company.id, feed.connectorType, feed.feedUrl),
+    );
   }
   await d1.batch(statements);
 }
@@ -409,12 +439,47 @@ async function existingExternalIds(d1: D1Database, sourceId: string): Promise<Se
   return new Set(rows.results.map((row) => row.external_id));
 }
 
+async function archiveExistingSecNoise(d1: D1Database, companyId: string, now: string): Promise<void> {
+  const rows = await d1.prepare(`SELECT id,title,accession_number AS accessionNumber,canonical_url AS canonicalUrl,tags,created_at AS createdAt
+    FROM research_documents WHERE company_id=? AND activity_kind='SEC_FILING' AND deleted_at IS NULL ORDER BY created_at,id`)
+    .bind(companyId).all<{ id: string; title: string; accessionNumber: string | null; canonicalUrl: string | null; tags: string; createdAt: string }>();
+  const seen = new Set<string>();
+  const archived: Array<{ id: string; title: string; reason: string }> = [];
+  for (const row of rows.results) {
+    let tags: unknown = [];
+    try { tags = JSON.parse(row.tags || "[]"); } catch { tags = []; }
+    const formTags = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
+    const routineOwnership = formTags.some((tag) => /^(?:3|4|5)(?:\/A)?$/i.test(tag));
+    const keys = [row.accessionNumber ? `accession:${row.accessionNumber}` : null, row.canonicalUrl ? `url:${row.canonicalUrl}` : null]
+      .filter((key): key is string => Boolean(key));
+    const duplicate = keys.some((key) => seen.has(key));
+    if (routineOwnership || duplicate) {
+      archived.push({ id: row.id, title: row.title, reason: routineOwnership ? "routine-ownership-form" : "duplicate-sec-document" });
+      continue;
+    }
+    keys.forEach((key) => seen.add(key));
+  }
+  for (let offset = 0; offset < archived.length; offset += 40) {
+    const statements: D1PreparedStatement[] = [];
+    for (const item of archived.slice(offset, offset + 40)) {
+      statements.push(
+        d1.prepare("UPDATE research_documents SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now, now, item.id),
+        d1.prepare(`INSERT INTO research_audit_logs
+          (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at) VALUES (?,?,?,?,?,?,'SYSTEM','sec-ingestion',?)`)
+          .bind(crypto.randomUUID(), "Document", item.id, "SOFT_DELETED_LOW_SIGNAL_SEC", JSON.stringify({ title: item.title }), JSON.stringify({ reason: item.reason }), now),
+      );
+    }
+    if (statements.length) await d1.batch(statements);
+  }
+}
+
 async function persistDocument(input: PersistedDocumentInput): Promise<"imported" | "duplicate"> {
   const d1 = getD1();
   const files = getFiles();
   const already = await d1.prepare(`SELECT id FROM research_documents
-    WHERE deleted_at IS NULL AND ((source_id=? AND external_id=?) OR (? IS NOT NULL AND accession_number=?)) LIMIT 1`)
-    .bind(input.sourceId, input.externalId, input.accessionNumber, input.accessionNumber).first<{ id: string }>();
+    WHERE deleted_at IS NULL AND ((source_id=? AND external_id=?) OR (? IS NOT NULL AND accession_number=?) OR
+      (company_id=? AND canonical_url=?)) LIMIT 1`)
+    .bind(input.sourceId, input.externalId, input.accessionNumber, input.accessionNumber, input.companyId, input.canonicalUrl).first<{ id: string }>();
   if (already) {
     await d1.prepare(`UPDATE research_documents SET title=?,author=COALESCE(?,author),summary=COALESCE(?,summary),
       event_at=COALESCE(?,event_at),event_end_at=COALESCE(?,event_end_at),activity_kind=?,date_confidence=?,
@@ -533,6 +598,7 @@ async function syncSec(company: CompanyRow, options: ResearchSyncOptions, shared
   const runId = await startRun(d1, subscription, "SEC", now);
 
   try {
+    await archiveExistingSecNoise(d1, company.id, now);
     const filings = await client.listCompanyFilings(cik);
     const existing = await existingExternalIds(d1, source.id);
     const candidates = filingsAfterSecCursor(filings, subscription.cursor);
@@ -549,7 +615,8 @@ async function syncSec(company: CompanyRow, options: ResearchSyncOptions, shared
         const rawObjectKey = `research-documents/sec/${cik}/${safeSegment(filing.accessionNumber)}/${fetched.rawContentHash}.${extensionFor(fetched.contentType)}`;
         const outcome = await persistDocument({
           companyId: company.id, sourceId: source.id, subscriptionId: subscription.id,
-          title: `${filing.form} - ${filing.primaryDocumentDescription || company.company_name}`,
+          title: [filing.form, filing.items ? `Items ${filing.items}` : null, filing.reportDate || filing.filingDate]
+            .filter(Boolean).join(" · "),
           url: filing.canonicalUrl, canonicalUrl: filing.canonicalUrl, author: "U.S. Securities and Exchange Commission",
           publishedAt: secPublishedAt(filing), summary: null, documentType: "FILING", sourceLevel: "A", isPrimarySource: true,
           eventAt: secPublishedAt(filing), eventEndAt: null, activityKind: "SEC_FILING", dateConfidence: "CONFIRMED",
@@ -602,9 +669,24 @@ async function syncIrSubscription(
       WHERE source_id=? AND deleted_at IS NULL AND (preview_image_url IS NULL OR
       (activity_kind='PRESENTATION' AND download_url IS NULL) OR
       (activity_kind LIKE 'MEDIA_%' AND access_mode='FULL_TEXT' AND canonical_url LIKE '%news.google.com%') OR title LIKE '%â%')`).bind(source.id).first<{ count: number }>();
-    const feed = await client.fetchFeed(subscription.feed_url, Number(needsMetadata?.count ?? 0) > 0
-      ? {}
-      : { etag: subscription.etag, lastModified: subscription.last_modified });
+    const feed: IrFeedResult = subscription.connector_type === "IR_PAGE"
+      ? await (async () => {
+          const page = await client.fetchDocument(subscription.feed_url);
+          return {
+            status: "ok" as const,
+            url: page.url,
+            contentType: page.contentType,
+            xml: page.body,
+            bytes: page.bytes,
+            snapshotHash: page.rawContentHash,
+            etag: page.etag,
+            lastModified: page.lastModified,
+            items: parseIrListingPage(page.body, page.url),
+          };
+        })()
+      : await client.fetchFeed(subscription.feed_url, Number(needsMetadata?.count ?? 0) > 0
+        ? {}
+        : { etag: subscription.etag, lastModified: subscription.last_modified });
     if (feed.status === "not-modified") {
       const result: ResearchSyncRunResult = {
         runId, subscriptionId: subscription.id, companyId: company.id, provider, status: "SUCCEEDED",
@@ -716,7 +798,7 @@ async function syncIrSubscription(
 async function syncFeedProvider(company: CompanyRow, options: ResearchSyncOptions, provider: "IR" | "MEDIA"): Promise<ResearchSyncRunResult[]> {
   const d1 = getD1();
   const connectorTypes = provider === "IR"
-    ? "'IR_RSS','IR_ATOM','IR_EVENT_RSS','IR_PRESENTATION_RSS'"
+    ? "'IR_RSS','IR_ATOM','IR_EVENT_RSS','IR_PRESENTATION_RSS','IR_PAGE'"
     : "'MEDIA_RSS','MEDIA_ATOM'";
   const subscriptions = await d1.prepare(`SELECT s.id,s.company_id,s.source_id,s.connector_type,s.feed_url,s.external_company_id,s.cursor,s.etag,s.last_modified,s.poll_interval_minutes,s.next_poll_at
     FROM research_feed_subscriptions s WHERE s.company_id=? AND s.connector_type IN (${connectorTypes})
@@ -755,7 +837,7 @@ export async function runResearchSync(input: ResearchSyncInput, options: Researc
     companies = [await getCompany(d1, input.companyId)];
   } else if (input.provider === "IR" || input.provider === "MEDIA") {
     const connectorTypes = input.provider === "IR"
-      ? "'IR_RSS','IR_ATOM','IR_EVENT_RSS','IR_PRESENTATION_RSS'"
+      ? "'IR_RSS','IR_ATOM','IR_EVENT_RSS','IR_PRESENTATION_RSS','IR_PAGE'"
       : "'MEDIA_RSS','MEDIA_ATOM'";
     const rows = await d1.prepare(`SELECT DISTINCT c.id,c.ticker,c.company_name,c.website,c.investor_relations_url,c.cik,c.archived_at
       FROM research_companies c JOIN research_feed_subscriptions s ON s.company_id=c.id

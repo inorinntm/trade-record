@@ -22,9 +22,10 @@ describe("SEC research connector", () => {
   });
 
   it("keeps the required filing families and builds canonical archive URLs", () => {
-    for (const form of ["10-K", "10-Q/A", "8-K", "6-K", "20-F", "S-1/A", "S-3", "424B5", "3", "4/A", "5", "SC 13D", "SC 13G/A", "DEF 14A"]) {
+    for (const form of ["10-K", "10-Q/A", "8-K", "6-K", "20-F", "S-1/A", "S-3", "424B5", "SC 13D", "SC 13G/A", "DEF 14A"]) {
       expect(isRelevantSecForm(form), form).toBe(true);
     }
+    for (const form of ["3", "4/A", "5"]) expect(isRelevantSecForm(form), form).toBe(false);
     expect(isRelevantSecForm("UPLOAD")).toBe(false);
     expect(buildSecArchiveUrl("0001045810", "0001045810-26-000123", "nvda-20260714.htm"))
       .toBe("https://www.sec.gov/Archives/edgar/data/1045810/000104581026000123/nvda-20260714.htm");

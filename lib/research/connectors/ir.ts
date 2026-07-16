@@ -233,6 +233,75 @@ export function parseIrFeed(xml: string, feedUrl: string): IrFeedItem[] {
   return items;
 }
 
+const IR_PAGE_RELEVANCE = /earnings|financial results|quarterly results|annual report|10-[kq]|investor day|company update|conference|presentation|webcast|transcript|shareholders?|press release|dividend|repurchase|buyback|stress test|capital raise|merger|acquisition|chief executive|chief financial|\bceo\b|\bcfo\b|guidance/i;
+const IR_PAGE_GENERIC_LABEL = /^(?:learn more|read more|view|view all|view document|view more|download|press release|document)$/i;
+const IR_PAGE_SECTION_LABEL = /^(?:quarterly earnings|press releases?|events?(?:\s*&\s*|\s+and\s+)presentations?|annual report(?:\s*&\s*proxy)?|investor relations)$/i;
+const IR_PAGE_DATE_LABEL = /^(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}/i;
+
+function nearbyTextNodes(html: string): string[] {
+  return [...html.matchAll(/>([^<>]{2,240})</g)]
+    .map((match) => normalizeExtractedText(decodeXml(match[1])))
+    .filter((value) => value.length >= 3 && !IR_PAGE_GENERIC_LABEL.test(value) && !IR_PAGE_DATE_LABEL.test(value));
+}
+
+function dateFromPageContext(value: string): string | null {
+  const monthDate = value.match(/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),\s+(\d{4})(?:\s+at\s+(\d{1,2}):(\d{2})\s*(AM|PM)(?:\s+([A-Z]{2,4}))?)?/i);
+  if (monthDate) {
+    const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const month = monthNames.indexOf(monthDate[1].slice(0, 3).toLowerCase());
+    const year = Number(monthDate[3]);
+    const day = Number(monthDate[2]);
+    let hour = Number(monthDate[4] ?? 0) % 12;
+    if ((monthDate[6] ?? "").toUpperCase() === "PM") hour += 12;
+    const minute = Number(monthDate[5] ?? 0);
+    const zone = (monthDate[7] ?? "").toUpperCase();
+    const daylight = month >= 2 && month <= 9;
+    const zoneOffset = zone === "ET" ? (daylight ? -4 : -5) : zone === "EST" ? -5 : zone === "EDT" ? -4 :
+      zone === "PT" ? (daylight ? -7 : -8) : zone === "PST" ? -8 : zone === "PDT" ? -7 : 0;
+    return new Date(Date.UTC(year, month, day, hour - zoneOffset, minute)).toISOString();
+  }
+  const isoDate = value.match(/\b20\d{2}-\d{2}-\d{2}\b/)?.[0];
+  return parseDate(isoDate ?? null);
+}
+
+/**
+ * Converts an official IR landing/listing page into feed-like items. Many
+ * issuers do not publish RSS, so one-click subscriptions use this bounded
+ * parser instead of falling back to SEC-only coverage.
+ */
+export function parseIrListingPage(html: string, pageUrl: string): IrFeedItem[] {
+  const seen = new Set<string>();
+  const items: IrFeedItem[] = [];
+  for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = match[1] ?? match[2] ?? "";
+    let url: string;
+    try { url = canonicalizeIrUrl(assertSafeIrUrl(href, pageUrl).toString()); } catch { continue; }
+    if (url === canonicalizeIrUrl(pageUrl) || seen.has(url)) continue;
+
+    const anchorLabel = normalizeExtractedText(extractHtmlText(match[3] ?? ""));
+    const index = match.index ?? 0;
+    const before = html.slice(Math.max(0, index - 700), index);
+    const after = html.slice(index + match[0].length, Math.min(html.length, index + match[0].length + 280));
+    const preceding = nearbyTextNodes(before).filter((value) => !IR_PAGE_SECTION_LABEL.test(value)).at(-1) ?? "";
+    const title = IR_PAGE_GENERIC_LABEL.test(anchorLabel) || anchorLabel.length < 4 ? preceding : anchorLabel;
+    const context = normalizeExtractedText(extractHtmlText(`${before.slice(-380)} ${match[0]} ${after}`));
+    const relevanceText = `${title} ${anchorLabel} ${href}`;
+    if (!title || IR_PAGE_SECTION_LABEL.test(title) || !IR_PAGE_RELEVANCE.test(relevanceText)) continue;
+
+    seen.add(url);
+    items.push({
+      externalId: `ir-page:${url}`,
+      title: title.slice(0, 240),
+      url,
+      publishedAt: dateFromPageContext(context),
+      author: null,
+      summary: context && context !== title ? context.slice(0, 600) : null,
+    });
+    if (items.length >= 80) break;
+  }
+  return items;
+}
+
 export class IrClient {
   private readonly userAgent: string;
   private readonly fetchImpl: FetchLike;

@@ -663,7 +663,6 @@ export async function POST(request: Request) {
       const existing = await one<{ id: string; ticker: string; companyName: string }>(d1,
         "SELECT id,ticker,company_name AS companyName FROM research_companies WHERE ticker=? AND archived_at IS NULL LIMIT 1",
         body.data.ticker);
-      if (existing) return ok({ ...existing, alreadySubscribed: true });
       const secUserAgent = runtime.SEC_USER_AGENT?.trim();
       if (!secUserAgent) throw new Error("SEC_USER_AGENT is required for automatic company matching.");
       const profile = await resolveCompanySubscriptionProfile({
@@ -671,7 +670,7 @@ export async function POST(request: Request) {
         secUserAgent,
         massiveApiKey: runtime.MASSIVE_API_KEY,
       });
-      const companyId = id();
+      const companyId = existing?.id ?? id();
       const mediaSourceId = `research-source-media-${companyId}`;
       const mediaSubscriptionId = `research-sub-media-${companyId}`;
       const mediaFeed = companyMediaDiscoveryFeed(profile);
@@ -679,44 +678,59 @@ export async function POST(request: Request) {
         d1.prepare(`INSERT INTO research_companies
           (id,ticker,company_name,legal_name,exchange,country,industry,description,website,investor_relations_url,cik,
            research_status,tags,created_at,updated_at,archived_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,'WATCHING',?,?,?,NULL)`)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,'WATCHING',?,?,?,NULL)
+          ON CONFLICT(id) DO UPDATE SET company_name=excluded.company_name,legal_name=excluded.legal_name,
+            exchange=COALESCE(excluded.exchange,research_companies.exchange),country=COALESCE(excluded.country,research_companies.country),
+            industry=COALESCE(excluded.industry,research_companies.industry),description=COALESCE(excluded.description,research_companies.description),
+            website=COALESCE(excluded.website,research_companies.website),
+            investor_relations_url=COALESCE(excluded.investor_relations_url,research_companies.investor_relations_url),
+            cik=COALESCE(excluded.cik,research_companies.cik),updated_at=excluded.updated_at,archived_at=NULL`)
           .bind(companyId, profile.ticker, profile.companyName, profile.legalName, profile.exchange, profile.country,
             profile.industry, profile.description, profile.website, profile.investorRelationsUrl, profile.cik,
             json(["live", "auto-subscribed"]), now, now),
-        d1.prepare(`INSERT INTO research_sources
+        d1.prepare(`INSERT OR IGNORE INTO research_sources
           (id,name,domain,source_type,credibility_level,default_reliability_score,notes,is_active,failed_link_count,created_at,updated_at,deleted_at)
           VALUES (?,?,?,'NEWS','C',65,'Automatic company-news discovery. The actual publisher determines evidence quality.',1,0,?,?,NULL)`)
           .bind(mediaSourceId, `Bing News · ${profile.ticker} discovery`, "bing.com", now, now),
-        d1.prepare(`INSERT INTO research_feed_subscriptions
+        d1.prepare(`INSERT OR IGNORE INTO research_feed_subscriptions
           (id,company_id,source_id,connector_type,feed_url,poll_interval_minutes,is_enabled,consecutive_failures,next_poll_at,created_at,updated_at,deleted_at)
           VALUES (?,?,?,'MEDIA_RSS',?,30,1,0,?,?,?,NULL)`)
           .bind(mediaSubscriptionId, companyId, mediaSourceId, mediaFeed, now, now, now),
-        d1.prepare(`INSERT INTO research_monitoring_checkpoints
+        d1.prepare("UPDATE research_sources SET is_active=1,deleted_at=NULL,updated_at=? WHERE id=?")
+          .bind(now, mediaSourceId),
+        d1.prepare(`UPDATE research_feed_subscriptions SET source_id=?,is_enabled=1,deleted_at=NULL,next_poll_at=?,updated_at=?
+          WHERE company_id=? AND connector_type='MEDIA_RSS' AND feed_url=?`)
+          .bind(mediaSourceId, now, now, companyId, mediaFeed),
+        d1.prepare(`INSERT OR IGNORE INTO research_monitoring_checkpoints
           (company_id,baseline_at,last_opened_at,last_reviewed_at,last_auto_sync_at,monitoring_status,created_at,updated_at)
           VALUES (?,?,NULL,NULL,NULL,'BUILDING',?,?)`).bind(companyId, now, now, now),
-        auditStatement(d1, "Company", companyId, "AUTO_SUBSCRIBED", null, {
+        auditStatement(d1, "Company", companyId, existing ? "AUTO_SUBSCRIPTION_REFRESHED" : "AUTO_SUBSCRIBED", null, {
           ticker: profile.ticker, companyName: profile.companyName, legalName: profile.legalName,
           cik: profile.cik, exchange: profile.exchange, website: profile.website,
-          investorRelationsUrl: profile.investorRelationsUrl, subscriptions: ["SEC", "MEDIA"],
+          investorRelationsUrl: profile.investorRelationsUrl, subscriptions: ["SEC", "IR", "MEDIA"],
         }, "SYSTEM"),
       ];
       if (profile.cik) {
-        subscriptionStatements.push(d1.prepare(`INSERT INTO research_company_external_ids
+        subscriptionStatements.push(d1.prepare(`INSERT OR IGNORE INTO research_company_external_ids
           (id,company_id,namespace,value,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?,?,NULL)`)
           .bind(`research-cik-${companyId}`, companyId, "CIK", profile.cik, now, now));
       }
       await d1.batch(subscriptionStatements);
       referenceDataFreshUntil = 0;
-      const [secSync, mediaSync] = await Promise.allSettled([
+      const [secSync, irSync, mediaSync] = await Promise.allSettled([
         runResearchSync({ provider: "SEC", companyId }, { secUserAgent, maxDocuments: 6 }),
+        runResearchSync({ provider: "IR", companyId }, { secUserAgent, irUserAgent: secUserAgent, maxDocuments: 12 }),
         runResearchSync({ provider: "MEDIA", companyId }, { secUserAgent, maxDocuments: 6 }),
       ]);
       const secRuns = secSync.status === "fulfilled" ? secSync.value.runs : [];
+      const irRuns = irSync.status === "fulfilled" ? irSync.value.runs : [];
       const mediaRuns = mediaSync.status === "fulfilled" ? mediaSync.value.runs : [];
       const subscriptionErrors = [
         ...(secSync.status === "rejected" ? [secSync.reason instanceof Error ? secSync.reason.message : String(secSync.reason)] : []),
+        ...(irSync.status === "rejected" ? [irSync.reason instanceof Error ? irSync.reason.message : String(irSync.reason)] : []),
         ...(mediaSync.status === "rejected" ? [mediaSync.reason instanceof Error ? mediaSync.reason.message : String(mediaSync.reason)] : []),
         ...secRuns.flatMap((run) => run.errors),
+        ...irRuns.flatMap((run) => run.errors),
         ...mediaRuns.flatMap((run) => run.errors),
       ].slice(0, 8);
       await d1.prepare(`UPDATE research_monitoring_checkpoints SET last_auto_sync_at=?,monitoring_status=?,updated_at=? WHERE company_id=?`)
@@ -724,9 +738,10 @@ export async function POST(request: Request) {
       return ok({
         id: companyId,
         ...profile,
-        alreadySubscribed: false,
+        alreadySubscribed: Boolean(existing),
         sync: {
           secImported: secRuns.reduce((sum, run) => sum + run.importedCount, 0),
+          irImported: irRuns.reduce((sum, run) => sum + run.importedCount, 0),
           mediaImported: mediaRuns.reduce((sum, run) => sum + run.importedCount, 0),
           errors: subscriptionErrors,
         },

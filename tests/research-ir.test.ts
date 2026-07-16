@@ -4,11 +4,32 @@ import {
   assertSafeIrUrl,
   isOfficialIrUrl,
   parseIrFeed,
+  parseIrListingPage,
 } from "../lib/research/connectors/ir";
 import { classifyFeedDocument } from "../lib/research/activity-classification";
 import { detectFutureActivity } from "../lib/research/future-activity-detection";
 
 describe("IR RSS/Atom connector", () => {
+  it("extracts material documents and dated events from an official IR page", () => {
+    const items = parseIrListingPage(`
+      <section><h2>Quarterly Earnings</h2>
+        <div><span>2Q26 Earnings Press Release</span><a href="/documents/2q26-earnings.pdf">View document</a></div>
+        <div><span>2Q26 Earnings Transcript</span><a href="/documents/2q26-transcript.pdf">View document</a></div>
+      </section>
+      <section><h2>Events &amp; Presentations</h2>
+        <div><span>Third-Quarter 2026 Earnings Conference Call</span><time>Oct 13, 2026 at 8:30 AM ET</time><a href="/events/q3-2026">Press release</a></div>
+      </section>
+      <footer><a href="/privacy">Privacy</a></footer>
+    `, "https://www.example.com/ir");
+    expect(items).toHaveLength(3);
+    expect(items.map((item) => item.title)).toEqual([
+      "2Q26 Earnings Press Release",
+      "2Q26 Earnings Transcript",
+      "Third-Quarter 2026 Earnings Conference Call",
+    ]);
+    expect(items[2].publishedAt).toBe("2026-10-13T12:30:00.000Z");
+  });
+
   it("parses RSS, preserves GUID identity and canonicalizes tracking URLs", () => {
     const rss = `<?xml version="1.0"?><rss version="2.0"><channel>
       <item><guid isPermaLink="false">release-42</guid><title><![CDATA[Quarterly results &amp; outlook]]></title>

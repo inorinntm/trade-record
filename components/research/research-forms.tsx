@@ -58,7 +58,7 @@ export function ResearchFormModal({
       if (kind === "company") {
         await mutate("subscribeCompany", {
           ticker: textValue(form, "ticker").toUpperCase(),
-        }, "公司已自动识别并订阅；SEC 与媒体材料已开始同步");
+        }, "公司已自动识别并订阅；官方信息、核心披露与媒体材料已开始同步");
       }
       if (kind === "source") {
         await mutate("createSource", {
@@ -225,7 +225,7 @@ export function ResearchFormModal({
           </>}
           {kind === "feed" && <>
             <div className="research-form-grid"><label>公司<select name="companyId" required defaultValue={initialCompanyId || ""}><option value="" disabled>选择公司</option>{companies.map((company) => <option key={company.id} value={company.id}>{company.ticker} · {companyLabel(company)}</option>)}</select></label><label>来源（可选）<select name="sourceId" defaultValue=""><option value="">公司 IR</option>{sources.map((source) => <option key={source.id} value={source.id}>{source.credibilityLevel || "?"} · {source.name}</option>)}</select></label></div>
-            <label>Feed 类型<select name="feedType" defaultValue="IR_RSS"><option value="IR_EVENT_RSS">公司 Event RSS</option><option value="IR_PRESENTATION_RSS">公司 Presentation RSS</option><option value="IR_RSS">公司 IR RSS</option><option value="IR_ATOM">公司 IR Atom</option><option value="MEDIA_RSS">媒体 RSS</option><option value="MEDIA_ATOM">媒体 Atom</option></select></label>
+            <label>Feed 类型<select name="feedType" defaultValue="IR_RSS"><option value="IR_EVENT_RSS">公司 Event RSS</option><option value="IR_PRESENTATION_RSS">公司 Presentation RSS</option><option value="IR_RSS">公司 IR RSS</option><option value="IR_ATOM">公司 IR Atom</option><option value="IR_PAGE">公司 IR 页面</option><option value="MEDIA_RSS">媒体 RSS</option><option value="MEDIA_ATOM">媒体 Atom</option></select></label>
             <label>RSS / Atom Feed URL<input name="feedUrl" type="url" required placeholder="https://investors.example.com/rss/news.xml"/></label>
           </>}
           {kind === "scenario" && <>

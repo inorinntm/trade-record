@@ -84,7 +84,7 @@ export const researchFeedSubscriptions = sqliteTable("research_feed_subscription
   companyId: text("company_id").notNull().references(() => researchCompanies.id, { onDelete: "cascade" }),
   sourceId: text("source_id").notNull().references(() => researchSources.id, { onDelete: "restrict" }),
   connectorType: text("connector_type", {
-    enum: ["SEC_SUBMISSIONS", "SEC_RSS", "IR_RSS", "IR_ATOM", "IR_EVENT_RSS", "IR_PRESENTATION_RSS", "MEDIA_RSS", "MEDIA_ATOM", "MANUAL_URL", "OTHER"],
+    enum: ["SEC_SUBMISSIONS", "SEC_RSS", "IR_RSS", "IR_ATOM", "IR_EVENT_RSS", "IR_PRESENTATION_RSS", "IR_PAGE", "MEDIA_RSS", "MEDIA_ATOM", "MANUAL_URL", "OTHER"],
   }).notNull(),
   feedUrl: text("feed_url").notNull(),
   externalCompanyId: text("external_company_id"),

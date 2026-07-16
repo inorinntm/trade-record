@@ -1,4 +1,4 @@
-import { SecClient, type FetchLike } from "./connectors/sec";
+import { extractHtmlText, SecClient, type FetchLike } from "./connectors/sec";
 
 export type CompanySubscriptionProfile = {
   ticker: string;
@@ -25,6 +25,14 @@ type MassiveTickerResult = {
 };
 
 const knownOfficialProfiles: Record<string, Pick<CompanySubscriptionProfile, "website" | "investorRelationsUrl">> = {
+  AAPL: {
+    website: "https://www.apple.com/",
+    investorRelationsUrl: "https://investor.apple.com/investor-relations/",
+  },
+  JPM: {
+    website: "https://www.jpmorganchase.com/",
+    investorRelationsUrl: "https://www.jpmorganchase.com/ir",
+  },
   MSFT: {
     website: "https://www.microsoft.com/",
     investorRelationsUrl: "https://www.microsoft.com/en-us/investor/default",
@@ -34,6 +42,47 @@ const knownOfficialProfiles: Record<string, Pick<CompanySubscriptionProfile, "we
     investorRelationsUrl: "https://investor.nvidia.com/",
   },
 };
+
+function registrableHost(hostname: string): string {
+  return hostname.toLowerCase().split(".").slice(-2).join(".");
+}
+
+export function discoverInvestorRelationsUrl(html: string, website: string): string | null {
+  const websiteUrl = new URL(website);
+  const websiteBase = registrableHost(websiteUrl.hostname);
+  const candidates: Array<{ url: string; score: number }> = [];
+  for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = match[1] ?? match[2] ?? "";
+    const label = extractHtmlText(match[3] ?? "");
+    let url: URL;
+    try { url = new URL(href, websiteUrl); } catch { continue; }
+    if (url.protocol !== "https:" || registrableHost(url.hostname) !== websiteBase) continue;
+    const signal = `${label} ${url.hostname} ${url.pathname}`.toLowerCase();
+    const score = (/investor relations/.test(signal) ? 120 : 0) +
+      (/(?:^|[\/_-])investors?(?:[\/_-]|$)/.test(url.pathname.toLowerCase()) ? 75 : 0) +
+      (/(?:^|\.)investor\./.test(url.hostname.toLowerCase()) ? 65 : 0) +
+      (/\/(?:ir)(?:\/|$)/i.test(url.pathname) ? 45 : 0) -
+      (/privacy|career|support|contact/.test(signal) ? 80 : 0);
+    if (score < 45) continue;
+    url.hash = "";
+    candidates.push({ url: url.toString(), score });
+  }
+  return candidates.sort((left, right) => right.score - left.score)[0]?.url ?? null;
+}
+
+async function discoverInvestorRelationsFromWebsite(website: string | null, fetchImpl: FetchLike): Promise<string | null> {
+  if (!website) return null;
+  try {
+    const response = await fetchImpl(website, {
+      headers: { accept: "text/html,application/xhtml+xml", "user-agent": "Trade Record Research/1.0" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok || !/html/i.test(response.headers.get("content-type") ?? "text/html")) return null;
+    return discoverInvestorRelationsUrl(await response.text(), website);
+  } catch {
+    return null;
+  }
+}
 
 function optionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -92,6 +141,8 @@ export async function resolveCompanySubscriptionProfile(input: {
     throw new Error(`Could not resolve ${ticker} from SEC or the configured market reference provider.`);
   }
   const known = knownOfficialProfiles[ticker];
+  const website = known?.website ?? marketProfile.website ?? null;
+  const investorRelationsUrl = known?.investorRelationsUrl ?? await discoverInvestorRelationsFromWebsite(website, fetchImpl);
   return {
     ticker: secIdentity?.ticker ?? marketProfile.ticker ?? ticker,
     companyName: marketProfile.companyName ?? secIdentity?.name ?? ticker,
@@ -101,8 +152,8 @@ export async function resolveCompanySubscriptionProfile(input: {
     country: marketProfile.country ?? "United States",
     industry: marketProfile.industry ?? null,
     description: marketProfile.description ?? null,
-    website: known?.website ?? marketProfile.website ?? null,
-    investorRelationsUrl: known?.investorRelationsUrl ?? null,
+    website,
+    investorRelationsUrl,
   };
 }
 

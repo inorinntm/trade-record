@@ -9,6 +9,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   Legend,
   Line,
   LineChart,
@@ -333,7 +334,21 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
 
 function ResearchLoading() { return <div className="research-loading"><div/><div/><div/><div className="research-loading-wide"/></div>; }
 
+function inboxDocument(item: ResearchInboxItem, data: ResearchPayload): ResearchDocument | undefined {
+  const claimDocumentId = item.claimId ? data.claims.find((claim) => claim.id === item.claimId)?.documentId : null;
+  const relation = item.claimRelationId ? data.claimRelations.find((candidate) => candidate.id === item.claimRelationId) : null;
+  const relationDocumentId = relation
+    ? data.claims.find((claim) => claim.id === relation.sourceClaimId)?.documentId || data.claims.find((claim) => claim.id === relation.targetClaimId)?.documentId
+    : null;
+  const catalystDocumentId = item.catalystId ? data.catalysts.find((catalyst) => catalyst.id === item.catalystId)?.relatedDocumentId : null;
+  const riskClaimId = item.riskId ? data.risks.find((risk) => risk.id === item.riskId)?.supportingClaimId : null;
+  const riskDocumentId = riskClaimId ? data.claims.find((claim) => claim.id === riskClaimId)?.documentId : null;
+  const documentId = item.documentId || claimDocumentId || relationDocumentId || catalystDocumentId || riskDocumentId;
+  return documentId ? data.documents.find((document) => document.id === documentId) : undefined;
+}
+
 function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; setForm: (form: ResearchFormKind) => void; mutate: ResearchMutation }) {
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
   const formalClaims = data.claims.filter(isFormalResearchClaim);
   const materialClaims = formalClaims.filter((claim) => claim.materiality === "CRITICAL" || claim.materiality === "HIGH");
   const upcoming = [...data.catalysts].filter((item) => !item.status || ["UPCOMING", "UNKNOWN"].includes(item.status)).sort((a, b) => String(a.expectedDate || "9999").localeCompare(String(b.expectedDate || "9999"))).slice(0, 6);
@@ -348,7 +363,7 @@ function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; s
     <section className="research-metric-grid"><ResearchMetric label="订阅公司" value={data.companies.length} hint="持续监控官方披露与重要新闻" icon={<Building2/>}/><ResearchMetric label="未读变化" value={data.inboxItems.filter((item) => item.status === "UNREAD").length} hint="只统计研究基线之后的新增内容" icon={<BellRing/>}/><ResearchMetric label="必须处理" value={data.inboxItems.filter((item) => item.status === "UNREAD" && item.requiresAction).length} hint={`${criticalItems.length} 条 Critical`} icon={<ShieldAlert/>}/><ResearchMetric label="AI 已整理" value={aiPublished} hint="摘要与 Claims 直接可见" icon={<MessageSquareQuote/>}/></section>
     <section className="research-dashboard-grid">
       <ResearchPanel title="Research Inbox" subtitle={inboxItems.length ? `${inboxItems.length} 条未读变化 · 按重要性排序` : "系统只推送可能改变基本面判断的信息"} className="research-panel-wide">
-        {inboxItems.length ? <div className="research-change-list">{inboxItems.map((item) => <article key={item.id}><span className={`research-change-icon research-material-${item.severity.toLowerCase()}`}><Activity size={15}/></span><div><b>{item.title}</b><p>{item.reason}</p><small>{companyFor(item.companyId, data.companies)?.ticker || "—"} · {dateText(item.eventAt, true)}</small></div><button type="button" className="research-inline-action" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "已读"}</button></article>)}</div> : <ResearchEmpty icon={<BellRing/>} title="没有未读的重要变化" text="系统仍会在后台检查；促销、社区活动等低影响内容不会进入 Inbox。"/>}
+        {inboxItems.length ? <div className="research-change-list">{inboxItems.map((item) => { const document = inboxDocument(item, data); return <article key={item.id}><span className={`research-change-icon research-material-${item.severity.toLowerCase()}`}><Activity size={15}/></span><div><b>{item.title}</b><p>{item.reason}</p><small>{companyFor(item.companyId, data.companies)?.ticker || "—"} · {dateText(item.eventAt, true)}</small></div><div className="research-change-actions">{document && <button type="button" className="research-inline-action research-inline-source" onClick={() => setSelectedDocumentId(document.id)}><FileText size={13}/>查看原文</button>}<button type="button" className="research-inline-action" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "已读"}</button></div></article>; })}</div> : <ResearchEmpty icon={<BellRing/>} title="没有未读的重要变化" text="系统仍会在后台检查；促销、社区活动等低影响内容不会进入 Inbox。"/>}
         {inboxItems.length > 0 && <Link className="research-panel-link" href="/research/inbox">查看完整 Research Inbox <ChevronRight size={14}/></Link>}
       </ResearchPanel>
       <ResearchPanel title="直接整理，按需删除" subtitle="不再逐条确认 AI 结果"><div className="research-task-mini-list"><Link href="/research/documents"><span className="research-priority-dot"/><div><b>原文、摘要与 Key Points</b><small>点开 Activity 即可一起查看</small></div><ChevronRight size={15}/></Link><Link href="/research/claims"><span className="research-priority-dot"/><div><b>集中清理 Claims</b><small>按公司分类浏览，删除无用内容</small></div><ChevronRight size={15}/></Link></div></ResearchPanel>
@@ -356,24 +371,27 @@ function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; s
       <ResearchPanel title="Upcoming Catalysts" subtitle="业务事件，不包含价格触发条件"><div className="research-catalyst-list">{upcoming.map((item) => <article key={item.id}><CalendarDays size={16}/><div><b>{item.title}</b><small>{companyFor(item.companyId, data.companies)?.ticker || "—"} · {item.catalystType || "OTHER"}</small></div><time>{dateText(item.expectedDate, true)}</time></article>)}{!upcoming.length && <ResearchEmpty icon={<CalendarDays/>} title="暂无未来 Catalyst" text="公司事件与监管节点会按时间显示。"/>}</div></ResearchPanel>
       <ResearchPanel title="Source Health" subtitle="关注缺失原始来源与同步失败"><SourceHealth data={data}/></ResearchPanel>
     </section>
+    {selectedDocumentId && <ActivityDetailDrawer documentId={selectedDocumentId} mutate={mutate} onClose={() => setSelectedDocumentId(null)}/>}
   </div>;
 }
 
 function ResearchInboxView({ data, mutate }: { data: ResearchPayload; mutate: ResearchMutation }) {
   const [severity, setSeverity] = useState<"ALL" | Materiality>("ALL");
   const [companyId, setCompanyId] = useState("ALL");
+  const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
   const visibleItems = data.inboxItems.filter((item) => item.status === "UNREAD" &&
     (severity === "ALL" || item.severity === severity) && (companyId === "ALL" || item.companyId === companyId));
   const actionItems = visibleItems.filter((item) => item.requiresAction || item.severity === "CRITICAL");
   const reviewItems = visibleItems.filter((item) => !item.requiresAction && item.severity !== "CRITICAL");
   const renderItems = (items: ResearchInboxItem[], empty: string) => items.length ? <div className="research-inbox-list">{items.map((item) => {
     const company = companyFor(item.companyId, data.companies);
+    const document = inboxDocument(item, data);
     return <article key={item.id} className={`research-inbox-card research-inbox-${item.severity.toLowerCase()}`}>
       <header><div><span className={`research-pill research-material-${item.severity.toLowerCase()}`}>{item.severity}</span><span className="research-pill">{item.itemType.replaceAll("_", " ")}</span></div><time>{dateText(item.eventAt)}</time></header>
       <h3>{item.title}</h3>
       {item.summary && <p>{item.summary}</p>}
       <div className="research-inbox-reason"><ShieldCheck size={15}/><span>{item.reason}</span></div>
-      <footer><Link href={`/research/companies/${item.companyId}`}>{company?.ticker || "公司研究"} <ChevronRight size={14}/></Link><button type="button" className="research-button research-button-primary" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "标为已读"}</button></footer>
+      <footer><Link href={`/research/companies/${item.companyId}`}>{company?.ticker || "公司研究"} <ChevronRight size={14}/></Link><div className="research-inbox-source-actions">{document && <button type="button" className="research-button research-button-quiet" onClick={() => setSelectedDocumentId(document.id)}><FileText size={14}/>查看保存原文</button>}{document?.url && <a className="research-button research-button-quiet" href={document.url} target="_blank" rel="noreferrer">外部原始链接 <ExternalLink size={13}/></a>}<button type="button" className="research-button research-button-primary" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "标为已读"}</button></div></footer>
     </article>;
   })}</div> : <ResearchEmpty icon={<Check/>} title={empty} text="新的高影响披露、纠正、冲突、风险与临近事件会自动进入这里。"/>;
   return <div className="research-page-stack">
@@ -381,6 +399,7 @@ function ResearchInboxView({ data, mutate }: { data: ResearchPayload; mutate: Re
     <div className="research-filterbar"><select value={companyId} onChange={(event) => setCompanyId(event.target.value)}><option value="ALL">全部公司</option>{data.companies.map((company) => <option value={company.id} key={company.id}>{company.ticker} · {companyLabel(company)}</option>)}</select><select value={severity} onChange={(event) => setSeverity(event.target.value as "ALL" | Materiality)}><option value="ALL">全部重要性</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><span>{visibleItems.length} 条未读</span></div>
     <section className="research-inbox-section"><header><div><ShieldAlert/><span><b>必须处理</b><small>财报、破坏性事件、纠正、冲突与数据源故障</small></span></div><em>{actionItems.length}</em></header>{renderItems(actionItems, "没有必须处理的变化")}</section>
     <section className="research-inbox-section"><header><div><BookOpenCheck/><span><b>下次复查</b><small>值得阅读，但不需要立即中断当前工作</small></span></div><em>{reviewItems.length}</em></header>{renderItems(reviewItems, "没有等待复查的变化")}</section>
+    {selectedDocumentId && <ActivityDetailDrawer documentId={selectedDocumentId} mutate={mutate} onClose={() => setSelectedDocumentId(null)}/>}
   </div>;
 }
 
@@ -519,6 +538,77 @@ function percentFinancialValue(value: number | null): string {
   return value === null ? "—" : `${value >= 0 ? "+" : ""}${(value * 100).toFixed(1)}%`;
 }
 
+type FinancialChartScale = { divisor: number; suffix: "T" | "B" | "M" | "K" | ""; digits: number };
+type FinancialChartLabelProps = {
+  x?: number | string;
+  y?: number | string;
+  width?: number | string;
+  height?: number | string;
+  value?: number | string | null;
+  suffix?: string;
+  digits?: number;
+  offsetY?: number;
+};
+
+function financialChartScale(values: Array<number | null>): FinancialChartScale {
+  const maximum = Math.max(0, ...values.filter((value): value is number => value !== null && Number.isFinite(value)).map(Math.abs));
+  const [divisor, suffix] = maximum >= 1_000_000_000_000 ? [1_000_000_000_000, "T"] as const
+    : maximum >= 1_000_000_000 ? [1_000_000_000, "B"] as const
+      : maximum >= 1_000_000 ? [1_000_000, "M"] as const
+        : maximum >= 1_000 ? [1_000, "K"] as const : [1, ""] as const;
+  const scaledMaximum = maximum / divisor;
+  return { divisor, suffix, digits: scaledMaximum < 10 ? 2 : scaledMaximum < 100 ? 1 : 0 };
+}
+
+function financialChartDomain(values: Array<number | null>, includeZero: boolean): [number, number] {
+  const finite = values.filter((value): value is number => value !== null && Number.isFinite(value));
+  if (!finite.length) return [-1, 1];
+  let minimum = Math.min(...finite);
+  let maximum = Math.max(...finite);
+  if (includeZero) {
+    minimum = Math.min(0, minimum);
+    maximum = Math.max(0, maximum);
+  }
+  const centerMagnitude = Math.max(Math.abs(minimum), Math.abs(maximum), 1);
+  const span = Math.max(maximum - minimum, centerMagnitude * 0.08, 0.1);
+  const padding = span * 0.16;
+  const lower = includeZero && minimum === 0 ? 0 : minimum - padding;
+  const upper = includeZero && maximum === 0 ? 0 : maximum + padding;
+  return [lower, upper];
+}
+
+function financialPointLabel({ x, y, value, suffix = "", digits = 1, offsetY = -9 }: FinancialChartLabelProps) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return null;
+  return <text className="chart-value-label" x={Number(x || 0)} y={Number(y || 0) + offsetY} textAnchor="middle">{Number(value).toLocaleString("zh-CN", { maximumFractionDigits: digits })}{suffix}</text>;
+}
+
+function FinancialPointLabel(props: FinancialChartLabelProps) {
+  return financialPointLabel(props);
+}
+
+function FinancialBarLabel({ x, y, width, height, value, suffix = "", digits = 1 }: FinancialChartLabelProps) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return null;
+  const numeric = Number(value);
+  const barY = Number(y || 0);
+  const barHeight = Number(height || 0);
+  return <text className="chart-value-label" x={Number(x || 0) + Number(width || 0) / 2} y={numeric >= 0 ? barY - 8 : barY + barHeight + 14} textAnchor="middle">{numeric.toLocaleString("zh-CN", { maximumFractionDigits: digits })}{suffix}</text>;
+}
+
+function shouldUseSymLog(values: Array<number | null>): boolean {
+  const magnitudes = values.filter((value): value is number => value !== null && Number.isFinite(value) && value !== 0).map((value) => Math.abs(value)).sort((a, b) => a - b);
+  if (magnitudes.length < 4) return false;
+  const median = magnitudes[Math.floor(magnitudes.length / 2)];
+  return median > 0 && magnitudes.at(-1)! / median >= 20;
+}
+
+function financialSymLogDomain(values: Array<number | null>): [number, number] {
+  const finite = values.filter((value): value is number => value !== null && Number.isFinite(value));
+  if (!finite.length) return [-1, 1];
+  const minimum = Math.min(...finite);
+  const maximum = Math.max(...finite);
+  return [minimum < 0 ? minimum * 1.12 : minimum * 0.88, maximum > 0 ? maximum * 1.12 : maximum * 0.88];
+}
+
 function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId: string }) {
   const company = data.companies.find((item) => item.id === companyId);
   const [payload, setPayload] = useState<FinancialsApiPayload | null>(null);
@@ -587,16 +677,23 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
   const financials = payload.financials;
   const latest = financials.periods[0];
   const selected = financials.periods.slice(0, periodCount).reverse();
+  const revenueScale = financialChartScale(selected.map((period) => period.revenue));
+  const cashScale = financialChartScale(selected.flatMap((period) => [period.netIncome, period.freeCashFlow]));
   const chartData = selected.map((period) => ({
     label: `${period.fiscalYear} ${period.fiscalQuarter}`,
     date: period.date,
-    revenue: period.revenue === null ? null : period.revenue / 1_000_000_000,
-    netIncome: period.netIncome === null ? null : period.netIncome / 1_000_000_000,
-    freeCashFlow: period.freeCashFlow === null ? null : period.freeCashFlow / 1_000_000_000,
+    revenue: period.revenue === null ? null : period.revenue / revenueScale.divisor,
+    netIncome: period.netIncome === null ? null : period.netIncome / cashScale.divisor,
+    freeCashFlow: period.freeCashFlow === null ? null : period.freeCashFlow / cashScale.divisor,
     grossMargin: period.grossMargin === null ? null : period.grossMargin * 100,
     operatingMargin: period.operatingMargin === null ? null : period.operatingMargin * 100,
     profitMargin: period.profitMargin === null ? null : period.profitMargin * 100,
   }));
+  const revenueDomain = financialChartDomain(chartData.map((period) => period.revenue), false);
+  const cashDomain = financialChartDomain(chartData.flatMap((period) => [period.netIncome, period.freeCashFlow]), true);
+  const marginValues = chartData.flatMap((period) => [period.grossMargin, period.operatingMargin, period.profitMargin]);
+  const marginUsesSymLog = shouldUseSymLog(marginValues);
+  const marginDomain = marginUsesSymLog ? financialSymLogDomain(marginValues) : financialChartDomain(marginValues, false);
   const kpis = [
     { label: "营收", value: compactFinancialValue(latest.revenue, financials.currency), change: percentFinancialValue(latest.revenueGrowth) + " YoY" },
     { label: "净利润", value: compactFinancialValue(latest.netIncome, financials.currency), change: latest.profitMargin === null ? "净利率 —" : `净利率 ${(latest.profitMargin * 100).toFixed(1)}%` },
@@ -613,11 +710,11 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
       <article className={`research-financials-rating research-financials-grade-${financials.rating.grade.toLowerCase()}`}><header><span>FINANCIAL PERFORMANCE</span><small>规则评级</small></header><div><strong>{financials.rating.grade}</strong><span><b>{financials.rating.label}</b><small>{financials.rating.score} / 100</small></span></div><ul>{financials.rating.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul><footer>{financials.rating.methodology}</footer></article>
       <article className="research-financials-ai"><header><div><span>AI ANALYSIS</span><h3>{payload.aiAnalysis?.headline || "财务趋势解读"}</h3></div>{analyzing ? <em><RefreshCw className="research-spin"/>AI 分析中</em> : payload.aiAnalysis ? <em className="ready"><CheckCircle2/>已缓存</em> : <button disabled={!payload.aiConfigured} onClick={() => void requestAiAnalysis(false)}>生成分析</button>}</header>{analyzing && <div className="research-translation-progress"><div><span>正在比较最近 8 个季度</span><b>请稍候</b></div><div className="research-translation-progress-track"><i style={{ width: "64%" }}/></div></div>}{aiError && !analyzing && <div className="research-financials-ai-error"><AlertTriangle/><span><b>AI 解读暂时没有生成</b><small>{aiError}</small></span><button onClick={() => void requestAiAnalysis(true)}>重试</button></div>}{payload.aiAnalysis ? <><p>{payload.aiAnalysis.summary}</p><div className="research-financials-ai-points">{payload.aiAnalysis.keyPoints.map((point) => <span key={point}><CheckCircle2/>{point}</span>)}{payload.aiAnalysis.watchItems.map((point) => <span className="watch" key={point}><AlertTriangle/>{point}</span>)}</div><footer><span>{payload.aiAnalysis.trend.replaceAll("_", " ")}</span><button onClick={() => void requestAiAnalysis(true)}>重新生成</button></footer></> : !analyzing && !aiError && <div className="research-financials-ai-empty">{payload.aiConfigured ? "页面会自动生成一次并缓存；刷新数据不会重复收费。" : "AI 未配置，结构化数据和规则评级仍可完整使用。"}</div>}</article>
     </section>
-    <section className="research-financials-chart-head"><div><h3>季度趋势</h3><p>统一按财季排序；鼠标悬停查看具体数值。</p></div><div className="research-segmented">{([8, 12, 20] as const).map((count) => <button key={count} className={periodCount === count ? "active" : ""} onClick={() => setPeriodCount(count)}>{count}Q</button>)}</div></section>
+    <section className="research-financials-chart-head"><div><h3>季度趋势</h3><p>每个数据点都直接标注具体数值；Y 轴和单位按当前公司、当前区间自动调整。</p></div><div className="research-segmented">{([8, 12, 20] as const).map((count) => <button key={count} className={periodCount === count ? "active" : ""} onClick={() => setPeriodCount(count)}>{count}Q</button>)}</div></section>
     <section className="research-financials-charts">
-      <article><header><div><span>GROWTH</span><h3>营收规模</h3></div><small>{financials.currency} · Billion</small></header><ResponsiveContainer width="100%" height={260}><AreaChart data={chartData} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="financialRevenueFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5ea7ff" stopOpacity={0.34}/><stop offset="100%" stopColor="#5ea7ff" stopOpacity={0.03}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={52}/><Tooltip formatter={(value) => [`${financials.currency} ${Number(value).toFixed(1)}B`, "营收"]}/><Area dataKey="revenue" name="营收" type="monotone" stroke="#5ea7ff" strokeWidth={2.4} fill="url(#financialRevenueFill)" dot={{ r: 2.5 }}/></AreaChart></ResponsiveContainer></article>
-      <article><header><div><span>PROFITABILITY</span><h3>利润率趋势</h3></div><small>%</small></header><ResponsiveContainer width="100%" height={260}><LineChart data={chartData} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={48}/><Tooltip formatter={(value, name) => [`${Number(value).toFixed(1)}%`, String(name)]}/><Legend/><Line dataKey="grossMargin" name="毛利率" stroke="#5ea7ff" strokeWidth={2} dot={false}/><Line dataKey="operatingMargin" name="营业利润率" stroke="#5eead4" strokeWidth={2} dot={false}/><Line dataKey="profitMargin" name="净利率" stroke="#eab464" strokeWidth={2} dot={false}/></LineChart></ResponsiveContainer></article>
-      <article className="research-financials-chart-wide"><header><div><span>QUALITY</span><h3>净利润与自由现金流</h3></div><small>{financials.currency} · Billion</small></header><ResponsiveContainer width="100%" height={260}><BarChart data={chartData} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={52}/><Tooltip formatter={(value, name) => [`${financials.currency} ${Number(value).toFixed(1)}B`, String(name)]}/><Legend/><Bar dataKey="netIncome" name="净利润" fill="#5ea7ff" radius={[4, 4, 0, 0]} maxBarSize={30}/><Bar dataKey="freeCashFlow" name="自由现金流" fill="#5eead4" radius={[4, 4, 0, 0]} maxBarSize={30}/></BarChart></ResponsiveContainer></article>
+      <article><header><div><span>GROWTH</span><h3>营收规模</h3></div><small>{financials.currency} · {revenueScale.suffix || "Units"}</small></header><ResponsiveContainer width="100%" height={290}><AreaChart data={chartData} margin={{ top: 34, right: 16, left: 0, bottom: 8 }}><defs><linearGradient id="financialRevenueFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5ea7ff" stopOpacity={0.34}/><stop offset="100%" stopColor="#5ea7ff" stopOpacity={0.03}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={58} domain={revenueDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: revenueScale.digits })}/><Tooltip formatter={(value) => [`${financials.currency} ${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: revenueScale.digits })}${revenueScale.suffix}`, "营收"]}/><Area dataKey="revenue" name="营收" type="monotone" stroke="#5ea7ff" strokeWidth={2.4} fill="url(#financialRevenueFill)" baseValue="dataMin" dot={{ r: 3 }}><LabelList dataKey="revenue" content={<FinancialPointLabel suffix={revenueScale.suffix} digits={revenueScale.digits}/>} /></Area></AreaChart></ResponsiveContainer></article>
+      <article><header><div><span>PROFITABILITY</span><h3>利润率趋势</h3></div><small>{marginUsesSymLog ? "% · 对称对数轴（保留极端值）" : "% · 动态轴"}</small></header><ResponsiveContainer width="100%" height={290}><LineChart data={chartData} margin={{ top: 38, right: 22, left: 8, bottom: 20 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={72} domain={marginDomain} scale={marginUsesSymLog ? "symlog" : "linear"} tickFormatter={(value) => `${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 1 })}%`}/><Tooltip formatter={(value, name) => [`${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}%`, String(name)]}/><Legend/><Line dataKey="grossMargin" name="毛利率" stroke="#5ea7ff" strokeWidth={2} dot={{ r: 2.5 }}><LabelList dataKey="grossMargin" content={<FinancialPointLabel suffix="%" digits={1} offsetY={-11}/>} /></Line><Line dataKey="operatingMargin" name="营业利润率" stroke="#5eead4" strokeWidth={2} dot={{ r: 2.5 }}><LabelList dataKey="operatingMargin" content={<FinancialPointLabel suffix="%" digits={1} offsetY={2}/>} /></Line><Line dataKey="profitMargin" name="净利率" stroke="#eab464" strokeWidth={2} dot={{ r: 2.5 }}><LabelList dataKey="profitMargin" content={<FinancialPointLabel suffix="%" digits={1} offsetY={15}/>} /></Line></LineChart></ResponsiveContainer></article>
+      <article className="research-financials-chart-wide"><header><div><span>QUALITY</span><h3>净利润与自由现金流</h3></div><small>{financials.currency} · {cashScale.suffix || "Units"}</small></header><ResponsiveContainer width="100%" height={310}><BarChart data={chartData} margin={{ top: 38, right: 16, left: 0, bottom: 30 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={62} domain={cashDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: cashScale.digits })}/><Tooltip formatter={(value, name) => [`${financials.currency} ${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: cashScale.digits })}${cashScale.suffix}`, String(name)]}/><Legend/><Bar dataKey="netIncome" name="净利润" fill="#5ea7ff" radius={[4, 4, 0, 0]} maxBarSize={30}><LabelList dataKey="netIncome" content={<FinancialBarLabel suffix={cashScale.suffix} digits={cashScale.digits}/>} /></Bar><Bar dataKey="freeCashFlow" name="自由现金流" fill="#5eead4" radius={[4, 4, 0, 0]} maxBarSize={30}><LabelList dataKey="freeCashFlow" content={<FinancialBarLabel suffix={cashScale.suffix} digits={cashScale.digits}/>} /></Bar></BarChart></ResponsiveContainer></article>
     </section>
     <section className="research-financials-source"><ShieldCheck/><div><b>数据来源：StockAnalysis.com（上游 Fiscal.ai）</b><small>最近抓取 {dateText(financials.source.fetchedAt)} · 数据源更新 {dateText(financials.source.lastUpdated)} · {payload.cached ? "本地缓存" : "刚刚更新"}{payload.stale ? " · 缓存已过期" : ""}</small></div><a href={financials.source.url} target="_blank" rel="noreferrer">打开原始财务页 <ExternalLink size={13}/></a></section>
   </div>;

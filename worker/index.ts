@@ -39,12 +39,12 @@ let nextOpportunisticIbkrAt = 0;
 
 type ScheduledAccountMode = "live" | "paper";
 
-async function latestSuccessfulFlexSync(env: Env, mode: ScheduledAccountMode): Promise<string | null> {
+async function latestFlexSyncAttempt(env: Env, mode: ScheduledAccountMode): Promise<string | null> {
   const provider = mode === "paper" ? "ibkr-paper-flex" : "ibkr-flex";
   try {
-    const row = await env.DB.prepare("SELECT completed_at FROM sync_runs WHERE account_mode=? AND provider=? AND status='success' ORDER BY completed_at DESC LIMIT 1")
-      .bind(mode, provider).first<{ completed_at: string | null }>();
-    return row?.completed_at || null;
+    const row = await env.DB.prepare("SELECT COALESCE(completed_at,started_at) AS sync_at FROM sync_runs WHERE account_mode=? AND provider=? AND status IN ('running','success') ORDER BY COALESCE(completed_at,started_at) DESC LIMIT 1")
+      .bind(mode, provider).first<{ sync_at: string | null }>();
+    return row?.sync_at || null;
   } catch {
     // The route will bootstrap the trading tables on a brand-new database.
     return null;
@@ -66,7 +66,7 @@ async function runDueIbkrSync(env: Env, ctx: ExecutionContext, now = new Date())
     { mode: "paper", configured: Boolean(env.IBKR_PAPER_FLEX_TOKEN && env.IBKR_PAPER_FLEX_QUERY_ID) },
   ];
   for (const { mode, configured } of modes) {
-    if (!configured || completedAfterAutoSyncCutoff(await latestSuccessfulFlexSync(env, mode), now)) continue;
+    if (!configured || completedAfterAutoSyncCutoff(await latestFlexSyncAttempt(env, mode), now)) continue;
     const accountResponse = await postInternalRoute("/api/sync/ibkr", mode, env, ctx);
     if (accountResponse.ok && env.MASSIVE_API_KEY) await postInternalRoute("/api/sync/market", mode, env, ctx);
   }
@@ -87,7 +87,7 @@ const worker = {
     // A normal visit after the post-market cutoff catches up a missed cron
     // without blocking or reloading the page. D1 history prevents a second
     // successful run for the same New York trading date.
-    if (request.method === "GET" && !url.pathname.startsWith("/_vinext/") && Date.now() >= nextOpportunisticIbkrAt) {
+    if (request.method === "GET" && !url.pathname.startsWith("/_vinext/") && !url.pathname.startsWith("/api/sync/") && Date.now() >= nextOpportunisticIbkrAt) {
       nextOpportunisticIbkrAt = Date.now() + 10 * 60_000;
       ctx.waitUntil(runDueIbkrSync(env, ctx).catch(() => undefined));
     }

@@ -30,7 +30,7 @@ Copy-Item .dev.vars.example .dev.vars
 npm run local
 ```
 
-打开 `http://127.0.0.1:4173`。也可以运行项目根目录的“启动交易日志.cmd”，停止时运行“停止交易日志.cmd”。
+日常使用直接双击桌面上的 **Trade Record** 快捷方式，或运行项目根目录的 `Trade Record.cmd`。启动器会检测已有服务、清理失效 PID，并在首次依赖优化时最多等待 3 分钟；成功后会自动打开 `http://127.0.0.1:4173`。停止时可运行 `scripts/stop-local.ps1`。
 
 Research 数据库会在第一次访问 Research API 时幂等建立。系统不会写入 Demo 文档或 Demo Claims。
 

@@ -1,4 +1,7 @@
-param([switch]$NoBrowser)
+param(
+  [switch]$NoBrowser,
+  [switch]$NoAutoSync
+)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -8,67 +11,95 @@ $outLog = Join-Path $root ".local-server.log"
 $errorLog = Join-Path $root ".local-server-error.log"
 $researchWorkerPidFile = Join-Path $root ".research-sync-worker.pid"
 $researchWorkerScript = Join-Path $root "scripts\research-sync-worker.ps1"
+$serverRunner = Join-Path $root "scripts\run-local-server.cmd"
 
 function Test-TradeRecord {
   try {
-    $response = Invoke-WebRequest -Uri "$url/api/sync/ibkr" -UseBasicParsing -TimeoutSec 2
+    $response = Invoke-WebRequest -Uri "$url/api/sync/ibkr" -UseBasicParsing -TimeoutSec 3
     return $response.StatusCode -eq 200
   } catch {
     return $false
   }
 }
 
+function Remove-StaleProcessFile {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $value = (Get-Content -LiteralPath $Path -Raw).Trim()
+  $processId = 0
+  if (-not [int]::TryParse($value, [ref]$processId)) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    return
+  }
+  if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Get-TrackedProcess {
+  if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
+  $value = (Get-Content -LiteralPath $pidFile -Raw).Trim()
+  $processId = 0
+  if (-not [int]::TryParse($value, [ref]$processId)) { return $null }
+  return Get-Process -Id $processId -ErrorAction SilentlyContinue
+}
+
+function Wait-ForTradeRecord {
+  param([System.Diagnostics.Process]$Process)
+  for ($attempt = 0; $attempt -lt 360; $attempt++) {
+    Start-Sleep -Milliseconds 500
+    if (Test-TradeRecord) { return $true }
+    if ($Process -and $Process.HasExited) { return $false }
+  }
+  return $false
+}
+
+function Start-TradeRecord {
+  Remove-Item -LiteralPath $outLog, $errorLog -Force -ErrorAction SilentlyContinue
+  $process = Start-Process -FilePath $serverRunner -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  Set-Content -LiteralPath $pidFile -Value $process.Id -Encoding ascii
+  return $process
+}
+
+function LastLogLines {
+  $lines = @()
+  if (Test-Path -LiteralPath $errorLog) { $lines += Get-Content -LiteralPath $errorLog -Tail 20 }
+  if (-not $lines -and (Test-Path -LiteralPath $outLog)) { $lines += Get-Content -LiteralPath $outLog -Tail 20 }
+  return ($lines -join [Environment]::NewLine)
+}
+
 if (-not (Test-Path (Join-Path $root "node_modules"))) {
-  Write-Host "First run: installing dependencies..."
+  Write-Host "Installing dependencies for the first run..." -ForegroundColor Yellow
   & npm.cmd install --prefix $root
-  if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
+  if ($LASTEXITCODE -ne 0) { throw "Dependencies could not be installed." }
 }
 
 if (-not (Test-Path (Join-Path $root ".dev.vars"))) {
-  throw "Local secrets file .dev.vars is missing."
+  throw "Missing .dev.vars. Restore the local configuration file before starting Trade Record."
 }
+
+Remove-StaleProcessFile $pidFile
+Remove-StaleProcessFile $researchWorkerPidFile
 
 if (-not (Test-TradeRecord)) {
-  Remove-Item -LiteralPath $outLog, $errorLog -Force -ErrorAction SilentlyContinue
-  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-  $startInfo.FileName = "$env:SystemRoot\System32\cmd.exe"
-  $startInfo.Arguments = "/d /s /c `"npm.cmd run local 1>`"$outLog`" 2>`"$errorLog`"`""
-  $startInfo.WorkingDirectory = $root
-  $startInfo.UseShellExecute = $false
-  $startInfo.CreateNoWindow = $true
-  $process = [System.Diagnostics.Process]::Start($startInfo)
-  Set-Content -LiteralPath $pidFile -Value $process.Id -Encoding ascii
-
-  $ready = $false
-  for ($attempt = 0; $attempt -lt 60; $attempt++) {
-    Start-Sleep -Milliseconds 500
-    if ($process.HasExited) { break }
-    if (Test-TradeRecord) { $ready = $true; break }
-  }
+  $server = Get-TrackedProcess
+  if (-not $server) { $server = Start-TradeRecord }
+  $ready = Wait-ForTradeRecord $server
   if (-not $ready) {
-    $detail = if (Test-Path $errorLog) { Get-Content -LiteralPath $errorLog -Tail 20 | Out-String } else { "No error log was produced." }
-    throw "Trade Record failed to start.`n$detail"
+    if ($server.HasExited) { Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue }
+    $detail = LastLogLines
+    if (-not $detail) { $detail = "The local server did not become ready within 3 minutes." }
+    throw "Trade Record could not start.`n$detail"
   }
 }
 
-$autoSync = Select-String -LiteralPath (Join-Path $root ".dev.vars") -Pattern '^\s*RESEARCH_AUTO_SYNC\s*=\s*true\s*$' -Quiet
-if (Test-Path -LiteralPath $researchWorkerPidFile) {
-  $existingWorkerPid = [int](Get-Content -LiteralPath $researchWorkerPidFile -Raw)
-  if (-not (Get-Process -Id $existingWorkerPid -ErrorAction SilentlyContinue)) {
-    Remove-Item -LiteralPath $researchWorkerPidFile -Force
+if (-not $NoAutoSync) {
+  $autoSync = Select-String -LiteralPath (Join-Path $root ".dev.vars") -Pattern '^\s*RESEARCH_AUTO_SYNC\s*=\s*true\s*$' -Quiet
+  if ($autoSync -and -not (Test-Path -LiteralPath $researchWorkerPidFile)) {
+    $worker = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $researchWorkerScript -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    Set-Content -LiteralPath $researchWorkerPidFile -Value $worker.Id -Encoding ascii
   }
 }
-if ($autoSync -and -not (Test-Path -LiteralPath $researchWorkerPidFile)) {
-  $workerStart = New-Object System.Diagnostics.ProcessStartInfo
-  $workerStart.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-  $workerStart.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$researchWorkerScript`""
-  $workerStart.WorkingDirectory = $root
-  $workerStart.UseShellExecute = $false
-  $workerStart.CreateNoWindow = $true
-  $worker = [System.Diagnostics.Process]::Start($workerStart)
-  Set-Content -LiteralPath $researchWorkerPidFile -Value $worker.Id -Encoding ascii
-  Write-Host "Research auto-sync worker is running." -ForegroundColor Green
-}
 
-Write-Host "Trade Record is running locally: $url" -ForegroundColor Green
+Write-Host "Trade Record is ready: $url" -ForegroundColor Green
 if (-not $NoBrowser) { Start-Process $url }

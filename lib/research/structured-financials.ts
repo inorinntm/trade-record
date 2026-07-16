@@ -59,10 +59,20 @@ export type FinancialPerformanceRating = z.infer<typeof financialPerformanceRati
 export type StructuredFinancials = z.infer<typeof structuredFinancialsSchema>;
 export type FinancialAiAnalysis = z.infer<typeof financialAiAnalysisSchema>;
 
-const metricKeys = [
-  "revenue", "revenueGrowth", "grossProfit", "operatingIncome", "netIncome", "epsDiluted",
-  "epsGrowth", "fcf", "fcfGrowth", "grossMargin", "operatingMargin", "profitMargin",
-] as const;
+const metricFields = {
+  revenue: ["revenue"],
+  revenueGrowth: ["revenueGrowth"],
+  grossProfit: ["grossProfit"],
+  operatingIncome: ["operatingIncome"],
+  netIncome: ["netIncome"],
+  epsDiluted: ["epsDiluted", "epsBasic"],
+  epsGrowth: ["epsGrowth", "epsDilutedGrowth", "epsBasicGrowth"],
+  fcf: ["fcf", "freeCashFlow"],
+  fcfGrowth: ["fcfGrowth", "freeCashFlowGrowth"],
+  grossMargin: ["grossMargin"],
+  operatingMargin: ["operatingMargin"],
+  profitMargin: ["profitMargin"],
+} as const;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -76,10 +86,15 @@ function embeddedBlock(html: string): string {
   return html.slice(start, end);
 }
 
-function arrayBody(block: string, key: string): string {
+function findArrayBody(block: string, key: string): string | null {
   const match = block.match(new RegExp(`${escapeRegExp(key)}:\\[([^\\]]*)\\]`));
-  if (!match) throw new Error(`Stock Analysis financial field ${key} is unavailable.`);
-  return match[1];
+  return match?.[1] ?? null;
+}
+
+function arrayBody(block: string, key: string): string {
+  const body = findArrayBody(block, key);
+  if (body === null) throw new Error(`Stock Analysis financial field ${key} is unavailable.`);
+  return body;
 }
 
 function parseStringArray(block: string, key: string): string[] {
@@ -97,6 +112,13 @@ function parseNumberArray(block: string, key: string): Array<number | null> {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
   });
+}
+
+function parseOptionalNumberArray(block: string, aliases: readonly string[], length: number): Array<number | null> {
+  for (const key of aliases) {
+    if (findArrayBody(block, key) !== null) return parseNumberArray(block, key);
+  }
+  return Array.from({ length }, () => null);
 }
 
 function embeddedString(html: string, key: string): string | null {
@@ -165,7 +187,7 @@ export function parseStockAnalysisFinancials(html: string, input: { ticker: stri
   const dates = parseStringArray(block, "datekey");
   const fiscalYears = parseStringArray(block, "fiscalYear");
   const fiscalQuarters = parseStringArray(block, "fiscalQuarter");
-  const arrays = Object.fromEntries(metricKeys.map((key) => [key, parseNumberArray(block, key)])) as Record<typeof metricKeys[number], Array<number | null>>;
+  const arrays = Object.fromEntries(Object.entries(metricFields).map(([field, aliases]) => [field, parseOptionalNumberArray(block, aliases, dates.length)])) as Record<keyof typeof metricFields, Array<number | null>>;
   const periods = dates.map((date, index) => financialPeriodSchema.parse({
     date,
     fiscalYear: fiscalYears[index] || "—",
@@ -212,6 +234,7 @@ export async function fetchStockAnalysisFinancials(tickerInput: string, options:
       "user-agent": "TradeRecord Research/1.0 (+structured financial dashboard; attributed source snippets)",
     },
   });
+  if (response.status === 404) throw new Error(`${ticker} 没有可用的公司季度财务报表；ETF、基金或尚未形成标准财报的标的不适用此页面。`);
   if (!response.ok) throw new Error(`Financial data source returned ${response.status} for ${ticker}.`);
   const html = await response.text();
   if (html.length > 2_500_000) throw new Error("Financial data source response exceeded the safe parsing limit.");
@@ -234,24 +257,46 @@ export async function generateFinancialAiAnalysis(input: {
   fetchImpl?: typeof fetch;
 }): Promise<{ analysis: FinancialAiAnalysis; rawOutput: string; model: string; modelVersion: string | null }> {
   const model = input.model?.trim() || "deepseek-v4-flash";
-  const response = await (input.fetchImpl ?? fetch)("https://opencode.ai/zen/v1/chat/completions", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${input.apiKey}` },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      temperature: 0.1,
-      max_tokens: 1_200,
-      messages: [
-        { role: "system", content: "You are a public-equity financial trend analyst. Analyze only the supplied structured quarterly data. Write concise Simplified Chinese. Distinguish trend from inference, mention material deterioration, and never provide buy/sell advice, target prices, price forecasts, or position sizing. Return strict JSON only." },
-        { role: "user", content: `${financialAnalysisInput(input.financials)}\n\nReturn headline, summary, trend (ACCELERATING|STABLE|MIXED|DECELERATING|PRESSURED), keyPoints and watchItems.` },
-      ],
-      response_format: { type: "json_object" },
-    }),
-  });
-  const payload = await response.json() as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string }; model?: string; system_fingerprint?: string; id?: string };
-  if (!response.ok) throw new Error(payload.error?.message || `Financial AI analysis failed (${response.status}).`);
-  const rawOutput = payload.choices?.[0]?.message?.content || "";
-  if (!rawOutput) throw new Error("Financial AI analysis returned no output.");
-  return { analysis: financialAiAnalysisSchema.parse(JSON.parse(rawOutput)), rawOutput, model, modelVersion: payload.system_fingerprint ?? payload.model ?? payload.id ?? null };
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const systemPrompt = "You are a public-equity financial trend analyst. Analyze only the supplied structured quarterly data. Write very concise Simplified Chinese. Distinguish trend from inference, mention material deterioration, and never provide buy/sell advice, target prices, price forecasts, or position sizing. Return one complete strict JSON object only, without markdown.";
+  const run = async (retry: boolean) => {
+    const response = await fetchImpl("https://opencode.ai/zen/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${input.apiKey}` },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        temperature: 0.05,
+        max_tokens: retry ? 1_600 : 1_300,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: `${financialAnalysisInput(input.financials)}\n\nReturn headline (<=40 Chinese chars), summary (<=180 Chinese chars), trend (ACCELERATING|STABLE|MIXED|DECELERATING|PRESSURED), exactly 3 concise keyPoints and 0-3 concise watchItems. Keep the whole JSON below 900 Chinese characters.${retry ? " The previous response was truncated or invalid; prioritize valid, closed JSON and shorten every sentence." : ""}` },
+        ],
+        response_format: { type: "json_object" },
+      }),
+    });
+    const payload = await response.json() as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string }; model?: string; system_fingerprint?: string; id?: string };
+    if (!response.ok) throw new Error(payload.error?.message || `Financial AI analysis failed (${response.status}).`);
+    return { payload, rawOutput: payload.choices?.[0]?.message?.content?.trim() || "" };
+  };
+  const parse = (rawOutput: string): FinancialAiAnalysis | null => {
+    if (!rawOutput) return null;
+    const unfenced = rawOutput.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    const start = unfenced.indexOf("{");
+    const end = unfenced.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      const parsed = financialAiAnalysisSchema.safeParse(JSON.parse(unfenced.slice(start, end + 1)));
+      return parsed.success ? parsed.data : null;
+    } catch { return null; }
+  };
+
+  let result = await run(false);
+  let analysis = parse(result.rawOutput);
+  if (!analysis) {
+    result = await run(true);
+    analysis = parse(result.rawOutput);
+  }
+  if (!analysis) throw new Error("AI 返回的结构不完整，自动重试后仍无法解析；结构化财务数据不受影响，可稍后重新生成。");
+  return { analysis, rawOutput: result.rawOutput, model, modelVersion: result.payload.system_fingerprint ?? result.payload.model ?? result.payload.id ?? null };
 }

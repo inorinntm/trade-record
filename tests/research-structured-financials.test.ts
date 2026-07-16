@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   fetchStockAnalysisFinancials,
+  generateFinancialAiAnalysis,
   parseStockAnalysisFinancials,
 } from "../lib/research/structured-financials";
 
@@ -35,5 +36,41 @@ describe("Stock Analysis structured financials", () => {
       ticker: "TEST",
       sourceUrl: "https://stockanalysis.com/stocks/test/financials/?p=quarterly",
     })).toThrow(/structured financial data/i);
+  });
+
+  it("keeps a company usable when growth and cash-flow fields are not published", () => {
+    const sparseHtml = embeddedFinancialHtml
+      .replace(/,epsGrowth:\[[^\]]*\]/, "")
+      .replace(/,fcf:\[[^\]]*\]/, "")
+      .replace(/,fcfGrowth:\[[^\]]*\]/, "");
+    const result = parseStockAnalysisFinancials(sparseHtml, {
+      ticker: "POET",
+      sourceUrl: "https://stockanalysis.com/stocks/poet/financials/?p=quarterly",
+    });
+
+    expect(result.periods[0]).toMatchObject({ epsDiluted: 2.39, epsGrowth: null, freeCashFlow: null, freeCashFlowGrowth: null });
+    expect(result.rating.grade).toMatch(/[A-D]/);
+  });
+
+  it("retries once when the AI provider returns truncated JSON", async () => {
+    const financials = parseStockAnalysisFinancials(embeddedFinancialHtml, {
+      ticker: "NVDA",
+      sourceUrl: "https://stockanalysis.com/stocks/nvda/financials/?p=quarterly",
+    });
+    const valid = JSON.stringify({
+      headline: "增长与现金流保持强劲",
+      summary: "最近季度营收、利润率与自由现金流同步改善，但仍需观察高基数后的增速变化。",
+      trend: "ACCELERATING",
+      keyPoints: ["营收同比增长", "营业利润率提升", "自由现金流保持正向"],
+      watchItems: ["关注下一季度增速"],
+    });
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: "{\"headline\":\"被截断" }, finish_reason: "length" }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: valid }, finish_reason: "stop" }], model: "deepseek-v4-flash" }), { status: 200 }));
+
+    const result = await generateFinancialAiAnalysis({ financials, apiKey: "test-key", fetchImpl });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(result.analysis).toMatchObject({ trend: "ACCELERATING", headline: "增长与现金流保持强劲" });
   });
 });

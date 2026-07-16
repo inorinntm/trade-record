@@ -526,6 +526,7 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
   const [refreshing, setRefreshing] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [periodCount, setPeriodCount] = useState<8 | 12 | 20>(8);
   const autoAnalysisRequested = useRef(false);
 
@@ -551,7 +552,7 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
   const requestAiAnalysis = useCallback(async (force = false) => {
     if (!companyId || analyzing) return;
     setAnalyzing(true);
-    setError(null);
+    setAiError(null);
     try {
       const response = await fetch(`/api/research/companies/${companyId}/financials`, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force }),
@@ -560,7 +561,7 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
       if (!response.ok || !result.analysis) throw new Error(result.error || "AI 财务分析失败");
       setPayload((current) => current ? { ...current, aiAnalysis: result.analysis || null } : current);
     } catch (analysisError) {
-      setError(analysisError instanceof Error ? analysisError.message : "AI 财务分析失败");
+      setAiError(analysisError instanceof Error ? analysisError.message : "AI 财务分析失败");
     } finally { setAnalyzing(false); }
   }, [analyzing, companyId]);
 
@@ -576,9 +577,12 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
   }, [payload, requestAiAnalysis]);
 
   if (!company) return <ResearchEmptyPage icon={<Building2/>} title="找不到这家公司" text="它可能已经归档。" href="/research/companies" actionText="返回公司清单"/>;
-  const stockAnalysisUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(company.ticker.toLowerCase())}/financials/?p=quarterly`;
+  const isFund = /\b(?:ETF|FUND)\b/i.test(`${company.companyName || ""} ${company.legalName || ""}`);
+  const stockAnalysisUrl = isFund
+    ? `https://stockanalysis.com/etf/${encodeURIComponent(company.ticker.toLowerCase())}/`
+    : `https://stockanalysis.com/stocks/${encodeURIComponent(company.ticker.toLowerCase())}/financials/?p=quarterly`;
   if (loading) return <div className="research-page-stack"><section className="research-financials-page-head"><div><span className="research-eyebrow">STRUCTURED FINANCIALS</span><h2>{company.ticker} 财务分析</h2><p>正在读取结构化季度数据，不会刷新研究信息流的其他区域。</p></div></section><div className="research-financials-loading"><div/><div/><div/><div/></div></div>;
-  if (!payload) return <ResearchEmptyPage icon={<AlertTriangle/>} title="财务数据暂时无法加载" text={error || "数据源未返回可解析内容。"} href={stockAnalysisUrl} actionText="直接打开 Stock Analysis"/>;
+  if (!payload) return <ResearchEmptyPage icon={isFund ? <CircleGauge/> : <AlertTriangle/>} title={isFund ? "ETF 不适用公司财报分析" : "财务数据暂时无法加载"} text={isFund ? `${company.ticker} 是 ETF / 基金，没有营收、净利润和 EPS 这类公司季度报表；后续应使用持仓、行业权重和估值结构页面。` : error || "数据源未返回可解析内容。"} href={stockAnalysisUrl} actionText={isFund ? "查看 ETF 数据页" : "直接打开 Stock Analysis"}/>;
 
   const financials = payload.financials;
   const latest = financials.periods[0];
@@ -607,7 +611,7 @@ function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId:
     <section className="research-financials-kpis">{kpis.map((item) => <article key={item.label}><span>{item.label}</span><strong>{item.value}</strong><small className={item.change.startsWith("-") ? "negative" : ""}>{item.change}</small></article>)}</section>
     <section className="research-financials-overview">
       <article className={`research-financials-rating research-financials-grade-${financials.rating.grade.toLowerCase()}`}><header><span>FINANCIAL PERFORMANCE</span><small>规则评级</small></header><div><strong>{financials.rating.grade}</strong><span><b>{financials.rating.label}</b><small>{financials.rating.score} / 100</small></span></div><ul>{financials.rating.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul><footer>{financials.rating.methodology}</footer></article>
-      <article className="research-financials-ai"><header><div><span>AI ANALYSIS</span><h3>{payload.aiAnalysis?.headline || "财务趋势解读"}</h3></div>{analyzing ? <em><RefreshCw className="research-spin"/>AI 分析中</em> : payload.aiAnalysis ? <em className="ready"><CheckCircle2/>已缓存</em> : <button disabled={!payload.aiConfigured} onClick={() => void requestAiAnalysis(false)}>生成分析</button>}</header>{analyzing && <div className="research-translation-progress"><div><span>正在比较最近 8 个季度</span><b>请稍候</b></div><div className="research-translation-progress-track"><i style={{ width: "64%" }}/></div></div>}{payload.aiAnalysis ? <><p>{payload.aiAnalysis.summary}</p><div className="research-financials-ai-points">{payload.aiAnalysis.keyPoints.map((point) => <span key={point}><CheckCircle2/>{point}</span>)}{payload.aiAnalysis.watchItems.map((point) => <span className="watch" key={point}><AlertTriangle/>{point}</span>)}</div><footer><span>{payload.aiAnalysis.trend.replaceAll("_", " ")}</span><button onClick={() => void requestAiAnalysis(true)}>重新生成</button></footer></> : !analyzing && <div className="research-financials-ai-empty">{payload.aiConfigured ? "页面会自动生成一次并缓存；刷新数据不会重复收费。" : "AI 未配置，结构化数据和规则评级仍可完整使用。"}</div>}</article>
+      <article className="research-financials-ai"><header><div><span>AI ANALYSIS</span><h3>{payload.aiAnalysis?.headline || "财务趋势解读"}</h3></div>{analyzing ? <em><RefreshCw className="research-spin"/>AI 分析中</em> : payload.aiAnalysis ? <em className="ready"><CheckCircle2/>已缓存</em> : <button disabled={!payload.aiConfigured} onClick={() => void requestAiAnalysis(false)}>生成分析</button>}</header>{analyzing && <div className="research-translation-progress"><div><span>正在比较最近 8 个季度</span><b>请稍候</b></div><div className="research-translation-progress-track"><i style={{ width: "64%" }}/></div></div>}{aiError && !analyzing && <div className="research-financials-ai-error"><AlertTriangle/><span><b>AI 解读暂时没有生成</b><small>{aiError}</small></span><button onClick={() => void requestAiAnalysis(true)}>重试</button></div>}{payload.aiAnalysis ? <><p>{payload.aiAnalysis.summary}</p><div className="research-financials-ai-points">{payload.aiAnalysis.keyPoints.map((point) => <span key={point}><CheckCircle2/>{point}</span>)}{payload.aiAnalysis.watchItems.map((point) => <span className="watch" key={point}><AlertTriangle/>{point}</span>)}</div><footer><span>{payload.aiAnalysis.trend.replaceAll("_", " ")}</span><button onClick={() => void requestAiAnalysis(true)}>重新生成</button></footer></> : !analyzing && !aiError && <div className="research-financials-ai-empty">{payload.aiConfigured ? "页面会自动生成一次并缓存；刷新数据不会重复收费。" : "AI 未配置，结构化数据和规则评级仍可完整使用。"}</div>}</article>
     </section>
     <section className="research-financials-chart-head"><div><h3>季度趋势</h3><p>统一按财季排序；鼠标悬停查看具体数值。</p></div><div className="research-segmented">{([8, 12, 20] as const).map((count) => <button key={count} className={periodCount === count ? "active" : ""} onClick={() => setPeriodCount(count)}>{count}Q</button>)}</div></section>
     <section className="research-financials-charts">

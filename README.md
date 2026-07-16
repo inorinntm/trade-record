@@ -61,7 +61,7 @@ Activity 卡片支持预览图；Presentation 优先使用 PDF 第一页。点�
 
 AI 摘要、翻译和 Claims 都与原文分开保存，不会覆盖原始内容。没有 API Key 时，时间轴、原文、收藏、笔记和全部手动研究流程仍可使用。
 
-公司详情页的财报 Dashboard 从最新财报、同报告期 Transcript 和已提取 Claims 中生成可回溯指标卡、同比增长对比、数据完整度和财报质量评级，并显示已有 AI 摘要与 Key Points。财报质量评级只衡量报告期增长、利润率和披露完整度，不是股票买卖评级或价格预测；缺少可比数据时显示 `N/A`，不会用推测值补空。
+每家公司都有独立的“财务分析”页。服务器直接读取 StockAnalysis.com 公开财务页中的结构化季度字段（上游 Fiscal.ai），只缓存和展示营收、利润率、净利润、EPS 与自由现金流等少量关键指标，不再依赖财报正文抽取。页面提供 8Q / 12Q / 20Q 图表、规则化财务表现评级与按数据版本缓存的 AI 解读；评级不是股票买卖评级或价格预测。结构化数据默认缓存 6 小时，手动更新只刷新财务区域。
 
 “原始文档”默认是当前研究阅读清单，而不是全部历史记录：最新 10-K、最近四个季度 10-Q / 财报 / Transcript、重大 8-K、近期 Presentation、监管材料和高质量报道优先；例行持股申报、过旧材料、D/E 级噪音和重复转述默认收起。用户收藏的文档始终保留，完整记录可切换到“全部历史档案”查看，列表按原始发布时间倒序。
 
@@ -153,6 +153,7 @@ Research AI 通过 OpenCode Zen 的 OpenAI-compatible Chat Completions 接口运
 - Catalyst、Risk、Note
 - Review Task、AI Processing Record、Audit Log
 - Monitoring Checkpoint、Research Inbox Item
+- Financial Snapshot（结构化季度数据、数据 Hash、缓存 AI 分析）
 
 Document 额外保存 Activity 类型、活动开始/结束时间、日期可信度、预览图、Transcript/Webcast、下载链接和访问模式。原始文档不会因摘要、Claim 去重或 canonical 关联而删除。
 
@@ -191,7 +192,7 @@ npm run build
 - Event RSS 通常只提供当前/未来活动；历史会议档案的覆盖度取决于公司 IR Feed。
 - PDF 卡片可直接预览第一页；服务端生成持久化缩略图仍是后续功能。
 - Transcript 仅在公司或媒体实际提供时显示；否则保留 Webcast/Replay。
-- AI 输出只作为 Pending Review suggestion；没有 AI Key 时核心流程仍可手动完成。
+- AI 摘要和市场相关 Claims 通过严格校验后直接展示；没有 AI Key 时，结构化财务数据、规则评级和全部手动研究流程仍可使用。
 - Worker 已配置 Research 定时监控和 IBKR 盘后 Cron Trigger，并保留页面访问时的 due-only 补跑机制。
 
 下一阶段优先项：公司 IR 历史事件适配器、媒体原始发布者直链解析与来源链自动建议、PDF/Transcript 结构化解析和跨文档事件去重。

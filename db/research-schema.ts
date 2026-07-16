@@ -478,6 +478,26 @@ export const researchDocumentTranslations = sqliteTable("research_document_trans
   index("research_document_translations_document_idx").on(table.documentId),
 ]);
 
+export const researchFinancialSnapshots = sqliteTable("research_financial_snapshots", {
+  id: text("id").primaryKey(),
+  companyId: text("company_id").notNull().references(() => researchCompanies.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(),
+  periodType: text("period_type").notNull(),
+  sourceUrl: text("source_url").notNull(),
+  currency: text("currency").notNull(),
+  payload: text("payload").notNull(),
+  dataHash: text("data_hash").notNull(),
+  aiAnalysis: text("ai_analysis"),
+  aiInputHash: text("ai_input_hash"),
+  errorMessage: text("error_message"),
+  fetchedAt: text("fetched_at").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("research_financial_snapshots_company_provider_period_uq").on(table.companyId, table.provider, table.periodType),
+  index("research_financial_snapshots_expiry_idx").on(table.expiresAt),
+]);
+
 export const researchSchema = {
   researchCompanies,
   researchCompanyExternalIds,
@@ -501,4 +521,5 @@ export const researchSchema = {
   researchNotes,
   researchDocumentEngagements,
   researchDocumentTranslations,
+  researchFinancialSnapshots,
 };

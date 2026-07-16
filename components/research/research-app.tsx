@@ -4,6 +4,20 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import Link from "next/link";
 import Image from "next/image";
 import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
   Activity,
   AlertTriangle,
   ArrowLeft,
@@ -54,7 +68,7 @@ import {
 } from "../../lib/research/document-curation";
 import { isFormalResearchClaim } from "../../lib/research/claim-policy";
 import { cpiMetricRows, parseCpiReleaseText } from "../../lib/research/macro-release";
-import { buildEarningsDashboard, type EarningsMetric } from "../../lib/research/earnings-dashboard";
+import type { FinancialAiAnalysis, StructuredFinancials } from "../../lib/research/structured-financials";
 import {
   companyLabel,
   emptyResearchPayload,
@@ -240,7 +254,10 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const latestRun = useMemo(() => [...data.fetchRuns].sort((a, b) => String(b.completedAt || b.startedAt || "").localeCompare(String(a.completedAt || a.startedAt || "")))[0], [data.fetchRuns]);
   const latestDocument = useMemo(() => [...data.documents].sort((a, b) => String(b.importedAt || b.createdAt || "").localeCompare(String(a.importedAt || a.createdAt || "")))[0], [data.documents]);
   const freshestAt = [latestRun?.completedAt, latestRun?.startedAt, latestDocument?.importedAt, latestDocument?.createdAt].filter(Boolean).sort().at(-1) || null;
-  const title = view === "company" ? companyLabel(data.companies.find((company) => company.id === companyId) || { id: "", ticker: "公司研究" }) : researchNav.find(([key]) => key === view)?.[1] || "研究信息流";
+  const selectedCompany = data.companies.find((company) => company.id === companyId);
+  const title = view === "company" ? companyLabel(selectedCompany || { id: "", ticker: "公司研究" })
+    : view === "financials" ? `${companyLabel(selectedCompany || { id: "", ticker: "公司研究" })} · 财务分析`
+      : researchNav.find(([key]) => key === view)?.[1] || "研究信息流";
 
   const mutate: ResearchMutation = async (action, payload, successMessage) => {
     const response = await fetch("/api/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data: payload }) });
@@ -279,7 +296,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   return <div className="research-shell">
     <aside className={`research-sidebar ${mobileNav ? "research-sidebar-open" : ""}`}>
       <Link className="research-brand" href="/research"><span className="research-brand-mark">RI</span><span><b>Research Intelligence</b><small>Verified information flow</small></span></Link>
-      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "inbox" ? data.inboxItems.filter((item) => item.status === "UNREAD").length : 0; return <Link key={key} href={href} className={view === key || (view === "company" && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
+      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "inbox" ? data.inboxItems.filter((item) => item.status === "UNREAD").length : 0; return <Link key={key} href={href} className={view === key || ((view === "company" || view === "financials") && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
       <div className="research-sidebar-status"><span className={`research-live-dot ${latestRun?.status === "FAILED" ? "research-live-dot-error" : ""}`}/><div><b>Live source pipeline</b><small>{relativeFreshness(freshestAt)}</small></div></div>
       <Link className="research-back-link" href="/"><ArrowLeft size={16}/>返回 Trade Record</Link>
     </aside>
@@ -303,6 +320,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
         {view === "market" && <MarketView data={data} mutate={mutate} sync={sync} syncing={syncing === "market"}/>}
         {view === "companies" && <CompaniesView data={data} setForm={setForm} mutate={mutate}/>} 
         {view === "company" && <CompanyView data={data} companyId={companyId || ""} setForm={setForm} mutate={mutate}/>}
+        {view === "financials" && <FinancialsView data={data} companyId={companyId || ""}/>}
         {view === "documents" && <DocumentsView data={data} setForm={setForm} refresh={load}/>} 
         {view === "claims" && <ClaimsView data={data} setForm={setForm} mutate={mutate}/>} 
         {view === "sources" && <SourcesView data={data} setForm={setForm} mutate={mutate}/>} 
@@ -471,72 +489,134 @@ function CompanyView({ data, companyId, setForm, mutate }: { data: ResearchPaylo
     sourceLevel: sourceLevel(document, data.sources),
     isFavorite: favoriteIds.has(document.id),
   }))).map((item) => item.document);
-  return <div className="research-page-stack"><section className="research-company-hero"><div><div className="research-company-title-row"><span className="research-ticker research-ticker-large">{company.ticker}</span><span className={`research-status research-status-${(company.researchStatus || "WATCHING").toLowerCase()}`}>{(company.researchStatus || "WATCHING").replaceAll("_", " ")}</span></div><h2>{companyLabel(company)}</h2><p>{company.exchange || "Exchange 未设置"} · {company.sector || "Sector 未设置"} · {company.industry || "Industry 未设置"}</p></div><div className="research-company-hero-actions"><div className="research-subscription-state research-subscription-state-company"><Radio size={15}/><span><b>信息订阅中</b><small>官方披露、公司活动与重要新闻在后台更新</small></span></div><button className="research-button research-button-quiet" onClick={() => setForm("scenario")}><GitBranch size={14}/>Scenario</button><button className="research-button research-button-quiet" onClick={() => setForm("catalyst")}><CalendarDays size={14}/>Catalyst</button><button className="research-button research-button-quiet" onClick={() => setForm("risk")}><ShieldAlert size={14}/>Risk</button><button className="research-button research-button-quiet" onClick={() => setForm("note")}><StickyNote size={14}/>Note</button>{company.investorRelationsUrl && <a className="research-button research-button-quiet" href={company.investorRelationsUrl} target="_blank" rel="noreferrer">官方投资者页面 <ExternalLink size={14}/></a>}</div></section><section className="research-thesis"><span>CURRENT RESEARCH THESIS</span><p>{company.currentThesis || "尚未填写。新信息不会自动修改 Thesis；AI 摘要与 Claims 直接显示，但不会自动改写你的 Thesis。"}</p><footer><small>最近更新 {dateText(company.thesisLastUpdatedAt || company.updatedAt)}</small><small>下次复查 {dateText(company.nextReviewDate)}</small></footer></section><section className="research-metric-grid"><ResearchMetric label="A级来源文件" value={aSources} hint={`${documents.length} 份原始记录`} icon={<ShieldCheck/>}/><ResearchMetric label="Claims" value={claims.length} hint={`${claims.filter((item) => item.materiality === "CRITICAL" || item.materiality === "HIGH").length} 条高重要性`} icon={<MessageSquareQuote/>}/><ResearchMetric label="AI 已整理" value={aiPublished} hint="摘要与 Claims 无需逐条确认" icon={<CircleGauge/>}/><ResearchMetric label="活跃风险" value={risks.filter((item) => item.status !== "RESOLVED" && item.status !== "ARCHIVED").length} hint={`${catalysts.filter((item) => item.status === "UPCOMING").length} 个未来 Catalyst`} icon={<ShieldAlert/>}/></section>{probabilityWarning && <div className="research-probability-warning"><AlertTriangle size={15}/>Bull / Base / Bear 当前概率合计 {probabilityTotal}%。允许不等于 100%，但建议复查假设；系统不会自动修改。</div>}<section className="research-scenario-grid">{(["BULL", "BASE", "BEAR"] as const).map((type) => <ScenarioCard key={type} scenario={scenarios.find((item) => item.scenarioType === type)} type={type} data={data} claims={claims} mutate={mutate}/>)}</section><CompanyEarningsIntelligence company={company} data={data}/><CompanyTimeline company={company} data={data} mutate={mutate}/><section className="research-company-detail-grid"><ResearchPanel title="最新重大 Claims" subtitle="AI 整理后直接显示；不需要的可以删除" className="research-panel-wide"><div className="research-claim-list">{[...claims].sort((a, b) => (materialityOrder[b.materiality || "LOW"] || 0) - (materialityOrder[a.materiality || "LOW"] || 0)).slice(0, 6).map((claim) => <ClaimCard key={claim.id} claim={claim} data={data} mutate={mutate} compact/>)}{!claims.length && <ResearchEmpty icon={<MessageSquareQuote/>} title="暂无 Claim" text="AI 处理文档后会直接显示，或由你手动创建。" action={() => setForm("claim")} actionText="创建 Claim"/>}</div></ResearchPanel><ResearchPanel title="Catalysts" subtitle="未来业务与监管事件"><CatalystRiskList catalysts={catalysts}/></ResearchPanel><ResearchPanel title="Risks" subtitle="可能性、严重度与趋势独立"><CatalystRiskList risks={risks}/></ResearchPanel><ResearchPanel title="当前研究必读" subtitle={`${currentDocuments.length} 份精选 · 按发布时间从新到旧`} className="research-panel-wide"><DocumentTable documents={currentDocuments.slice(0, 8)} data={data}/>{!currentDocuments.length && <ResearchEmpty icon={<FileText/>} title="尚无当前必读材料" text="订阅公司后会自动整理官方披露与重要新闻；你也可以手动导入补充材料。" action={() => setForm("document")} actionText="导入文档"/>}</ResearchPanel></section></div>;
+  return <div className="research-page-stack"><section className="research-company-hero"><div><div className="research-company-title-row"><span className="research-ticker research-ticker-large">{company.ticker}</span><span className={`research-status research-status-${(company.researchStatus || "WATCHING").toLowerCase()}`}>{(company.researchStatus || "WATCHING").replaceAll("_", " ")}</span></div><h2>{companyLabel(company)}</h2><p>{company.exchange || "Exchange 未设置"} · {company.sector || "Sector 未设置"} · {company.industry || "Industry 未设置"}</p></div><div className="research-company-hero-actions"><div className="research-subscription-state research-subscription-state-company"><Radio size={15}/><span><b>信息订阅中</b><small>官方披露、公司活动与重要新闻在后台更新</small></span></div><Link className="research-button research-button-primary" href={`/research/companies/${company.id}/financials`}><CircleGauge size={14}/>财务分析</Link><button className="research-button research-button-quiet" onClick={() => setForm("scenario")}><GitBranch size={14}/>Scenario</button><button className="research-button research-button-quiet" onClick={() => setForm("catalyst")}><CalendarDays size={14}/>Catalyst</button><button className="research-button research-button-quiet" onClick={() => setForm("risk")}><ShieldAlert size={14}/>Risk</button><button className="research-button research-button-quiet" onClick={() => setForm("note")}><StickyNote size={14}/>Note</button>{company.investorRelationsUrl && <a className="research-button research-button-quiet" href={company.investorRelationsUrl} target="_blank" rel="noreferrer">官方投资者页面 <ExternalLink size={14}/></a>}</div></section><section className="research-thesis"><span>CURRENT RESEARCH THESIS</span><p>{company.currentThesis || "尚未填写。新信息不会自动修改 Thesis；AI 摘要与 Claims 直接显示，但不会自动改写你的 Thesis。"}</p><footer><small>最近更新 {dateText(company.thesisLastUpdatedAt || company.updatedAt)}</small><small>下次复查 {dateText(company.nextReviewDate)}</small></footer></section><section className="research-metric-grid"><ResearchMetric label="A级来源文件" value={aSources} hint={`${documents.length} 份原始记录`} icon={<ShieldCheck/>}/><ResearchMetric label="Claims" value={claims.length} hint={`${claims.filter((item) => item.materiality === "CRITICAL" || item.materiality === "HIGH").length} 条高重要性`} icon={<MessageSquareQuote/>}/><ResearchMetric label="AI 已整理" value={aiPublished} hint="摘要与 Claims 无需逐条确认" icon={<CircleGauge/>}/><ResearchMetric label="活跃风险" value={risks.filter((item) => item.status !== "RESOLVED" && item.status !== "ARCHIVED").length} hint={`${catalysts.filter((item) => item.status === "UPCOMING").length} 个未来 Catalyst`} icon={<ShieldAlert/>}/></section>{probabilityWarning && <div className="research-probability-warning"><AlertTriangle size={15}/>Bull / Base / Bear 当前概率合计 {probabilityTotal}%。允许不等于 100%，但建议复查假设；系统不会自动修改。</div>}<section className="research-scenario-grid">{(["BULL", "BASE", "BEAR"] as const).map((type) => <ScenarioCard key={type} scenario={scenarios.find((item) => item.scenarioType === type)} type={type} data={data} claims={claims} mutate={mutate}/>)}</section><CompanyFinancialsTeaser company={company}/><CompanyTimeline company={company} data={data} mutate={mutate}/><section className="research-company-detail-grid"><ResearchPanel title="最新重大 Claims" subtitle="AI 整理后直接显示；不需要的可以删除" className="research-panel-wide"><div className="research-claim-list">{[...claims].sort((a, b) => (materialityOrder[b.materiality || "LOW"] || 0) - (materialityOrder[a.materiality || "LOW"] || 0)).slice(0, 6).map((claim) => <ClaimCard key={claim.id} claim={claim} data={data} mutate={mutate} compact/>)}{!claims.length && <ResearchEmpty icon={<MessageSquareQuote/>} title="暂无 Claim" text="AI 处理文档后会直接显示，或由你手动创建。" action={() => setForm("claim")} actionText="创建 Claim"/>}</div></ResearchPanel><ResearchPanel title="Catalysts" subtitle="未来业务与监管事件"><CatalystRiskList catalysts={catalysts}/></ResearchPanel><ResearchPanel title="Risks" subtitle="可能性、严重度与趋势独立"><CatalystRiskList risks={risks}/></ResearchPanel><ResearchPanel title="当前研究必读" subtitle={`${currentDocuments.length} 份精选 · 按发布时间从新到旧`} className="research-panel-wide"><DocumentTable documents={currentDocuments.slice(0, 8)} data={data}/>{!currentDocuments.length && <ResearchEmpty icon={<FileText/>} title="尚无当前必读材料" text="订阅公司后会自动整理官方披露与重要新闻；你也可以手动导入补充材料。" action={() => setForm("document")} actionText="导入文档"/>}</ResearchPanel></section></div>;
 }
 
-function parsedAiOutput(value: unknown): Record<string, unknown> | null {
-  if (typeof value === "string") {
-    try { return objectValue(JSON.parse(value) as unknown); }
-    catch { return null; }
-  }
-  return objectValue(value);
+function CompanyFinancialsTeaser({ company }: { company: ResearchCompany }) {
+  return <section className="research-financials-teaser"><div><CircleGauge/><span><b>独立财务分析页</b><small>直接读取结构化季度数据，不再依赖财报正文提取</small></span></div><p>用少量图表查看营收、利润率、EPS 与自由现金流趋势，并提供非交易性质的财务表现评级与 AI 解读。</p><Link className="research-button research-button-primary" href={`/research/companies/${company.id}/financials`}>打开 {company.ticker} 财务分析 <ArrowRight size={14}/></Link></section>;
 }
 
-function CompanyEarningsIntelligence({ company, data }: { company: ResearchCompany; data: ResearchPayload }) {
-  const financialDocuments = data.documents.filter((document) => document.companyId === company.id && (
-    document.activityKind === "EARNINGS" || document.documentType === "EARNINGS_RELEASE" ||
-    listValue(document.tags).some((tag) => ["10-Q", "10-K", "20-F", "6-K"].includes(tag.toUpperCase()))
-  ) && !listValue(document.tags).includes("expected-event")).sort((left, right) => activityDate(right).localeCompare(activityDate(left)));
-  const reports = financialDocuments.filter((document) => document.documentType !== "TRANSCRIPT" && document.activityKind !== "TRANSCRIPT");
-  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
-  const latest = reports.find((document) => document.id === selectedReportId) || reports[0] || financialDocuments[0];
-  const latestAt = latest ? new Date(activityDate(latest)).getTime() : 0;
-  const reportPackage = latest ? financialDocuments.filter((document) => {
-    const at = new Date(activityDate(document)).getTime();
-    return document.id === latest.id || (Number.isFinite(at) && Number.isFinite(latestAt) && Math.abs(at - latestAt) <= 7 * 24 * 60 * 60 * 1000);
-  }) : [];
-  const records = latest ? data.aiProcessingRecords.filter((record) => reportPackage.some((document) => document.id === record.documentId)) : [];
-  const summaryRecord = records.find((record) => record.documentId === latest?.id && record.taskType === "summarizeDocument" && record.status !== "REJECTED")
-    || records.find((record) => record.taskType === "summarizeDocument" && record.status !== "REJECTED");
-  const claimRecord = records.find((record) => record.documentId === latest?.id && record.taskType === "extractClaims" && record.status !== "REJECTED");
-  const summaryOutput = parsedAiOutput(summaryRecord?.parsedOutput);
-  const claimOutput = parsedAiOutput(claimRecord?.parsedOutput);
-  const suggestedClaims = Array.isArray(claimOutput?.claims) ? claimOutput.claims.map(objectValue).filter((item): item is Record<string, unknown> => Boolean(item)) : [];
-  const confirmedClaims = latest ? data.claims.filter((claim) => reportPackage.some((document) => document.id === claim.documentId) && isFormalResearchClaim(claim)) : [];
-  const summary = typeof summaryOutput?.summary === "string" ? summaryOutput.summary : latest?.summary;
-  const keyPoints = stringList(summaryOutput?.keyPoints).slice(0, 5);
-  const aiReady = Boolean(summaryRecord && ["REVIEW_REQUIRED", "SUCCEEDED"].includes(summaryRecord.status || ""));
-  const dashboard = latest ? buildEarningsDashboard({
-    ticker: company.ticker,
-    title: latest.title,
-    rawText: reportPackage.map((document) => document.rawTextPreview || document.rawText || "").filter(Boolean).join("\n"),
-    claims: [
-      ...confirmedClaims.map((claim) => ({ claimText: claim.claimText, evidenceQuote: claim.evidenceQuote })),
-      ...suggestedClaims.map((claim) => ({ claimText: String(claim.claimText || ""), evidenceQuote: typeof claim.evidenceQuote === "string" ? claim.evidenceQuote : null })),
-    ],
-  }) : null;
-  const growthMetrics = dashboard?.metrics.filter((metric) => metric.growthPercent !== null) ?? [];
-  const stockAnalysisUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(company.ticker.toLowerCase())}/financials/`;
-  return <section className="research-earnings-intelligence">
-    <header><div><span className="research-eyebrow">EARNINGS DASHBOARD · OFFICIAL FIRST</span><h2>财报数据、质量评级与 AI 分析</h2><p>评级只衡量本期增长、利润率和披露完整度，不是股票买入/卖出评级。所有数字保留原始证据。</p></div><div className="research-earnings-links">{reports.length > 1 && <label className="research-earnings-period-select"><span>报告期</span><select value={latest?.id || ""} onChange={(event) => setSelectedReportId(event.target.value)}>{reports.map((document) => <option key={document.id} value={document.id}>{dateText(document.publishedAt || document.eventAt, true)} · {document.title.slice(0, 54)}</option>)}</select></label>}{latest?.url && <a href={latest.url} target="_blank" rel="noreferrer"><ShieldCheck/>原始财报<ExternalLink/></a>}<a href={stockAnalysisUrl} target="_blank" rel="noreferrer"><CircleGauge/>Stock Analysis（补充）<ExternalLink/></a></div></header>
-    {latest && dashboard ? <div className="research-earnings-dashboard">
-      <div className="research-earnings-dashboard-top">
-        <article className={`research-earnings-rating research-earnings-grade-${dashboard.rating.grade.toLowerCase().replace("/", "-")}`}><header><div><span>FINANCIAL RESULT QUALITY</span><h3>财报质量评级</h3></div><SourceBadge level={sourceLevel(latest, data.sources)}/></header><div className="research-earnings-score"><strong>{dashboard.rating.grade}</strong><span><b>{dashboard.rating.label}</b><small>{dashboard.rating.score === null ? "暂不评分" : `${dashboard.rating.score} / 100`}</small></span></div><div className="research-earnings-completeness"><span>核心数据完整度 <b>{dashboard.completeness}%</b></span><div><i style={{ width: `${dashboard.completeness}%` }}/></div></div><ul>{dashboard.rating.rationale.map((item) => <li key={item}>{item}</li>)}</ul><footer>系统规则评分 · 不是投资评级或价格预测</footer></article>
-        <article className="research-earnings-ai-analysis"><header><div><span>AI ANALYSIS</span><h3>{dashboard.periodLabel} 核心解读</h3></div><span className={aiReady ? "research-ai-ready" : "research-ai-loading"}>{aiReady ? <><CheckCircle2/>AI Generated</> : <><RefreshCw className="research-spin"/>AI 整理中</>}</span></header><p>{summary || "AI 摘要尚未完成；财务指标和规则评级仍可先查看。"}</p>{keyPoints.length > 0 && <div className="research-earnings-ai-points">{keyPoints.map((point, index) => <div key={point}><b>{index + 1}</b><span>{point}</span></div>)}</div>}<footer><span>{reportPackage.length} 份同报告期材料</span><small>AI 内容需要结合原始财报核验，不会自动修改 Thesis。</small></footer></article>
-      </div>
-      {dashboard.metrics.length ? <div className="research-earnings-metrics">{dashboard.metrics.slice(0, 7).map((metric) => <EarningsMetricCard key={metric.key} metric={metric}/>)}</div> : <div className="research-earnings-data-missing"><AlertTriangle/><span><b>尚未提取出可比较的财务指标</b><small>缺少：{dashboard.missingCoreMetrics.join("、")}。原始财报仍可打开，系统不会用推测值填空。</small></span></div>}
-      <div className="research-earnings-dashboard-bottom">
-        <article className="research-earnings-growth"><header><div><span>GROWTH TRAJECTORY</span><h3>本期增长对比</h3></div><small>{growthMetrics.length} 项可比较指标</small></header>{growthMetrics.length ? <div>{growthMetrics.map((metric) => { const growth = metric.growthPercent || 0; return <div className="research-earnings-growth-row" key={metric.key}><span>{metric.label}</span><div><i className={growth >= 0 ? "positive" : "negative"} style={{ width: `${Math.max(4, Math.min(100, Math.abs(growth)))}%` }}/></div><b className={growth >= 0 ? "positive" : "negative"}>{growth >= 0 ? "+" : ""}{growth}%</b></div>; })}</div> : <p className="research-activity-inline-empty">当前原始材料没有提供可比较的同比增速。</p>}</article>
-        <article className="research-earnings-signals"><header><span>WHAT MATTERS</span><h3>积极信号与关注点</h3></header><div><section><b>积极信号</b>{dashboard.positiveSignals.length ? dashboard.positiveSignals.map((item) => <p key={item}><CheckCircle2/>{item}</p>) : <small>尚未提取到明确的正增长信号。</small>}</section><section><b>需要关注</b>{dashboard.watchItems.length ? dashboard.watchItems.map((item) => <p key={item}><AlertTriangle/>{item}</p>) : <small>现有材料中未识别到明确的利润率、指引或资本开支压力。</small>}</section></div></article>
-        <article className="research-earnings-history"><header><span>SOURCES & REPORTS</span><h3>数据来源与近期材料</h3></header>{financialDocuments.slice(0, 5).map((document) => <a key={document.id} href={document.url || `/research/documents`} target={document.url ? "_blank" : undefined} rel={document.url ? "noreferrer" : undefined}><div><SourceBadge level={sourceLevel(document, data.sources)}/><b>{document.title}</b></div><span>{dateText(document.publishedAt || document.eventAt, true)}<ChevronRight/></span></a>)}</article>
-      </div>
-    </div> : <div className="research-earnings-empty"><CircleGauge/><div><b>财报材料正在后台整理</b><p>订阅后，最新业绩公告、10-Q/10-K、电话会 Transcript 与重点分析会自动进入这里。</p></div><a href={stockAnalysisUrl} target="_blank" rel="noreferrer">先查看补充财务页<ExternalLink/></a></div>}
-  </section>;
+type FinancialsApiPayload = {
+  financials: StructuredFinancials;
+  aiAnalysis: FinancialAiAnalysis | null;
+  aiConfigured: boolean;
+  cached: boolean;
+  stale: boolean;
+  warning: string | null;
+  error?: string;
+};
+
+function compactFinancialValue(value: number | null, currency: string): string {
+  if (value === null) return "—";
+  const absolute = Math.abs(value);
+  const compact = absolute >= 1_000_000_000 ? `${(value / 1_000_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}B`
+    : absolute >= 1_000_000 ? `${(value / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })}M`
+      : value.toLocaleString("en-US", { maximumFractionDigits: 1 });
+  return `${currency} ${compact}`;
 }
 
-function EarningsMetricCard({ metric }: { metric: EarningsMetric }) {
-  const growth = metric.growthPercent;
-  return <article className="research-earnings-metric" title={metric.evidence}><header><span>{metric.label}</span><small>{metric.basis.replace("_", "-")}</small></header><strong>{metric.value}</strong><footer>{growth !== null ? <b className={growth >= 0 ? "positive" : "negative"}>{growth >= 0 ? "+" : ""}{growth}% YoY</b> : <span>本期披露值</span>}<small>悬停查看原文证据</small></footer></article>;
+function percentFinancialValue(value: number | null): string {
+  return value === null ? "—" : `${value >= 0 ? "+" : ""}${(value * 100).toFixed(1)}%`;
+}
+
+function FinancialsView({ data, companyId }: { data: ResearchPayload; companyId: string }) {
+  const company = data.companies.find((item) => item.id === companyId);
+  const [payload, setPayload] = useState<FinancialsApiPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [periodCount, setPeriodCount] = useState<8 | 12 | 20>(8);
+  const autoAnalysisRequested = useRef(false);
+
+  const loadFinancials = useCallback(async (force = false) => {
+    if (!companyId) return;
+    if (force) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/research/companies/${companyId}/financials${force ? "?refresh=1" : ""}`, { cache: "no-store" });
+      const result = await response.json() as FinancialsApiPayload;
+      if (!response.ok) throw new Error(result.error || "财务数据加载失败");
+      if (!result.aiAnalysis) autoAnalysisRequested.current = false;
+      setPayload(result);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "财务数据加载失败");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [companyId]);
+
+  const requestAiAnalysis = useCallback(async (force = false) => {
+    if (!companyId || analyzing) return;
+    setAnalyzing(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/research/companies/${companyId}/financials`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force }),
+      });
+      const result = await response.json() as { analysis?: FinancialAiAnalysis; error?: string };
+      if (!response.ok || !result.analysis) throw new Error(result.error || "AI 财务分析失败");
+      setPayload((current) => current ? { ...current, aiAnalysis: result.analysis || null } : current);
+    } catch (analysisError) {
+      setError(analysisError instanceof Error ? analysisError.message : "AI 财务分析失败");
+    } finally { setAnalyzing(false); }
+  }, [analyzing, companyId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadFinancials(false), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadFinancials]);
+  useEffect(() => {
+    if (!payload?.aiConfigured || payload.aiAnalysis || autoAnalysisRequested.current) return;
+    autoAnalysisRequested.current = true;
+    const timer = window.setTimeout(() => void requestAiAnalysis(false), 0);
+    return () => window.clearTimeout(timer);
+  }, [payload, requestAiAnalysis]);
+
+  if (!company) return <ResearchEmptyPage icon={<Building2/>} title="找不到这家公司" text="它可能已经归档。" href="/research/companies" actionText="返回公司清单"/>;
+  const stockAnalysisUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(company.ticker.toLowerCase())}/financials/?p=quarterly`;
+  if (loading) return <div className="research-page-stack"><section className="research-financials-page-head"><div><span className="research-eyebrow">STRUCTURED FINANCIALS</span><h2>{company.ticker} 财务分析</h2><p>正在读取结构化季度数据，不会刷新研究信息流的其他区域。</p></div></section><div className="research-financials-loading"><div/><div/><div/><div/></div></div>;
+  if (!payload) return <ResearchEmptyPage icon={<AlertTriangle/>} title="财务数据暂时无法加载" text={error || "数据源未返回可解析内容。"} href={stockAnalysisUrl} actionText="直接打开 Stock Analysis"/>;
+
+  const financials = payload.financials;
+  const latest = financials.periods[0];
+  const selected = financials.periods.slice(0, periodCount).reverse();
+  const chartData = selected.map((period) => ({
+    label: `${period.fiscalYear} ${period.fiscalQuarter}`,
+    date: period.date,
+    revenue: period.revenue === null ? null : period.revenue / 1_000_000_000,
+    netIncome: period.netIncome === null ? null : period.netIncome / 1_000_000_000,
+    freeCashFlow: period.freeCashFlow === null ? null : period.freeCashFlow / 1_000_000_000,
+    grossMargin: period.grossMargin === null ? null : period.grossMargin * 100,
+    operatingMargin: period.operatingMargin === null ? null : period.operatingMargin * 100,
+    profitMargin: period.profitMargin === null ? null : period.profitMargin * 100,
+  }));
+  const kpis = [
+    { label: "营收", value: compactFinancialValue(latest.revenue, financials.currency), change: percentFinancialValue(latest.revenueGrowth) + " YoY" },
+    { label: "净利润", value: compactFinancialValue(latest.netIncome, financials.currency), change: latest.profitMargin === null ? "净利率 —" : `净利率 ${(latest.profitMargin * 100).toFixed(1)}%` },
+    { label: "摊薄 EPS", value: latest.epsDiluted === null ? "—" : `${financials.currency} ${latest.epsDiluted.toFixed(2)}`, change: percentFinancialValue(latest.epsGrowth) + " YoY" },
+    { label: "营业利润率", value: latest.operatingMargin === null ? "—" : `${(latest.operatingMargin * 100).toFixed(1)}%`, change: "最新季度" },
+    { label: "毛利率", value: latest.grossMargin === null ? "—" : `${(latest.grossMargin * 100).toFixed(1)}%`, change: "最新季度" },
+    { label: "自由现金流", value: compactFinancialValue(latest.freeCashFlow, financials.currency), change: percentFinancialValue(latest.freeCashFlowGrowth) + " YoY" },
+  ];
+  return <div className="research-page-stack research-financials-page">
+    <section className="research-financials-page-head"><div><div className="research-company-title-row"><span className="research-ticker research-ticker-large">{company.ticker}</span><span>{financials.periods[0].fiscalYear} {financials.periods[0].fiscalQuarter}</span></div><h2>财务趋势，一眼看懂</h2><p>不是完整报表复刻，只保留能快速判断增长、盈利能力与现金质量的关键数据。</p></div><div className="research-financials-head-actions"><Link className="research-button research-button-quiet" href={`/research/companies/${company.id}`}><ArrowLeft size={14}/>返回公司信息流</Link><button className="research-button research-button-secondary" disabled={refreshing} onClick={() => void loadFinancials(true)}><RefreshCw className={refreshing ? "research-spin" : ""} size={14}/>{refreshing ? "更新中" : "更新数据"}</button></div></section>
+    {(error || payload.warning) && <div className="research-notice research-notice-error"><span><AlertTriangle size={16}/>{error || `正在显示缓存数据：${payload.warning}`}</span></div>}
+    <section className="research-financials-kpis">{kpis.map((item) => <article key={item.label}><span>{item.label}</span><strong>{item.value}</strong><small className={item.change.startsWith("-") ? "negative" : ""}>{item.change}</small></article>)}</section>
+    <section className="research-financials-overview">
+      <article className={`research-financials-rating research-financials-grade-${financials.rating.grade.toLowerCase()}`}><header><span>FINANCIAL PERFORMANCE</span><small>规则评级</small></header><div><strong>{financials.rating.grade}</strong><span><b>{financials.rating.label}</b><small>{financials.rating.score} / 100</small></span></div><ul>{financials.rating.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul><footer>{financials.rating.methodology}</footer></article>
+      <article className="research-financials-ai"><header><div><span>AI ANALYSIS</span><h3>{payload.aiAnalysis?.headline || "财务趋势解读"}</h3></div>{analyzing ? <em><RefreshCw className="research-spin"/>AI 分析中</em> : payload.aiAnalysis ? <em className="ready"><CheckCircle2/>已缓存</em> : <button disabled={!payload.aiConfigured} onClick={() => void requestAiAnalysis(false)}>生成分析</button>}</header>{analyzing && <div className="research-translation-progress"><div><span>正在比较最近 8 个季度</span><b>请稍候</b></div><div className="research-translation-progress-track"><i style={{ width: "64%" }}/></div></div>}{payload.aiAnalysis ? <><p>{payload.aiAnalysis.summary}</p><div className="research-financials-ai-points">{payload.aiAnalysis.keyPoints.map((point) => <span key={point}><CheckCircle2/>{point}</span>)}{payload.aiAnalysis.watchItems.map((point) => <span className="watch" key={point}><AlertTriangle/>{point}</span>)}</div><footer><span>{payload.aiAnalysis.trend.replaceAll("_", " ")}</span><button onClick={() => void requestAiAnalysis(true)}>重新生成</button></footer></> : !analyzing && <div className="research-financials-ai-empty">{payload.aiConfigured ? "页面会自动生成一次并缓存；刷新数据不会重复收费。" : "AI 未配置，结构化数据和规则评级仍可完整使用。"}</div>}</article>
+    </section>
+    <section className="research-financials-chart-head"><div><h3>季度趋势</h3><p>统一按财季排序；鼠标悬停查看具体数值。</p></div><div className="research-segmented">{([8, 12, 20] as const).map((count) => <button key={count} className={periodCount === count ? "active" : ""} onClick={() => setPeriodCount(count)}>{count}Q</button>)}</div></section>
+    <section className="research-financials-charts">
+      <article><header><div><span>GROWTH</span><h3>营收规模</h3></div><small>{financials.currency} · Billion</small></header><ResponsiveContainer width="100%" height={260}><AreaChart data={chartData} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="financialRevenueFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#5ea7ff" stopOpacity={0.34}/><stop offset="100%" stopColor="#5ea7ff" stopOpacity={0.03}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={52}/><Tooltip formatter={(value) => [`${financials.currency} ${Number(value).toFixed(1)}B`, "营收"]}/><Area dataKey="revenue" name="营收" type="monotone" stroke="#5ea7ff" strokeWidth={2.4} fill="url(#financialRevenueFill)" dot={{ r: 2.5 }}/></AreaChart></ResponsiveContainer></article>
+      <article><header><div><span>PROFITABILITY</span><h3>利润率趋势</h3></div><small>%</small></header><ResponsiveContainer width="100%" height={260}><LineChart data={chartData} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={48}/><Tooltip formatter={(value, name) => [`${Number(value).toFixed(1)}%`, String(name)]}/><Legend/><Line dataKey="grossMargin" name="毛利率" stroke="#5ea7ff" strokeWidth={2} dot={false}/><Line dataKey="operatingMargin" name="营业利润率" stroke="#5eead4" strokeWidth={2} dot={false}/><Line dataKey="profitMargin" name="净利率" stroke="#eab464" strokeWidth={2} dot={false}/></LineChart></ResponsiveContainer></article>
+      <article className="research-financials-chart-wide"><header><div><span>QUALITY</span><h3>净利润与自由现金流</h3></div><small>{financials.currency} · Billion</small></header><ResponsiveContainer width="100%" height={260}><BarChart data={chartData} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" minTickGap={28}/><YAxis width={52}/><Tooltip formatter={(value, name) => [`${financials.currency} ${Number(value).toFixed(1)}B`, String(name)]}/><Legend/><Bar dataKey="netIncome" name="净利润" fill="#5ea7ff" radius={[4, 4, 0, 0]} maxBarSize={30}/><Bar dataKey="freeCashFlow" name="自由现金流" fill="#5eead4" radius={[4, 4, 0, 0]} maxBarSize={30}/></BarChart></ResponsiveContainer></article>
+    </section>
+    <section className="research-financials-source"><ShieldCheck/><div><b>数据来源：StockAnalysis.com（上游 Fiscal.ai）</b><small>最近抓取 {dateText(financials.source.fetchedAt)} · 数据源更新 {dateText(financials.source.lastUpdated)} · {payload.cached ? "本地缓存" : "刚刚更新"}{payload.stale ? " · 缓存已过期" : ""}</small></div><a href={financials.source.url} target="_blank" rel="noreferrer">打开原始财务页 <ExternalLink size={13}/></a></section>
+  </div>;
 }
 
 function ScenarioCard({ scenario, type, data, claims, mutate }: { scenario?: ResearchScenario; type: "BULL" | "BASE" | "BEAR"; data: ResearchPayload; claims: ResearchClaim[]; mutate: ResearchMutation }) {

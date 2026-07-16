@@ -173,6 +173,13 @@ const researchSchemaStatements = [
     provider TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(document_id, target_language)
   )`,
+  `CREATE TABLE IF NOT EXISTS research_financial_snapshots (
+    id TEXT PRIMARY KEY NOT NULL, company_id TEXT NOT NULL REFERENCES research_companies(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL, period_type TEXT NOT NULL, source_url TEXT NOT NULL, currency TEXT NOT NULL,
+    payload TEXT NOT NULL, data_hash TEXT NOT NULL, ai_analysis TEXT, ai_input_hash TEXT, error_message TEXT,
+    fetched_at TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(company_id, provider, period_type)
+  )`,
   `CREATE INDEX IF NOT EXISTS research_companies_status_review_idx ON research_companies(research_status, next_review_date)`,
   `CREATE INDEX IF NOT EXISTS research_sources_level_active_idx ON research_sources(credibility_level, is_active)`,
   `CREATE INDEX IF NOT EXISTS research_feed_subscriptions_due_idx ON research_feed_subscriptions(is_enabled, next_poll_at)`,
@@ -204,6 +211,7 @@ const researchSchemaStatements = [
   `CREATE INDEX IF NOT EXISTS research_ai_processing_input_hash_idx ON research_ai_processing_records(input_hash)`,
   `CREATE INDEX IF NOT EXISTS research_notes_company_created_idx ON research_notes(company_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS research_document_translations_document_idx ON research_document_translations(document_id)`,
+  `CREATE INDEX IF NOT EXISTS research_financial_snapshots_expiry_idx ON research_financial_snapshots(expires_at)`,
 ] as const;
 
 let initialization: Promise<void> | null = null;

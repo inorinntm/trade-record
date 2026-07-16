@@ -21,7 +21,7 @@ import { buildMonthGrid, dateKeyInTimeZone, groupTradingDays, summarizeTradingDa
 
 type View = "dashboard" | "performance" | "calendar" | "plans" | "executions" | "positions" | "reviews" | "journal" | "data" | "trade";
 type Notice = { type: "success" | "error"; message: string } | null;
-type IntegrationStatus = { configured: boolean; liveConfigured?: boolean; paperConfigured?: boolean; model?: string; provider?: string; hasToken?: boolean; hasQueryId?: boolean; marketDataConfigured?: boolean; marketDataSource?: string };
+type IntegrationStatus = { configured: boolean; liveConfigured?: boolean; paperConfigured?: boolean; model?: string; provider?: string; hasToken?: boolean; hasQueryId?: boolean; marketDataConfigured?: boolean; marketDataSource?: string; gatewayConnected?: boolean; gatewayAccountMode?: AccountMode; gatewayLastSeenAt?: string; gatewayReadOnly?: boolean };
 
 const strategies: Strategy[] = ["Unclassified", "Core", "Satellite", "Swing", "Moonshot"];
 const strategyLabel: Record<Strategy, string> = { Unclassified: "未分类策略", Core: "Core", Satellite: "Satellite", Swing: "Swing", Moonshot: "Moonshot" };
@@ -175,6 +175,13 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
     void reload({ blocking: true }); void loadIntegrations();
   }, []);
   useEffect(() => {
+    const timer = window.setInterval(() => {
+      void loadIntegrations();
+      if (ibkr.gatewayConnected && ibkr.gatewayAccountMode === accountMode) void reload();
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [accountMode, ibkr.gatewayAccountMode, ibkr.gatewayConnected]);
+  useEffect(() => {
     const savedMode = localStorage.getItem("trade-record-account-mode");
     // Browser-only preferences are restored after hydration so the server and
     // the first client render always agree on LIVE.
@@ -246,6 +253,7 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
         <button className="icon-button mobile-only" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={20}/></button>
         <div><span className="eyebrow">IBKR RECORD CENTER</span><h1>{title}</h1></div>
         <div className="top-actions">
+          {ibkr.gatewayConnected && ibkr.gatewayAccountMode === accountMode && <span className="gateway-live-pill" title={`最近心跳 ${dateText(ibkr.gatewayLastSeenAt)}`}><span/>Gateway 实时 · 只读</span>}
           <div className={`account-switch ${accountMode}`} role="group" aria-label="账户模式">
             <button className={accountMode === "live" ? "active" : ""} onClick={() => changeAccountMode("live")}>LIVE</button>
             <button className={accountMode === "paper" ? "active" : ""} onClick={() => changeAccountMode("paper")}>PAPER</button>

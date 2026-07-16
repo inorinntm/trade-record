@@ -51,5 +51,8 @@ next-env.d.ts
 .ibkr-sync-worker.pid
 .ibkr-auto-sync.log
 .ibkr-auto-sync-date
+.ibkr-live-bridge.pid
+.ibkr-live-bridge*.log
+.ibkr-live.env
 .local-server*.log
 *.tsbuildinfo

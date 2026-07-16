@@ -23,6 +23,10 @@ export async function GET() {
   await ensureDatabase();
   const live = credentials("live");
   const paper = credentials("paper");
+  const latestGateway = await getD1().prepare("SELECT account_mode,completed_at FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
+    .first<{ account_mode: AccountMode; completed_at: string | null }>();
+  const gatewayLastSeenAt = latestGateway?.completed_at || null;
+  const gatewayConnected = Boolean(gatewayLastSeenAt && Date.now() - new Date(gatewayLastSeenAt).getTime() < 45_000);
   return Response.json({
     provider: "IBKR Flex Web Service",
     configured: Boolean(live.token && live.queryId),
@@ -35,6 +39,10 @@ export async function GET() {
     priceSource: "Flex positions + Massive delayed aggregates",
     marketDataConfigured: Boolean(env.MASSIVE_API_KEY),
     marketDataSource: env.MASSIVE_API_KEY ? "Massive delayed aggregates" : null,
+    gatewayConnected,
+    gatewayAccountMode: latestGateway?.account_mode || null,
+    gatewayLastSeenAt,
+    gatewayReadOnly: true,
   });
 }
 

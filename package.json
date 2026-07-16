@@ -16,6 +16,7 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@stoqey/ib": "^1.6.3",
     "decimal.js": "^10.6.0",
     "drizzle-orm": "0.45.2",
     "lucide-react": "^1.24.0",

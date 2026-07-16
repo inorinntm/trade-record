@@ -1,0 +1,157 @@
+import { env } from "cloudflare:workers";
+import Decimal from "decimal.js";
+import { ensureDatabase } from "../../../../../db/bootstrap";
+import { getD1 } from "../../../../../db";
+import { buildLiveAccountSnapshots, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../../../../../lib/ibkr-live";
+import { scopedIbkrId } from "../../../../../lib/ibkr";
+
+function loopbackRequest(request: Request) {
+  const hostname = new URL(request.url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+}
+
+function secretMatches(request: Request, configuredSecret: string | undefined) {
+  if (!configuredSecret) return loopbackRequest(request);
+  const received = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] || "";
+  if (received.length !== configuredSecret.length) return false;
+  let difference = 0;
+  for (let index = 0; index < received.length; index++) difference |= received.charCodeAt(index) ^ configuredSecret.charCodeAt(index);
+  return difference === 0;
+}
+
+export async function GET(request: Request) {
+  await ensureDatabase();
+  const d1 = getD1();
+  const latest = await d1.prepare("SELECT account_mode,completed_at,message FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
+    .first<{ account_mode: "live" | "paper"; completed_at: string | null; message: string }>();
+  const lastSeenAt = latest?.completed_at || null;
+  const connected = Boolean(lastSeenAt && Date.now() - new Date(lastSeenAt).getTime() < 45_000);
+  return Response.json({
+    provider: "IB Gateway socket",
+    enabled: Boolean(env.IBKR_LIVE_SYNC_SECRET) || loopbackRequest(request),
+    connected,
+    accountMode: latest?.account_mode || null,
+    lastSeenAt,
+    message: latest?.message || null,
+    readOnly: true,
+  });
+}
+
+export async function POST(request: Request) {
+  const configuredSecret = env.IBKR_LIVE_SYNC_SECRET?.trim();
+  if (!secretMatches(request, configuredSecret)) return Response.json({ error: "IBKR live bridge is not authorized" }, { status: 401 });
+  await ensureDatabase();
+  const input = ibkrLiveSnapshotSchema.parse(await request.json());
+  const d1 = getD1();
+  const now = new Date().toISOString();
+  const provider = "ibkr-live";
+  const accountMode = input.accountMode;
+  const [existingExecutionRows, tradeRows, fillRows, orderRows, setting] = await Promise.all([
+    d1.prepare("SELECT id,trade_id FROM executions WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
+    d1.prepare("SELECT id,ticker,status,opened_at FROM trades WHERE account_mode=?").bind(accountMode).all<{ id: string; ticker: string; status: string; opened_at: string | null }>(),
+    d1.prepare("SELECT trade_id,side,quantity FROM executions WHERE account_mode=?").bind(accountMode).all<{ trade_id: string; side: "BUY" | "SELL"; quantity: string }>(),
+    d1.prepare("SELECT id,trade_id FROM orders WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
+    d1.prepare("SELECT base_currency,initial_cash_hkd,default_fx_rate FROM settings LIMIT 1").first<{ base_currency: string; initial_cash_hkd: string; default_fx_rate: string }>(),
+  ]);
+
+  const accountSnapshots = buildLiveAccountSnapshots(input.accountValues);
+  const baseCurrency = accountSnapshots[0]?.currency || setting?.base_currency || "USD";
+  const fallbackFxRate = baseCurrency === "USD" ? "1" : setting?.default_fx_rate || "1";
+  const existingExecutions = new Map(existingExecutionRows.results.map((row) => [row.id, row.trade_id]));
+  const existingOrders = new Map(orderRows.results.map((row) => [row.id, row.trade_id]));
+  const quantityByTrade = new Map<string, Decimal>();
+  for (const fill of fillRows.results) {
+    const signed = new Decimal(fill.quantity).mul(fill.side === "BUY" ? 1 : -1);
+    quantityByTrade.set(fill.trade_id, (quantityByTrade.get(fill.trade_id) || new Decimal(0)).plus(signed));
+  }
+  const openByTicker = new Map<string, { id: string; quantity: Decimal; openedAt: string | null }>();
+  for (const trade of tradeRows.results.sort((a, b) => (a.opened_at || "").localeCompare(b.opened_at || ""))) {
+    const quantity = quantityByTrade.get(trade.id) || new Decimal(0);
+    if (!quantity.isZero() && trade.status !== "cancelled") openByTicker.set(trade.ticker, { id: trade.id, quantity, openedAt: trade.opened_at });
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  const touchedTradeIds = new Set<string>();
+  let imported = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  for (const item of [...input.executions].sort((a, b) => a.time.localeCompare(b.time) || a.execId.localeCompare(b.execId))) {
+    const ticker = liveInstrumentKey(item);
+    const executionId = scopedIbkrId(accountMode, item.execId);
+    const executedAtUtc = parseIbkrExecutionTime(item.time);
+    const local = new Date(executedAtUtc).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(" ", "T") + "+09:00";
+    const commission = item.commission === undefined ? null : String(Math.abs(item.commission));
+    const existingTradeId = existingExecutions.get(executionId);
+    if (existingTradeId) {
+      statements.push(d1.prepare("UPDATE executions SET executed_at_utc=?,executed_at_local=?,fill_price=?,commission=COALESCE(?,commission),exchange=?,updated_at=? WHERE id=? AND account_mode=?")
+        .bind(executedAtUtc, local, String(item.price), commission, item.exchange, now, executionId, accountMode));
+      touchedTradeIds.add(existingTradeId);
+      skipped++;
+      continue;
+    }
+
+    let lifecycle = openByTicker.get(ticker);
+    if (!lifecycle) {
+      const date = executedAtUtc.slice(0, 10).replaceAll("-", "");
+      const tradeId = `${accountMode === "paper" ? "PAPER" : "LIVE"}-${ticker.replace(/[^A-Z0-9]+/g, "-")}-${date}-${crypto.randomUUID().slice(0, 8)}`;
+      const direction = item.side === "SELL" ? "Short" : "Long";
+      const name = item.name || (item.securityType === "STK" ? ticker : `${item.ticker} ${item.securityType}`);
+      statements.push(d1.prepare(`INSERT INTO trades (id,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(tradeId, accountMode, ticker, name, "Unclassified", direction, "open", "IB Gateway real-time import", "", "", "", null, null, null, null, null, setting?.initial_cash_hkd || "0", "0", "0", item.currency === baseCurrency ? "1" : fallbackFxRate, "", "", "Neutral", 3, `${accountMode.toUpperCase()} · IB Gateway read-only`, 1, executedAtUtc, null, now, now));
+      statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), tradeId, "lifecycle_open", `Open ${direction}`, "Created from an IB Gateway execution", executedAtUtc, now, now));
+      lifecycle = { id: tradeId, quantity: new Decimal(0), openedAt: executedAtUtc };
+    }
+
+    const tradeId = lifecycle.id;
+    let orderId = scopedIbkrId(accountMode, item.orderId || item.permId || `ORDER-${item.execId}`);
+    if (existingOrders.has(orderId) && existingOrders.get(orderId) !== tradeId) orderId = `${orderId}-${crypto.randomUUID().slice(0, 8)}`;
+    if (!existingOrders.has(orderId)) {
+      statements.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(orderId, accountMode, tradeId, item.side, item.orderType, "DAY", null, null, "filled", executedAtUtc, now, now));
+      existingOrders.set(orderId, tradeId);
+    }
+    statements.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,benchmark_price,benchmark_source,benchmark_at,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(executionId, accountMode, tradeId, orderId, ticker, executedAtUtc, local, item.side, String(item.quantity), item.orderType, "DAY", null, null, null, null, null, null, null, String(item.price), commission || "0", item.exchange, item.currency === baseCurrency ? "1" : fallbackFxRate, `IB Gateway · ${item.securityType}`, now, now));
+    statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+      .bind(crypto.randomUUID(), tradeId, "execution", `${item.side} ${item.quantity} @ ${item.price}`, `IB Gateway · ${item.exchange || "SMART"}`, executedAtUtc, now, now));
+    existingExecutions.set(executionId, tradeId);
+    touchedTradeIds.add(tradeId);
+    const signed = new Decimal(item.quantity).mul(item.side === "BUY" ? 1 : -1);
+    const previous = lifecycle.quantity;
+    const next = previous.plus(signed);
+    if (next.isZero()) {
+      statements.push(d1.prepare("UPDATE trades SET status='closed',closed_at=?,updated_at=? WHERE id=?").bind(executedAtUtc, now, tradeId));
+      statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), tradeId, "lifecycle_close", "Position closed", "Position returned to zero", executedAtUtc, now, now));
+      openByTicker.delete(ticker);
+    } else {
+      lifecycle.quantity = next;
+      openByTicker.set(ticker, lifecycle);
+      statements.push(d1.prepare("UPDATE trades SET status='open',closed_at=NULL,opened_at=CASE WHEN opened_at IS NULL OR opened_at>? THEN ? ELSE opened_at END,updated_at=? WHERE id=?")
+        .bind(executedAtUtc, executedAtUtc, now, tradeId));
+    }
+    imported++;
+  }
+
+  for (const position of input.positions) {
+    const ticker = liveInstrumentKey(position);
+    if (position.marketPrice === undefined || !Number.isFinite(position.marketPrice) || position.marketPrice <= 0) continue;
+    const fxRate = position.currency === baseCurrency ? "1" : fallbackFxRate;
+    statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
+      .bind(ticker, String(position.marketPrice), fxRate, "ibkr-gateway-live", input.capturedAt, now, now));
+    updated++;
+  }
+
+  for (const snapshot of accountSnapshots) {
+    statements.push(d1.prepare("INSERT INTO account_snapshots (id,account_mode,provider,currency,net_liquidation,cash,stock,report_date,synced_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,provider=excluded.provider,currency=excluded.currency,net_liquidation=excluded.net_liquidation,cash=excluded.cash,stock=excluded.stock,report_date=excluded.report_date,synced_at=excluded.synced_at,updated_at=excluded.updated_at")
+      .bind(`${accountMode}-ibkr-live-current`, accountMode, provider, snapshot.currency, snapshot.netLiquidation, snapshot.cash, snapshot.stock, input.capturedAt.slice(0, 10).replaceAll("-", ""), input.capturedAt, now, now));
+  }
+
+  const message = `${accountMode.toUpperCase()} Gateway 已连接 · 新增 ${imported} 笔成交 · 更新 ${updated} 个持仓价格`;
+  statements.push(d1.prepare("INSERT INTO sync_runs (id,account_mode,provider,status,imported_executions,updated_prices,skipped_duplicates,message,started_at,completed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,status=excluded.status,imported_executions=excluded.imported_executions,updated_prices=excluded.updated_prices,skipped_duplicates=excluded.skipped_duplicates,message=excluded.message,started_at=excluded.started_at,completed_at=excluded.completed_at,updated_at=excluded.updated_at")
+    .bind(`${accountMode}-ibkr-live-current`, accountMode, provider, "success", imported, updated, skipped, message, input.connectedAt, now, input.connectedAt, now));
+  for (let index = 0; index < statements.length; index += 75) await d1.batch(statements.slice(index, index + 75));
+  return Response.json({ ok: true, accountMode, importedExecutions: imported, updatedPrices: updated, updatedExistingExecutions: skipped, touchedTrades: touchedTradeIds.size, accountSnapshots: accountSnapshots.length, message });
+}

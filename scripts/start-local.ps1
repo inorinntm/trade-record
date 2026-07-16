@@ -13,6 +13,10 @@ $researchWorkerPidFile = Join-Path $root ".research-sync-worker.pid"
 $researchWorkerScript = Join-Path $root "scripts\research-sync-worker.ps1"
 $ibkrWorkerPidFile = Join-Path $root ".ibkr-sync-worker.pid"
 $ibkrWorkerScript = Join-Path $root "scripts\ibkr-sync-worker.ps1"
+$ibkrLivePidFile = Join-Path $root ".ibkr-live-bridge.pid"
+$ibkrLiveScript = Join-Path $root "scripts\ibkr-live-bridge.mjs"
+$ibkrLiveOutLog = Join-Path $root ".ibkr-live-bridge.log"
+$ibkrLiveErrorLog = Join-Path $root ".ibkr-live-bridge-error.log"
 $serverRunner = Join-Path $root "scripts\run-local-server.cmd"
 
 function Test-TradeRecord {
@@ -83,6 +87,7 @@ if (-not (Test-Path (Join-Path $root ".dev.vars"))) {
 Remove-StaleProcessFile $pidFile
 Remove-StaleProcessFile $researchWorkerPidFile
 Remove-StaleProcessFile $ibkrWorkerPidFile
+Remove-StaleProcessFile $ibkrLivePidFile
 
 if (-not (Test-TradeRecord)) {
   $server = Get-TrackedProcess
@@ -100,6 +105,13 @@ if (-not $NoAutoSync) {
   if (-not (Test-Path -LiteralPath $ibkrWorkerPidFile)) {
     $ibkrWorker = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $ibkrWorkerScript -WorkingDirectory $root -WindowStyle Hidden -PassThru
     Set-Content -LiteralPath $ibkrWorkerPidFile -Value $ibkrWorker.Id -Encoding ascii
+  }
+  $liveBridgeConfig = Join-Path $root ".ibkr-live.env"
+  $liveBridgeEnabled = (Test-Path -LiteralPath $liveBridgeConfig) -and (Select-String -LiteralPath $liveBridgeConfig -Pattern '^\s*IBKR_LIVE_ENABLED\s*=\s*true\s*$' -Quiet)
+  if ($liveBridgeEnabled -and -not (Test-Path -LiteralPath $ibkrLivePidFile)) {
+    $node = (Get-Command node -ErrorAction Stop).Source
+    $liveBridge = Start-Process -FilePath $node -ArgumentList $ibkrLiveScript -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $ibkrLiveOutLog -RedirectStandardError $ibkrLiveErrorLog -PassThru
+    Set-Content -LiteralPath $ibkrLivePidFile -Value $liveBridge.Id -Encoding ascii
   }
   $autoSync = Select-String -LiteralPath (Join-Path $root ".dev.vars") -Pattern '^\s*RESEARCH_AUTO_SYNC\s*=\s*true\s*$' -Quiet
   if ($autoSync -and -not (Test-Path -LiteralPath $researchWorkerPidFile)) {

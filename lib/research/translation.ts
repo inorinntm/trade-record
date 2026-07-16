@@ -51,6 +51,9 @@ export async function translateResearchDocument(input: {
   const claims = (input.claims ?? []).slice(0, 100);
   const hasStructuredResearch = Boolean(input.summary?.trim() || keyPoints.length || claims.length);
   const sourceText = hasStructuredResearch ? "" : input.rawText.slice(0, 16_000);
+  const maxTokens = hasStructuredResearch
+    ? Math.min(8_000, Math.max(2_500, 1_000 + keyPoints.length * 90 + claims.length * 150))
+    : 5_000;
   const response = await (input.fetchImpl ?? fetch)("https://opencode.ai/zen/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
@@ -58,7 +61,7 @@ export async function translateResearchDocument(input: {
       model,
       stream: false,
       temperature: 0.1,
-      max_tokens: hasStructuredResearch ? 2_500 : 5_000,
+      max_tokens: maxTokens,
       provider: { require_parameters: true },
       messages: [
         { role: "system", content: "Translate public-equity research material into Simplified Chinese. Translate the title, AI summary, every key point, every claim and its evidence quote. Translate sourceText only when it is supplied. Preserve names, figures, dates, uncertainty, claimKey values, quotations, headings and paragraph order. Do not add facts, analysis, recommendations or claims. Return only strict JSON." },

@@ -54,6 +54,7 @@ import {
 } from "../../lib/research/document-curation";
 import { isFormalResearchClaim } from "../../lib/research/claim-policy";
 import { cpiMetricRows, parseCpiReleaseText } from "../../lib/research/macro-release";
+import { buildEarningsDashboard, type EarningsMetric } from "../../lib/research/earnings-dashboard";
 import {
   companyLabel,
   emptyResearchPayload,
@@ -486,32 +487,56 @@ function CompanyEarningsIntelligence({ company, data }: { company: ResearchCompa
     document.activityKind === "EARNINGS" || document.documentType === "EARNINGS_RELEASE" ||
     listValue(document.tags).some((tag) => ["10-Q", "10-K", "20-F", "6-K"].includes(tag.toUpperCase()))
   ) && !listValue(document.tags).includes("expected-event")).sort((left, right) => activityDate(right).localeCompare(activityDate(left)));
-  const latest = financialDocuments[0];
-  const records = latest ? data.aiProcessingRecords.filter((record) => record.documentId === latest.id) : [];
-  const summaryRecord = records.find((record) => record.taskType === "summarizeDocument" && record.status !== "REJECTED");
-  const claimRecord = records.find((record) => record.taskType === "extractClaims" && record.status !== "REJECTED");
+  const reports = financialDocuments.filter((document) => document.documentType !== "TRANSCRIPT" && document.activityKind !== "TRANSCRIPT");
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const latest = reports.find((document) => document.id === selectedReportId) || reports[0] || financialDocuments[0];
+  const latestAt = latest ? new Date(activityDate(latest)).getTime() : 0;
+  const reportPackage = latest ? financialDocuments.filter((document) => {
+    const at = new Date(activityDate(document)).getTime();
+    return document.id === latest.id || (Number.isFinite(at) && Number.isFinite(latestAt) && Math.abs(at - latestAt) <= 7 * 24 * 60 * 60 * 1000);
+  }) : [];
+  const records = latest ? data.aiProcessingRecords.filter((record) => reportPackage.some((document) => document.id === record.documentId)) : [];
+  const summaryRecord = records.find((record) => record.documentId === latest?.id && record.taskType === "summarizeDocument" && record.status !== "REJECTED")
+    || records.find((record) => record.taskType === "summarizeDocument" && record.status !== "REJECTED");
+  const claimRecord = records.find((record) => record.documentId === latest?.id && record.taskType === "extractClaims" && record.status !== "REJECTED");
   const summaryOutput = parsedAiOutput(summaryRecord?.parsedOutput);
   const claimOutput = parsedAiOutput(claimRecord?.parsedOutput);
   const suggestedClaims = Array.isArray(claimOutput?.claims) ? claimOutput.claims.map(objectValue).filter((item): item is Record<string, unknown> => Boolean(item)) : [];
-  const confirmedClaims = latest ? data.claims.filter((claim) => claim.documentId === latest.id && isFormalResearchClaim(claim)) : [];
-  const sourceNumericLines = String(latest?.rawTextPreview || latest?.rawText || "").split(/\r?\n/)
-    .map((line) => line.trim()).filter((line) => line && !/^This is a preserved excerpt/i.test(line) &&
-      /(?:\$|%|\b\d[\d,.]*\s*(?:billion|million|bn|mn|bps|倍|亿|万)?\b)/i.test(line));
-  const numericPoints = [...confirmedClaims.map((claim) => claim.claimText), ...suggestedClaims.map((claim) => String(claim.claimText || "")), ...sourceNumericLines]
-    .filter((claim) => /(?:\$|%|\b\d[\d,.]*\s*(?:billion|million|bn|mn|bps|倍|亿|万)?\b)/i.test(claim));
-  const dataPoints = [...new Set(numericPoints)].slice(0, 6);
+  const confirmedClaims = latest ? data.claims.filter((claim) => reportPackage.some((document) => document.id === claim.documentId) && isFormalResearchClaim(claim)) : [];
   const summary = typeof summaryOutput?.summary === "string" ? summaryOutput.summary : latest?.summary;
-  const keyPoints = stringList(summaryOutput?.keyPoints).slice(0, 4);
+  const keyPoints = stringList(summaryOutput?.keyPoints).slice(0, 5);
   const aiReady = Boolean(summaryRecord && ["REVIEW_REQUIRED", "SUCCEEDED"].includes(summaryRecord.status || ""));
+  const dashboard = latest ? buildEarningsDashboard({
+    ticker: company.ticker,
+    title: latest.title,
+    rawText: reportPackage.map((document) => document.rawTextPreview || document.rawText || "").filter(Boolean).join("\n"),
+    claims: [
+      ...confirmedClaims.map((claim) => ({ claimText: claim.claimText, evidenceQuote: claim.evidenceQuote })),
+      ...suggestedClaims.map((claim) => ({ claimText: String(claim.claimText || ""), evidenceQuote: typeof claim.evidenceQuote === "string" ? claim.evidenceQuote : null })),
+    ],
+  }) : null;
+  const growthMetrics = dashboard?.metrics.filter((metric) => metric.growthPercent !== null) ?? [];
   const stockAnalysisUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(company.ticker.toLowerCase())}/financials/`;
   return <section className="research-earnings-intelligence">
-    <header><div><span className="research-eyebrow">EARNINGS INTELLIGENCE · OFFICIAL FIRST</span><h2>财报数据与 AI 评价</h2><p>优先使用公司 IR、财报公告和 SEC 文件；第三方财务网站只用于补充结构化浏览，不替代原始披露。</p></div><div className="research-earnings-links">{latest?.url && <a href={latest.url} target="_blank" rel="noreferrer"><ShieldCheck/>最新原始财报<ExternalLink/></a>}<a href={stockAnalysisUrl} target="_blank" rel="noreferrer"><CircleGauge/>Stock Analysis（补充）<ExternalLink/></a></div></header>
-    {latest ? <div className="research-earnings-grid">
-      <article className="research-earnings-verdict"><div><SourceBadge level={sourceLevel(latest, data.sources)}/><span>{latest.documentType}</span><time>{dateText(latest.publishedAt || latest.eventAt)}</time></div><h3>{latest.title}</h3><p>{summary || (aiReady ? "AI 摘要已预加载，等待研究数据刷新。" : "AI 正在后台预加载摘要与 Claims；原始文件可立即打开。")}</p>{keyPoints.length > 0 && <ul>{keyPoints.map((point) => <li key={point}>{point}</li>)}</ul>}<footer><span className={aiReady ? "research-ai-ready" : "research-ai-loading"}>{aiReady ? <><CheckCircle2/>AI 摘要已预加载</> : <><RefreshCw className="research-spin"/>AI 后台整理中</>}</span><small>AI 评价需要人工核验，不会自动修改 Thesis。</small></footer></article>
-      <article className="research-earnings-data"><header><div><span>KEY FINANCIAL DATA</span><h3>可回溯数据点</h3></div><small>{dataPoints.length} 项</small></header>{dataPoints.length ? <div>{dataPoints.map((point, index) => <p key={point}><b>{index + 1}</b><span>{point}</span></p>)}</div> : <p className="research-activity-inline-empty">正在从最新财报逐条提取带数字的 Claims。事实数据必须保留原文证据。</p>}</article>
-      <article className="research-earnings-history"><header><span>RECENT REPORTS</span><h3>近期财报材料</h3></header>{financialDocuments.slice(0, 4).map((document) => <a key={document.id} href={document.url || `/research/documents`} target={document.url ? "_blank" : undefined} rel={document.url ? "noreferrer" : undefined}><div><SourceBadge level={sourceLevel(document, data.sources)}/><b>{document.title}</b></div><span>{dateText(document.publishedAt || document.eventAt, true)}<ChevronRight/></span></a>)}</article>
+    <header><div><span className="research-eyebrow">EARNINGS DASHBOARD · OFFICIAL FIRST</span><h2>财报数据、质量评级与 AI 分析</h2><p>评级只衡量本期增长、利润率和披露完整度，不是股票买入/卖出评级。所有数字保留原始证据。</p></div><div className="research-earnings-links">{reports.length > 1 && <label className="research-earnings-period-select"><span>报告期</span><select value={latest?.id || ""} onChange={(event) => setSelectedReportId(event.target.value)}>{reports.map((document) => <option key={document.id} value={document.id}>{dateText(document.publishedAt || document.eventAt, true)} · {document.title.slice(0, 54)}</option>)}</select></label>}{latest?.url && <a href={latest.url} target="_blank" rel="noreferrer"><ShieldCheck/>原始财报<ExternalLink/></a>}<a href={stockAnalysisUrl} target="_blank" rel="noreferrer"><CircleGauge/>Stock Analysis（补充）<ExternalLink/></a></div></header>
+    {latest && dashboard ? <div className="research-earnings-dashboard">
+      <div className="research-earnings-dashboard-top">
+        <article className={`research-earnings-rating research-earnings-grade-${dashboard.rating.grade.toLowerCase().replace("/", "-")}`}><header><div><span>FINANCIAL RESULT QUALITY</span><h3>财报质量评级</h3></div><SourceBadge level={sourceLevel(latest, data.sources)}/></header><div className="research-earnings-score"><strong>{dashboard.rating.grade}</strong><span><b>{dashboard.rating.label}</b><small>{dashboard.rating.score === null ? "暂不评分" : `${dashboard.rating.score} / 100`}</small></span></div><div className="research-earnings-completeness"><span>核心数据完整度 <b>{dashboard.completeness}%</b></span><div><i style={{ width: `${dashboard.completeness}%` }}/></div></div><ul>{dashboard.rating.rationale.map((item) => <li key={item}>{item}</li>)}</ul><footer>系统规则评分 · 不是投资评级或价格预测</footer></article>
+        <article className="research-earnings-ai-analysis"><header><div><span>AI ANALYSIS</span><h3>{dashboard.periodLabel} 核心解读</h3></div><span className={aiReady ? "research-ai-ready" : "research-ai-loading"}>{aiReady ? <><CheckCircle2/>AI Generated</> : <><RefreshCw className="research-spin"/>AI 整理中</>}</span></header><p>{summary || "AI 摘要尚未完成；财务指标和规则评级仍可先查看。"}</p>{keyPoints.length > 0 && <div className="research-earnings-ai-points">{keyPoints.map((point, index) => <div key={point}><b>{index + 1}</b><span>{point}</span></div>)}</div>}<footer><span>{reportPackage.length} 份同报告期材料</span><small>AI 内容需要结合原始财报核验，不会自动修改 Thesis。</small></footer></article>
+      </div>
+      {dashboard.metrics.length ? <div className="research-earnings-metrics">{dashboard.metrics.slice(0, 7).map((metric) => <EarningsMetricCard key={metric.key} metric={metric}/>)}</div> : <div className="research-earnings-data-missing"><AlertTriangle/><span><b>尚未提取出可比较的财务指标</b><small>缺少：{dashboard.missingCoreMetrics.join("、")}。原始财报仍可打开，系统不会用推测值填空。</small></span></div>}
+      <div className="research-earnings-dashboard-bottom">
+        <article className="research-earnings-growth"><header><div><span>GROWTH TRAJECTORY</span><h3>本期增长对比</h3></div><small>{growthMetrics.length} 项可比较指标</small></header>{growthMetrics.length ? <div>{growthMetrics.map((metric) => { const growth = metric.growthPercent || 0; return <div className="research-earnings-growth-row" key={metric.key}><span>{metric.label}</span><div><i className={growth >= 0 ? "positive" : "negative"} style={{ width: `${Math.max(4, Math.min(100, Math.abs(growth)))}%` }}/></div><b className={growth >= 0 ? "positive" : "negative"}>{growth >= 0 ? "+" : ""}{growth}%</b></div>; })}</div> : <p className="research-activity-inline-empty">当前原始材料没有提供可比较的同比增速。</p>}</article>
+        <article className="research-earnings-signals"><header><span>WHAT MATTERS</span><h3>积极信号与关注点</h3></header><div><section><b>积极信号</b>{dashboard.positiveSignals.length ? dashboard.positiveSignals.map((item) => <p key={item}><CheckCircle2/>{item}</p>) : <small>尚未提取到明确的正增长信号。</small>}</section><section><b>需要关注</b>{dashboard.watchItems.length ? dashboard.watchItems.map((item) => <p key={item}><AlertTriangle/>{item}</p>) : <small>现有材料中未识别到明确的利润率、指引或资本开支压力。</small>}</section></div></article>
+        <article className="research-earnings-history"><header><span>SOURCES & REPORTS</span><h3>数据来源与近期材料</h3></header>{financialDocuments.slice(0, 5).map((document) => <a key={document.id} href={document.url || `/research/documents`} target={document.url ? "_blank" : undefined} rel={document.url ? "noreferrer" : undefined}><div><SourceBadge level={sourceLevel(document, data.sources)}/><b>{document.title}</b></div><span>{dateText(document.publishedAt || document.eventAt, true)}<ChevronRight/></span></a>)}</article>
+      </div>
     </div> : <div className="research-earnings-empty"><CircleGauge/><div><b>财报材料正在后台整理</b><p>订阅后，最新业绩公告、10-Q/10-K、电话会 Transcript 与重点分析会自动进入这里。</p></div><a href={stockAnalysisUrl} target="_blank" rel="noreferrer">先查看补充财务页<ExternalLink/></a></div>}
   </section>;
+}
+
+function EarningsMetricCard({ metric }: { metric: EarningsMetric }) {
+  const growth = metric.growthPercent;
+  return <article className="research-earnings-metric" title={metric.evidence}><header><span>{metric.label}</span><small>{metric.basis.replace("_", "-")}</small></header><strong>{metric.value}</strong><footer>{growth !== null ? <b className={growth >= 0 ? "positive" : "negative"}>{growth >= 0 ? "+" : ""}{growth}% YoY</b> : <span>本期披露值</span>}<small>悬停查看原文证据</small></footer></article>;
 }
 
 function ScenarioCard({ scenario, type, data, claims, mutate }: { scenario?: ResearchScenario; type: "BULL" | "BASE" | "BEAR"; data: ResearchPayload; claims: ResearchClaim[]; mutate: ResearchMutation }) {
@@ -540,6 +565,7 @@ type ActivityDetailPayload = {
   aiRecords: ActivityAiRecord[];
   fileUrl: string | null;
 };
+type TranslationResponse = { translation?: ResearchDocumentTranslation; cached?: boolean; error?: string };
 
 const activityLabels: Record<string, string> = {
   EARNINGS: "财报与业绩", PRESENTATION: "Presentation", CONFERENCE: "会议",
@@ -711,6 +737,7 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
+  const [translationProgress, setTranslationProgress] = useState<{ percent: number; label: string } | null>(null);
   const loadDetail = useCallback(async () => {
     try {
       const response = await fetch(`/api/research/documents/${encodeURIComponent(documentId)}`, { cache: "no-store" });
@@ -750,15 +777,35 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
   };
   const translate = async () => {
     setActionBusy("translation");
+    setError(null);
+    setTranslationProgress({ percent: 8, label: "正在整理摘要、Key Points 与 Claims" });
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 120_000);
+    const progressTimer = window.setInterval(() => setTranslationProgress((current) => {
+      if (!current) return current;
+      const percent = Math.min(88, current.percent + (current.percent < 40 ? 6 : current.percent < 70 ? 3 : 1));
+      const label = percent < 35 ? "正在发送结构化研究内容" : percent < 70 ? "AI 正在翻译并保持数字与证据" : "正在等待模型返回完整 Claims";
+      return { percent, label };
+    }), 900);
     try {
-      const response = await fetch(`/api/research/documents/${encodeURIComponent(documentId)}/translate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ targetLanguage: "zh-CN" }) });
-      const result = await response.json() as { error?: string };
+      const response = await fetch(`/api/research/documents/${encodeURIComponent(documentId)}/translate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ targetLanguage: "zh-CN" }), signal: controller.signal });
+      const result = await response.json() as TranslationResponse;
       if (!response.ok) throw new Error(result.error || "翻译失败");
-      await loadDetail();
+      if (!result.translation) throw new Error("翻译已返回，但缺少可显示的结果。");
+      setTranslationProgress({ percent: 96, label: result.cached ? "正在读取已保存的翻译" : "翻译完成，正在更新当前内容" });
+      setDetail((current) => current ? { ...current, translations: [result.translation!, ...current.translations.filter((item) => item.targetLanguage !== result.translation!.targetLanguage)] } : current);
       setShowTranslation(true);
       setError(null);
-    } catch (caught) { setError(caught instanceof Error ? caught.message : "翻译失败"); }
-    finally { setActionBusy(null); }
+      setTranslationProgress({ percent: 100, label: "中文摘要与 Claims 已显示" });
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+    } catch (caught) {
+      setError(caught instanceof DOMException && caught.name === "AbortError" ? "翻译等待超过 120 秒，已停止。原文和已生成内容没有变化，可稍后重试。" : caught instanceof Error ? caught.message : "翻译失败");
+    } finally {
+      window.clearInterval(progressTimer);
+      window.clearTimeout(timeout);
+      setTranslationProgress(null);
+      setActionBusy(null);
+    }
   };
   const addNote = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -809,6 +856,8 @@ function ActivityDetailDrawer({ documentId, mutate, onClose }: { documentId: str
     {loading && !detail ? <div className="research-activity-drawer-loading"><RefreshCw className="research-spin"/>正在读取原文与研究记录…</div> : error && !detail ? <div className="research-ai-unavailable"><AlertTriangle/><span>{error}</span></div> : document && detail ? <div className="research-activity-detail-body">
       {document.dateConfidence && document.dateConfidence !== "CONFIRMED" && <div className="research-activity-date-notice"><CalendarDays/><span><b>{dateConfidenceLabels[document.dateConfidence] || document.dateConfidence}：{activityDateLabel(document)}</b><small>{document.eventEndAt ? "这是一个日期窗口，不是官方确认的单日事件。官方公告发布后，系统会用确认日期替换该占位。" : "该日期尚未获得公司或监管机构正式确认。"}</small></span></div>}
       <div className="research-activity-detail-actions"><button type="button" className={`research-translate-primary${showTranslation ? " active" : ""}`} disabled={actionBusy === "translation"} onClick={toggleTranslation} title="快速翻译标题、AI 摘要、Key Points、Claims 与证据"><Languages/>{actionBusy === "translation" ? "重点翻译中…" : showTranslation ? "查看英文" : translationComplete ? "显示中文" : "快速翻译重点"}</button><button type="button" className={detail.engagement.isFavorite ? "active" : ""} disabled={actionBusy === "isFavorite"} onClick={() => void toggleEngagement("isFavorite")}><Bookmark fill={detail.engagement.isFavorite ? "currentColor" : "none"}/>收藏</button><button type="button" className={detail.engagement.isLiked ? "active" : ""} disabled={actionBusy === "isLiked"} onClick={() => void toggleEngagement("isLiked")}><Heart fill={detail.engagement.isLiked ? "currentColor" : "none"}/>喜欢</button>{document.url && <a href={document.url} target="_blank" rel="noreferrer"><ExternalLink/>{documentTags.includes("market-released") ? "官方数据" : documentTags.includes("expected-event") || documentTags.includes("market-scheduled") ? "官方日历" : "原始链接"}</a>}{document.transcriptUrl && <a href={document.transcriptUrl} target="_blank" rel="noreferrer"><Quote/>Transcript / Webcast</a>}{(detail.fileUrl || document.downloadUrl) && <a href={detail.fileUrl ? `${detail.fileUrl}?download=1` : document.downloadUrl || "#"} target="_blank" rel="noreferrer"><Download/>下载材料</a>}</div>
+      {translationProgress && <div className="research-translation-progress" role="status" aria-live="polite"><div><span><Languages/>中文研究内容处理中</span><b>{translationProgress.percent}%</b></div><div className="research-translation-progress-track"><i style={{ width: `${translationProgress.percent}%` }}/></div><small>{translationProgress.label}。页面可以继续阅读，请勿重复点击。</small></div>}
+      {error && <div className="research-activity-action-error" role="alert"><AlertTriangle/><span><b>操作没有完成</b><small>{error}</small></span><button type="button" onClick={() => setError(null)} aria-label="关闭错误提示"><X/></button></div>}
       {showTranslation && translationComplete && <div className="research-translation-active"><Languages/>正在显示中文重点：标题、摘要、Key Points、Claims 与证据已切换；完整原文保持原语言，避免长文翻译拖慢页面。</div>}
       {cpiSnapshot && <section className="research-macro-release-card"><header><div><span>OFFICIAL RELEASE</span><h3>美国 CPI 发布快照</h3></div><small>A 级来源 · BLS Table 1</small></header><div className="research-macro-metrics">{macroMetrics.map((metric) => <article key={metric.label}><span>{metric.label}</span><strong className={metric.actual < metric.consensus ? "cooler" : "hotter"}>{metric.actual > 0 ? "+" : ""}{metric.actual.toFixed(1)}%</strong><small>预期 {metric.consensus > 0 ? "+" : ""}{metric.consensus.toFixed(1)}% · 前值 {metric.previous > 0 ? "+" : ""}{metric.previous.toFixed(1)}%</small></article>)}</div><div className="research-macro-drivers"><span>能源 MoM <b>{cpiSnapshot.energyMoM.value.toFixed(1)}%</b></span><span>汽油 MoM <b>{cpiSnapshot.gasolineMoM.value.toFixed(1)}%</b></span><span>住房 MoM <b>+{cpiSnapshot.shelterMoM.value.toFixed(1)}%</b></span></div><p><b>研究解读，不是官方结论：</b> 数据全面低于预期，能源回落是 headline 的主要拖累；核心 CPI 持平且住房放缓，说明降温不只来自汽油。短期降低进一步收紧压力，但同比通胀仍高于 2% 目标。</p></section>}
       <section className="research-activity-detail-summary"><header><div><span>{summaryRecord ? "AI SUMMARY" : documentTags.includes("system-analyzed") ? "SOURCE-BACKED SUMMARY" : "SUMMARY"}</span><h3>{summaryRecord ? "摘要与 Key points" : "官方数据摘要与研究解读"}</h3></div><div className="research-activity-summary-actions"><button type="button" className="research-translate-primary" disabled={actionBusy === "translation"} onClick={toggleTranslation}><Languages/>{actionBusy === "translation" ? "翻译中…" : showTranslation ? "查看英文" : translationComplete ? "显示中文" : "翻译摘要与 Claims"}</button>{summaryRecord && <div className="research-activity-review-jump"><small>AI 生成 · 已直接显示 · {summaryRecord.model}</small></div>}</div></header><p>{displaySummary || "尚无摘要。没有配置 API Key 时仍可在文档页手动填写摘要。"}</p>{displayKeyPoints.length > 0 && <div className="research-key-points">{displayKeyPoints.map((point, index) => <div key={`${index}-${point}`}><b>{index + 1}</b><span>{point}</span></div>)}</div>}{stringList(visibleSummaryOutput?.uncertainties).length > 0 && <details><summary>不确定性与缺失上下文</summary>{stringList(visibleSummaryOutput?.uncertainties).map((item) => <p key={item}>{item}</p>)}</details>}</section>

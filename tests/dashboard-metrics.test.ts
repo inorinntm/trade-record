@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterDashboardPeriod, reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
+import { filterDashboardPeriod, normalizeDailyPerformanceCurrency, reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
 
 const row = (date: string, dailyPnl: number, commissions: number) => ({
   currency: "USD", reportDate: date, fromDate: date, toDate: date,
@@ -28,5 +28,15 @@ describe("dashboard account metrics", () => {
     const rows = [{ date: "2026-06-01" }, { date: "2026-07-10" }, { date: "2026-07-15" }];
     const result = filterDashboardPeriod(rows, "7D", (item) => item.date, new Date("2026-07-16T12:00:00Z"));
     expect(result).toEqual([{ date: "2026-07-10" }, { date: "2026-07-15" }]);
+  });
+
+  it("converts a historical HKD NAV row into the account's current USD display currency", () => {
+    const converted = normalizeDailyPerformanceCurrency([{
+      ...row("20260710", 5.886916907, -1), currency: "HKD",
+      startingNav: 10000, endingNav: 10005.886916907, externalFlows: 0,
+    }], "USD", [{ executedAtUtc: "2026-07-10T13:30:00Z", fxRate: 7.8397 }]);
+    expect(converted).toHaveLength(1);
+    expect(converted[0]).toMatchObject({ currency: "USD", convertedFromCurrency: "HKD", conversionRate: 7.8397 });
+    expect(Number(converted[0].endingNav)).toBeCloseTo(1276.3099, 3);
   });
 });

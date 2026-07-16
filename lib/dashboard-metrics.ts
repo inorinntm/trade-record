@@ -16,6 +16,17 @@ export type DailyAccountPerformanceLike = {
   other: string | number;
 };
 
+export type ConvertibleDailyAccountPerformanceLike = DailyAccountPerformanceLike & {
+  startingNav: string | number;
+  endingNav: string | number;
+  externalFlows: string | number;
+};
+
+export type HistoricalFxRateLike = {
+  executedAtUtc: string;
+  fxRate: string | number;
+};
+
 export type DashboardChartPeriod = "7D" | "30D" | "90D" | "YTD" | "ALL";
 
 export const dashboardChartPeriods: Array<{ value: DashboardChartPeriod; label: string }> = [
@@ -27,6 +38,53 @@ export const dashboardChartPeriods: Array<{ value: DashboardChartPeriod; label: 
 ];
 
 const d = (value: Decimal.Value | null | undefined) => new Decimal(value ?? 0);
+
+const convertibleMoneyFields: Array<keyof Pick<ConvertibleDailyAccountPerformanceLike,
+  "startingNav" | "endingNav" | "externalFlows" | "dailyPnl" | "realized" | "changeInUnrealized" | "commissions" | "dividends" | "interest" | "fees" | "fxTranslation" | "other">> = [
+  "startingNav", "endingNav", "externalFlows", "dailyPnl", "realized", "changeInUnrealized", "commissions",
+  "dividends", "interest", "fees", "fxTranslation", "other",
+];
+
+function flexReportTimestamp(value: string): number {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 8) return Number.NaN;
+  return Date.UTC(Number(digits.slice(0, 4)), Number(digits.slice(4, 6)) - 1, Number(digits.slice(6, 8)), 16);
+}
+
+export function usdHkdRateForReportDate(rates: readonly HistoricalFxRateLike[], reportDate: string): number | null {
+  const target = flexReportTimestamp(reportDate);
+  if (!Number.isFinite(target)) return null;
+  const candidates = rates.map((item) => ({
+    rate: Number(item.fxRate),
+    timestamp: new Date(item.executedAtUtc).getTime(),
+  })).filter((item) => Number.isFinite(item.rate) && item.rate >= 6 && item.rate <= 10 && Number.isFinite(item.timestamp))
+    .sort((left, right) => Math.abs(left.timestamp - target) - Math.abs(right.timestamp - target));
+  return candidates[0]?.rate ?? null;
+}
+
+export function normalizeDailyPerformanceCurrency<T extends ConvertibleDailyAccountPerformanceLike>(
+  rows: readonly T[],
+  targetCurrency: string,
+  rates: readonly HistoricalFxRateLike[],
+): Array<T & { convertedFromCurrency?: string; conversionRate?: number }> {
+  const target = targetCurrency.toUpperCase();
+  return rows.flatMap((row) => {
+    const source = row.currency.toUpperCase();
+    if (source === target) return [{ ...row, currency: target }];
+    if (!([source, target].every((currency) => currency === "USD" || currency === "HKD"))) return [];
+    const rate = usdHkdRateForReportDate(rates, row.reportDate);
+    if (!rate) return [];
+    const converted = { ...row } as T & { convertedFromCurrency?: string; conversionRate?: number };
+    for (const field of convertibleMoneyFields) {
+      const value = d(row[field]);
+      converted[field] = (source === "HKD" && target === "USD" ? value.div(rate) : value.mul(rate)).toString() as T[typeof field];
+    }
+    converted.currency = target;
+    converted.convertedFromCurrency = source;
+    converted.conversionRate = rate;
+    return [converted];
+  });
+}
 
 export function dashboardPeriodStart(period: DashboardChartPeriod, asOf = new Date()): number | null {
   if (period === "ALL") return null;

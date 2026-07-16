@@ -63,7 +63,7 @@ AI 摘要、翻译和 Claims 都与原文分开保存，不会覆盖原始内容
 
 “原始文档”默认是当前研究阅读清单，而不是全部历史记录：最新 10-K、最近四个季度 10-Q / 财报 / Transcript、重大 8-K、近期 Presentation、监管材料和高质量报道优先；例行持股申报、过旧材料、D/E 级噪音和重复转述默认收起。用户收藏的文档始终保留，完整记录可切换到“全部历史档案”查看，列表按原始发布时间倒序。
 
-“待确认”只展示需要用户作出研究判断的结构化建议。A 级原始文档中置信度至少 95、且证据逐字存在于原文的 FACT 会通过确定性规则自动确认；推断、观点、预测、传闻和其他事实建议仍需人工确认。正式 Claims 页面只显示 `CONFIRMED` / `EDITED`，待确认建议只在 Review Queue 中出现。采用摘要会写入独立摘要字段；拒绝只拒绝 AI 建议，不删除原文；稍后处理不改变任何研究数据。
+AI 摘要、Key Points 和通过严格结构校验的市场相关 Claims 会在生成后直接展示，不再进入逐条“待确认”队列。用户在 Activity 中同时看到原文、摘要、关键点、Claims 与证据，并可在 Activity 或按公司分组的 Claims 页面软删除低价值内容。软删除不会删除原文、AI 处理记录或审计历史；AI 仍不会自动修改 Thesis、Scenario 概率或建立正式 Claim Relation。
 
 Research Inbox 使用每家公司的订阅基线和复查检查点，只保存基线之后真正可能改变基本面判断的变化。财报、重大官方文件、已确认的纠正/冲突、高严重度 Risk、临近 Catalyst 与来源故障会持久化；促销、社区活动和普通产品内容默认过滤。Critical 项必须由用户显式确认，打开页面不会自动清除。前端每 3 分钟做一次 due-only 后台检查，只在数据发生变化时局部更新研究区域。
 
@@ -162,7 +162,7 @@ Document 额外保存 Activity 类型、活动开始/结束时间、日期可信
 - `canonicalClaimId` 将语义相同的 Claim 指向统一 Claim，同时保留每份原始 Claim。
 - `ClaimSource.sourceRole` 区分 ORIGINAL、INDEPENDENT_CONFIRMATION、SECONDARY_REPORT、COMMENTARY、REPOST 和 CORRECTION。
 - 来源等级、观点方向、可信度、重要性和独立性分别保存。
-- 合并、关系建立和 AI 建议都需要人工确认。
+- 合并与关系建立仍由用户显式执行；AI 摘要和 Claims 直接展示，可按需软删除。
 
 ## 数据库 Migration
 

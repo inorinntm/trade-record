@@ -54,6 +54,8 @@ export class OpenCodeZenResearchAiProvider implements ResearchAiProvider {
       body: JSON.stringify({
         model: this.model,
         stream: false,
+        temperature: 0.1,
+        max_tokens: request.maxOutputTokens ?? (request.operation === "extractClaims" ? 2_200 : request.operation === "summarizeDocument" ? 1_400 : 2_000),
         messages: [
           { role: "system", content: request.systemPrompt },
           {

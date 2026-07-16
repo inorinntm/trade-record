@@ -81,7 +81,7 @@ function validDate(year: number, month: number, day: number): boolean {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-function collectDateCandidates(value: string): DateCandidate[] {
+function collectDateCandidates(value: string, publishedAt?: string | null): DateCandidate[] {
   const candidates: DateCandidate[] = [];
   const add = (year: number, month: number, day: number, index: number, matchedText: string) => {
     if (year >= 2020 && year <= 2100 && validDate(year, month, day)) candidates.push({ year, month, day, index, matchedText });
@@ -101,7 +101,24 @@ function collectDateCandidates(value: string): DateCandidate[] {
   for (const match of value.matchAll(/(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g)) {
     add(Number(match[1]), Number(match[2]), Number(match[3]), match.index ?? 0, match[0]);
   }
-  return candidates;
+  const published = publishedAt ? new Date(publishedAt) : null;
+  if (published && Number.isFinite(published.getTime())) {
+    for (const match of value.matchAll(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!,?\s*20\d{2})/gi)) {
+      const month = monthNumbers[match[1].toLowerCase()];
+      const day = Number(match[2]);
+      let year = published.getUTCFullYear();
+      const sameYear = Date.UTC(year, month - 1, day, 12);
+      if (sameYear < published.getTime() - 45 * 86_400_000) year += 1;
+      add(year, month, day, match.index ?? 0, match[0]);
+    }
+  }
+  const seen = new Set<string>();
+  return candidates.filter((candidate) => {
+    const key = `${candidate.year}-${candidate.month}-${candidate.day}-${candidate.index}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function timeZoneDetails(label: string | undefined, month: number): { zone: string | null; offsetHours: number } {
@@ -133,16 +150,15 @@ function evidenceAround(value: string, candidate: DateCandidate): string {
   return value.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 500);
 }
 
-export function detectFutureActivity(input: DetectionInput): DetectedFutureActivity | null {
+function detectMaterialActivity(input: DetectionInput, futureOnly: boolean): DetectedFutureActivity | null {
   const now = input.now ?? new Date();
   const titleAndSummary = `${input.title}\n${input.summary || ""}`;
   const combined = `${titleAndSummary}\n${(input.text || "").slice(0, 120_000)}`;
   const kind = materialActivityKind(combined);
   if (!kind) return null;
-  const candidates = collectDateCandidates(combined).filter((candidate) => {
-    const dateKey = `${candidate.year}-${String(candidate.month).padStart(2, "0")}-${String(candidate.day).padStart(2, "0")}`;
+  const candidates = collectDateCandidates(combined, input.publishedAt).filter((candidate) => {
     const horizon = Date.UTC(candidate.year, candidate.month - 1, candidate.day) - now.getTime();
-    return dateKey >= now.toISOString().slice(0, 10) && horizon <= 730 * 86_400_000;
+    return horizon >= -730 * 86_400_000 && horizon <= 730 * 86_400_000;
   });
   if (!candidates.length) return null;
   const keyword = kind === "EARNINGS" ? /earnings|financial results|quarterly results|财报|业绩/i
@@ -154,12 +170,14 @@ export function detectFutureActivity(input: DetectionInput): DetectedFutureActiv
     const inHeadline = candidate.index <= titleAndSummary.length;
     const instant = candidateInstant(candidate, combined);
     const keywordNearby = keyword.test(nearby);
-    return { candidate, instant, eligible: keywordNearby || inHeadline && headlineHasEvent,
+    const nonEventDate = /\b(?:replay|recording|archive)\b[\s\S]{0,120}\b(?:available|until|through|expire|expires)\b|\bavailable\s+until\b/i.test(nearby);
+    return { candidate, instant, eligible: !nonEventDate && (keywordNearby || inHeadline && headlineHasEvent),
       score: (keywordNearby ? 30 : 0) + (inHeadline ? 20 : 0) + (instant.hasTime ? 25 : 0) - candidate.index / 100_000 };
   }).filter((candidate) => candidate.eligible).sort((a, b) => b.score - a.score || a.candidate.index - b.candidate.index);
   if (!ranked.length) return null;
   const { candidate, instant } = ranked[0];
   const eventDate = `${candidate.year}-${String(candidate.month).padStart(2, "0")}-${String(candidate.day).padStart(2, "0")}`;
+  if (futureOnly && Date.parse(instant.iso) <= now.getTime()) return null;
   const official = input.sourceLevel === "A" && input.isPrimarySource;
   const directEventDocument = official && (/event-details|events-and-presentations|webcast|conference-call/i.test(input.url || "") || keyword.test(input.title));
   return {
@@ -173,6 +191,10 @@ export function detectFutureActivity(input: DetectionInput): DetectedFutureActiv
     hasExplicitTime: instant.hasTime,
     directEventDocument,
   };
+}
+
+export function detectFutureActivity(input: DetectionInput): DetectedFutureActivity | null {
+  return detectMaterialActivity(input, true);
 }
 
 function parseTags(value: string): string[] {
@@ -217,7 +239,7 @@ export async function ensureDetectedFutureActivities(asOf = new Date(), companyI
   let detectorSourceReady = false;
   let changes = 0;
   for (const document of rows.results) {
-    const detected = detectFutureActivity({
+    const detectionInput: DetectionInput = {
       title: document.title,
       url: document.canonicalUrl || document.url,
       summary: document.summary,
@@ -226,8 +248,35 @@ export async function ensureDetectedFutureActivities(asOf = new Date(), companyI
       sourceLevel: document.sourceLevel,
       isPrimarySource: Boolean(document.isPrimarySource),
       now: asOf,
-    });
-    if (!detected) continue;
+    };
+    const detected = detectFutureActivity(detectionInput);
+    if (!detected) {
+      const currentTags = parseTags(document.tags);
+      const storedAsFuture = document.eventAt && Date.parse(document.eventAt) > asOf.getTime();
+      if (storedAsFuture && currentTags.includes("future-activity-detected")) {
+        const historical = detectMaterialActivity(detectionInput, false);
+        const historicalAt = historical && Date.parse(historical.eventAt) <= asOf.getTime() ? historical.eventAt : null;
+        const publishedAt = document.publishedAt && Date.parse(document.publishedAt) <= asOf.getTime() ? document.publishedAt : null;
+        const replayFalsePositive = /\breplay\b[\s\S]{0,160}\bavailable\s+until\b/i.test(document.rawText);
+        const correctedAt = historicalAt ?? (replayFalsePositive ? publishedAt : null);
+        if (correctedAt) {
+          const correctedTags = [...new Set(currentTags.filter((tag) => tag !== "future-activity-detected").concat("activity-date-corrected"))];
+          await d1.batch([
+            d1.prepare(`UPDATE research_documents SET event_at=?,event_end_at=NULL,activity_kind=?,document_type=?,date_confidence=?,
+              tags=?,updated_at=? WHERE id=?`).bind(correctedAt, historical?.activityKind ?? document.activityKind,
+                historical?.documentType ?? document.documentType, historical?.dateConfidence ?? document.dateConfidence,
+                JSON.stringify(correctedTags), now, document.id),
+            d1.prepare(`INSERT INTO research_audit_logs
+              (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+              VALUES (?,'Document',?,'FALSE_FUTURE_ACTIVITY_CORRECTED',?,?,'SYSTEM','content-inspection',?)`)
+              .bind(crypto.randomUUID(), document.id, JSON.stringify({ eventAt: document.eventAt }),
+                JSON.stringify({ eventAt: correctedAt, reason: "Past event date outranks replay/archive expiry date." }), now),
+          ]);
+          changes += 1;
+        }
+      }
+      continue;
+    }
     const eventKey = `${document.companyId}:${detected.activityKind}:${detected.eventDate}`;
     const derivedExternalId = `detected-future:${eventKey}`;
     if (detected.directEventDocument) {

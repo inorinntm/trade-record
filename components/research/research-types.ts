@@ -379,7 +379,7 @@ export type ResearchPayload = {
   dailyBrief?: ResearchDailyBrief | null;
 };
 
-export type ResearchView = "dashboard" | "inbox" | "market" | "companies" | "company" | "documents" | "claims" | "review" | "sources" | "search";
+export type ResearchView = "dashboard" | "inbox" | "market" | "companies" | "company" | "documents" | "claims" | "sources" | "search";
 
 export const emptyResearchPayload: ResearchPayload = {
   companies: [],

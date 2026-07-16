@@ -6,6 +6,7 @@ export interface ResearchAiProviderRequest<O extends ResearchAiOperation = Resea
   userPrompt: string;
   schemaName: string;
   jsonSchema: Record<string, unknown>;
+  maxOutputTokens?: number;
 }
 
 export interface ResearchAiProviderResult<O extends ResearchAiOperation = ResearchAiOperation> {

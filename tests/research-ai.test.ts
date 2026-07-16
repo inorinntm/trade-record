@@ -7,6 +7,7 @@ import {
   researchAiJsonSchemas,
   type ResearchAiOperationOutputs,
 } from "../lib/research/ai/schemas";
+import { buildMaterialDocumentExcerpt } from "../lib/research/ai/prompt-context";
 
 const baseClaim: ResearchAiOperationOutputs["extractClaims"]["claims"][number] = {
   claimId: null,
@@ -66,6 +67,13 @@ describe("Research AI evidence guardrails", () => {
 });
 
 describe("Research AI optional provider", () => {
+  it("keeps long prompts bounded while retaining material passages", () => {
+    const rawText = `${"routine disclosure ".repeat(4_000)}Revenue guidance increased because backlog expanded.${" appendix ".repeat(4_000)}`;
+    const excerpt = buildMaterialDocumentExcerpt(rawText, 12_000);
+    expect(excerpt.length).toBeLessThanOrEqual(12_000);
+    expect(excerpt).toContain("Revenue guidance increased because backlog expanded.");
+  });
+
   it("publishes strict object JSON Schemas for provider requests", () => {
     expect(researchAiJsonSchemas.summarizeDocument).toMatchObject({
       type: "object",
@@ -92,9 +100,11 @@ describe("Research AI optional provider", () => {
       const body = JSON.parse(String(init?.body)) as {
         messages: Array<{ role: string; content: string }>;
         response_format: { type: string };
+        max_tokens: number;
       };
       expect(String(input)).toBe("https://opencode.ai/zen/v1/chat/completions");
       expect(body.response_format).toEqual({ type: "json_object" });
+      expect(body.max_tokens).toBe(1_400);
       expect(body.messages[1]?.content).toContain("Required output JSON Schema (research_summary)");
       return new Response(JSON.stringify({
         id: "generation-1",

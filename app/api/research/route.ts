@@ -42,7 +42,7 @@ import {
   normalizeStoredClaimOutput,
   summarizeDocumentOutputSchema,
 } from "../../../lib/research/ai/schemas";
-import { reconcilePendingOfficialFactReviews } from "../../../lib/research/ai/service";
+import { publishPendingAiResearch } from "../../../lib/research/ai/service";
 import { isFormalResearchClaim } from "../../../lib/research/claim-policy";
 import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
 import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
@@ -56,6 +56,10 @@ import {
 } from "../../../lib/research/company-subscription";
 import { runResearchSync } from "../../../lib/research/ingestion";
 import { refreshResearchInbox } from "../../../lib/research/monitoring";
+import {
+  acceptedAiClaimBindValues,
+  acceptedAiClaimInsertSql,
+} from "../../../lib/research/review-acceptance";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
 let referenceDataFreshUntil = 0;
@@ -297,7 +301,7 @@ export async function GET() {
   try {
     await ensureResearchDatabase();
     await ensureResearchReferenceData();
-    await reconcilePendingOfficialFactReviews(getD1());
+    await publishPendingAiResearch(getD1());
     await refreshResearchInbox(getD1());
     return Response.json(await readResearchState());
   } catch (error) {
@@ -575,13 +579,19 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
         const original = Boolean(document.isPrimarySource);
         const sourceRole = original ? "ORIGINAL" : document.sourceType === "SNS" ? "COMMENTARY" : "SECONDARY_REPORT";
         statements.push(
-          d1.prepare(`INSERT INTO research_claims
-            (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,verification_status,
-             review_status,evidence_quote,evidence_location,first_observed_at,last_observed_at,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,'UNVERIFIED','CONFIRMED',?,?,?,?,?,?,?)`)
-            .bind(claimId, document.companyId, old.documentId, suggestion.claimText, normalized, suggestion.claimType,
-              suggestion.topic, 0, suggestion.materiality, suggestion.evidenceQuote, suggestion.evidenceLocation,
-              now, now, now, now),
+          d1.prepare(acceptedAiClaimInsertSql).bind(...acceptedAiClaimBindValues({
+            claimId,
+            companyId: document.companyId,
+            documentId: old.documentId,
+            claimText: suggestion.claimText,
+            normalizedClaimText: normalized,
+            claimType: suggestion.claimType,
+            topic: suggestion.topic,
+            materiality: suggestion.materiality,
+            evidenceQuote: suggestion.evidenceQuote,
+            evidenceLocation: suggestion.evidenceLocation,
+            observedAt: now,
+          })),
           d1.prepare(`INSERT INTO research_claim_sources
             (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,created_at,updated_at)
             VALUES (?,?,?,?,?,?,?,?,?)`)

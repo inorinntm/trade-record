@@ -13,10 +13,10 @@ import {
   type ResearchAiOperationOutput,
   ResearchAiOutputValidationError,
 } from "./schemas";
+import { buildMaterialDocumentExcerpt, MAX_DOCUMENT_PROMPT_CHARS } from "./prompt-context";
 
 const PROMPT_VERSION = "research-ai-equity-materiality-v3-zh";
 const MAX_INPUT_JSON_CHARS = 50_000;
-const MAX_DOCUMENT_PROMPT_CHARS = 120_000;
 
 const documentRequiredOperations = new Set<ResearchAiOperation>([
   "summarizeDocument",
@@ -24,6 +24,15 @@ const documentRequiredOperations = new Set<ResearchAiOperation>([
   "classifyClaims",
   "extractCatalysts",
   "extractRisks",
+]);
+
+const relatedContextOperations = new Set<ResearchAiOperation>([
+  "identifyDuplicateClaims",
+  "findOriginalSource",
+  "compareClaims",
+  "suggestClaimRelations",
+  "suggestScenarioImpact",
+  "generateDailyBrief",
 ]);
 
 const operationInstructions: Record<ResearchAiOperation, string> = {
@@ -38,34 +47,6 @@ const operationInstructions: Record<ResearchAiOperation, string> = {
   extractCatalysts: "Extract possible catalysts from the document as review-only suggestions, with exact evidence quotes where available.",
   extractRisks: "Extract possible risks from the document as review-only suggestions, with exact evidence quotes where available.",
   generateDailyBrief: "Generate a concise brief of meaningful changes only. Use stable event keys so repeated coverage can be deduplicated.",
-};
-
-const reviewTaskType: Record<ResearchAiOperation, string> = {
-  summarizeDocument: "SUMMARY_REVIEW",
-  extractClaims: "CLAIM_REVIEW",
-  classifyClaims: "CLAIM_REVIEW",
-  identifyDuplicateClaims: "DUPLICATE_REVIEW",
-  findOriginalSource: "ORIGINAL_SOURCE_REVIEW",
-  compareClaims: "CLAIM_RELATION_REVIEW",
-  suggestClaimRelations: "CLAIM_RELATION_REVIEW",
-  suggestScenarioImpact: "SCENARIO_IMPACT_REVIEW",
-  extractCatalysts: "CATALYST_REVIEW",
-  extractRisks: "RISK_REVIEW",
-  generateDailyBrief: "SUMMARY_REVIEW",
-};
-
-const reviewTitle: Record<ResearchAiOperation, string> = {
-  summarizeDocument: "Review AI document summary",
-  extractClaims: "Review AI-extracted claims and evidence",
-  classifyClaims: "Review AI claim classifications",
-  identifyDuplicateClaims: "Review AI duplicate-claim candidates",
-  findOriginalSource: "Review AI original-source candidates",
-  compareClaims: "Review AI claim comparison",
-  suggestClaimRelations: "Review AI claim-relation suggestions",
-  suggestScenarioImpact: "Review AI scenario-impact suggestions",
-  extractCatalysts: "Review AI catalyst suggestions",
-  extractRisks: "Review AI risk suggestions",
-  generateDailyBrief: "Review AI daily brief",
 };
 
 interface DocumentContext {
@@ -85,7 +66,7 @@ interface DocumentContext {
 }
 
 type ExtractedClaimSuggestion = ResearchAiOperationOutput<"extractClaims">["claims"][number];
-type AutoConfirmDocumentContext = Pick<DocumentContext, "id" | "companyId" | "publishedAt" | "rawText" | "sourceLevel" | "isPrimarySource">;
+type PublishDocumentContext = Pick<DocumentContext, "id" | "companyId" | "publishedAt" | "rawText" | "sourceLevel" | "sourceType" | "isPrimarySource">;
 
 interface CompanyContext {
   id: string;
@@ -208,20 +189,20 @@ function buildPrompts(
   document: DocumentContext | null,
   related: RelatedContext,
 ): { systemPrompt: string; userPrompt: string } {
-  const documentText = document?.rawText.slice(0, MAX_DOCUMENT_PROMPT_CHARS) ?? "";
+  const documentText = document ? buildMaterialDocumentExcerpt(document.rawText) : "";
   const truncationNotice = document && document.rawText.length > documentText.length
     ? `\n[Prompt copy truncated at ${MAX_DOCUMENT_PROMPT_CHARS} characters; do not invent omitted content.]`
     : "";
   return {
     systemPrompt: [
-      "You are a review-only public-equity research assistant.",
+      "You are a public-equity research assistant whose structured output is displayed directly beside the preserved source text.",
       "Return only JSON matching the supplied schema. Use only the supplied D1 context and preserved document text.",
       "Do not fabricate IDs, quotations, dates, sources, or certainty. Every evidence quote must be copied verbatim.",
       "Write summaries, key points, claimText, explanations, rationales, warnings and other research narrative in Simplified Chinese. Keep evidenceQuote verbatim in the source language so users can verify it against the preserved original text.",
       "FACT means a verifiable statement about a past or current state. Guidance, plans, expectations, targets, and other future-looking statements are FORECAST, never FACT.",
       "Do not output a confidence score. Materiality is about plausible effect on company fundamentals or valuation, not whether a sentence is easy to verify.",
       "Exclude low-signal product marketing such as discounts, coupons, giveaways, routine game availability, awards, and community announcements unless the document explicitly establishes a material financial, competitive, regulatory, or operational effect.",
-      "Your output is a suggestion for human review. Never claim to have changed a Claim, relation, Scenario, probability, Thesis, Catalyst, or Risk.",
+      "Clearly separate source-backed statements from inference and opinion. Never claim to have changed a relation, Scenario, probability, Thesis, Catalyst, or Risk.",
       operationInstructions[operation],
     ].join(" "),
     userPrompt: [
@@ -232,25 +213,6 @@ function buildPrompts(
       `Related D1 records:\n${JSON.stringify(related)}`,
     ].join("\n\n"),
   };
-}
-
-function outputMateriality(output: unknown): string | null {
-  const ranks = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 } as const;
-  let selected: keyof typeof ranks | null = null;
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) value.forEach(visit);
-    else if (value && typeof value === "object") {
-      for (const [key, child] of Object.entries(value)) {
-        if (["materiality", "importance", "severity"].includes(key) && typeof child === "string" && child in ranks) {
-          const candidate = child as keyof typeof ranks;
-          if (!selected || ranks[candidate] > ranks[selected]) selected = candidate;
-        }
-        visit(child);
-      }
-    }
-  };
-  visit(output);
-  return selected;
 }
 
 async function updateFailure(
@@ -272,68 +234,70 @@ function isInvalidOutputError(error: unknown): boolean {
     (error instanceof Error && error.name === "ZodError");
 }
 
-async function prepareAutoConfirmedOfficialFacts(
+async function prepareVisibleAiClaims(
   d1: D1Database,
-  document: AutoConfirmDocumentContext,
+  document: PublishDocumentContext,
   suggestions: readonly ExtractedClaimSuggestion[],
   at: string,
   aiRecordId: string | null,
-): Promise<{ pendingClaims: ExtractedClaimSuggestion[]; statements: D1PreparedStatement[]; autoConfirmedCount: number }> {
-  const pendingClaims: ExtractedClaimSuggestion[] = [];
+): Promise<{ statements: D1PreparedStatement[]; publishedCount: number; verifiedFactCount: number }> {
   const statements: D1PreparedStatement[] = [];
-  let autoConfirmedCount = 0;
+  let publishedCount = 0;
+  let verifiedFactCount = 0;
   for (const suggestion of suggestions) {
-    if (!shouldAutoConfirmOfficialFact({
+    const verifiedFact = shouldAutoConfirmOfficialFact({
       claimType: suggestion.claimType,
       evidenceQuote: suggestion.evidenceQuote,
       rawText: document.rawText,
       sourceLevel: document.sourceLevel,
       isPrimarySource: document.isPrimarySource,
-    })) {
-      pendingClaims.push(suggestion);
-      continue;
-    }
+    });
     const normalized = normalizeClaimText(suggestion.claimText);
     const existing = await d1.prepare(`SELECT id FROM research_claims
       WHERE document_id=? AND normalized_claim_text=? AND deleted_at IS NULL LIMIT 1`)
       .bind(document.id, normalized).first<{ id: string }>();
     const claimId = existing?.id ?? crypto.randomUUID();
     if (existing) {
-      statements.push(d1.prepare(`UPDATE research_claims SET verification_status='VERIFIED',
+      statements.push(d1.prepare(`UPDATE research_claims SET verification_status=?,
         review_status='CONFIRMED',evidence_quote=?,evidence_location=?,confidence=?,materiality=?,updated_at=? WHERE id=?`)
-        .bind(suggestion.evidenceQuote, suggestion.evidenceLocation, 0, suggestion.materiality, at, claimId));
+        .bind(verifiedFact ? "VERIFIED" : "UNVERIFIED", suggestion.evidenceQuote, suggestion.evidenceLocation, 0, suggestion.materiality, at, claimId));
     } else {
       statements.push(d1.prepare(`INSERT INTO research_claims
         (id,company_id,document_id,claim_text,normalized_claim_text,claim_type,topic,confidence,materiality,
          verification_status,review_status,evidence_quote,evidence_location,first_observed_at,last_observed_at,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,'VERIFIED','CONFIRMED',?,?,?,?,?,?)`)
+        VALUES (?,?,?,?,?,?,?,?,?,?,'CONFIRMED',?,?,?,?,?,?)`)
         .bind(claimId, document.companyId, document.id, suggestion.claimText, normalized, suggestion.claimType,
-          suggestion.topic, 0, suggestion.materiality, suggestion.evidenceQuote,
+          suggestion.topic, 0, suggestion.materiality, verifiedFact ? "VERIFIED" : "UNVERIFIED", suggestion.evidenceQuote,
           suggestion.evidenceLocation, document.publishedAt ?? at, document.publishedAt ?? at, at, at));
     }
+    const original = Boolean(document.isPrimarySource);
+    const sourceRole = original ? "ORIGINAL" : document.sourceType === "SNS" ? "COMMENTARY" : "SECONDARY_REPORT";
     statements.push(
       d1.prepare(`INSERT INTO research_claim_sources
         (id,claim_id,document_id,source_role,is_independent_source,is_original_source,discovered_at,created_at,updated_at)
-        VALUES (?,?,?,'ORIGINAL',1,1,?,?,?)
-        ON CONFLICT(claim_id,document_id) DO UPDATE SET source_role='ORIGINAL',is_independent_source=1,
-         is_original_source=1,updated_at=excluded.updated_at,deleted_at=NULL`)
-        .bind(crypto.randomUUID(), claimId, document.id, at, at, at),
+        VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(claim_id,document_id) DO UPDATE SET source_role=excluded.source_role,
+         is_independent_source=excluded.is_independent_source,is_original_source=excluded.is_original_source,
+         updated_at=excluded.updated_at,deleted_at=NULL`)
+        .bind(crypto.randomUUID(), claimId, document.id, sourceRole, original ? 1 : 0, original ? 1 : 0,
+          document.publishedAt ?? at, at, at),
       d1.prepare(`UPDATE research_review_tasks SET status='CONFIRMED',resolved_at=?,updated_at=?
         WHERE claim_id=? AND status IN ('PENDING','IN_PROGRESS','SNOOZED')`).bind(at, at, claimId),
       d1.prepare(`INSERT INTO research_audit_logs
         (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
-        VALUES (?,'Claim',?,'OFFICIAL_FACT_AUTO_CONFIRMED',NULL,?,'SYSTEM','deterministic-source-verification',?)`)
+        VALUES (?,'Claim',?,'AI_CLAIM_PUBLISHED',NULL,?,'AI','direct-visible-research',?)`)
         .bind(crypto.randomUUID(), claimId, JSON.stringify({
           documentId: document.id,
           sourceLevel: document.sourceLevel,
-          isPrimarySource: true,
-          evidenceVerified: true,
+          isPrimarySource: original,
+          evidenceVerified: verifiedFact,
           aiRecordId,
         }), at),
     );
-    autoConfirmedCount += 1;
+    publishedCount += 1;
+    if (verifiedFact) verifiedFactCount += 1;
   }
-  return { pendingClaims, statements, autoConfirmedCount };
+  return { statements, publishedCount, verifiedFactCount };
 }
 
 export async function runResearchAiOperation<O extends ResearchAiOperation>(
@@ -354,7 +318,11 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
     throw new ResearchAiRequestError("documentId does not belong to input.companyId.");
   }
   const company = await loadCompany(d1, document?.companyId ?? requestedCompanyId);
-  const related = await loadRelatedContext(d1, document?.companyId ?? requestedCompanyId);
+  const related = relatedContextOperations.has(request.operation)
+    ? await loadRelatedContext(d1, document?.companyId ?? requestedCompanyId)
+    : { companies: [{ id: company.id, ticker: company.ticker, companyName: company.companyName,
+      currentThesis: company.currentThesis, researchStatus: company.researchStatus }],
+      documents: [], claims: [], scenarios: [], catalysts: [], risks: [] };
   const prompts = buildPrompts(request.operation, inputJson, document, related);
   const inputHash = await sha256Hex(JSON.stringify({
     operation: request.operation,
@@ -381,44 +349,35 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
       userPrompt: prompts.userPrompt,
       schemaName: `research_${request.operation}`,
       jsonSchema: researchAiJsonSchemas[request.operation],
+      maxOutputTokens: request.operation === "extractClaims" ? 2_200 : request.operation === "summarizeDocument" ? 1_400 : 2_000,
     });
     rawOutput = providerResult.rawOutput;
     modelVersion = providerResult.modelVersion;
     const output = parseResearchAiOutput(request.operation, JSON.parse(rawOutput), { documentText: document?.rawText });
-    let reviewOutput: ResearchAiOperationOutput<O> = output;
-    let autoConfirmStatements: D1PreparedStatement[] = [];
-    let autoConfirmedCount = 0;
+    const publishStatements: D1PreparedStatement[] = [];
+    let publishedClaims = 0;
+    let verifiedFacts = 0;
     if (request.operation === "extractClaims" && document) {
       const extracted = output as ResearchAiOperationOutput<"extractClaims">;
-      const prepared = await prepareAutoConfirmedOfficialFacts(d1, document, extracted.claims, createdAt, recordId);
-      autoConfirmStatements = prepared.statements;
-      autoConfirmedCount = prepared.autoConfirmedCount;
-      reviewOutput = { ...extracted, claims: prepared.pendingClaims } as ResearchAiOperationOutput<O>;
+      const prepared = await prepareVisibleAiClaims(d1, document, extracted.claims, createdAt, recordId);
+      publishStatements.push(...prepared.statements);
+      publishedClaims = prepared.publishedCount;
+      verifiedFacts = prepared.verifiedFactCount;
     }
-    const parsedOutput = JSON.stringify(reviewOutput);
+    const parsedOutput = JSON.stringify(output);
     const completedAt = new Date().toISOString();
-    const materiality = outputMateriality(reviewOutput);
-    const priorityScore = materiality === "CRITICAL" ? 900 : materiality === "HIGH" ? 600 : materiality === "MEDIUM" ? 300 : 200;
-    const priority = priorityScore >= 900 ? "CRITICAL" : priorityScore >= 600 ? "HIGH" : "MEDIUM";
-    const requiresReview = request.operation !== "extractClaims"
-      || (reviewOutput as ResearchAiOperationOutput<"extractClaims">).claims.length > 0;
-    const reviewTaskId = requiresReview ? crypto.randomUUID() : null;
+    const reviewTaskId = null;
     const statements: D1PreparedStatement[] = [
       d1.prepare(`UPDATE research_ai_processing_records
-        SET raw_output=?,parsed_output=?,model_version=?,status=?,error_message=NULL,generated_at=? WHERE id=?`)
-        .bind(rawOutput, parsedOutput, modelVersion, requiresReview ? "REVIEW_REQUIRED" : "SUCCEEDED", completedAt, recordId),
-      ...autoConfirmStatements,
+        SET raw_output=?,parsed_output=?,model_version=?,status='SUCCEEDED',error_message=NULL,generated_at=? WHERE id=?`)
+        .bind(rawOutput, parsedOutput, modelVersion, completedAt, recordId),
+      ...publishStatements,
     ];
-    if (requiresReview && reviewTaskId) {
-      statements.push(d1.prepare(`INSERT INTO research_review_tasks
-        (id,company_id,document_id,task_type,title,suggestion,evidence_snapshot,source_level_snapshot,materiality,priority,priority_score,status,
-         due_at,snoozed_until,resolved_at,created_at,updated_at,deleted_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,'PENDING',NULL,NULL,NULL,?,?,NULL)`)
-        .bind(reviewTaskId, company.id, document?.id ?? null, reviewTaskType[request.operation], reviewTitle[request.operation],
-          parsedOutput, document?.rawText.slice(0, 4_000) ?? null, document?.sourceLevel ?? null, materiality, priority, priorityScore,
-          completedAt, completedAt));
-    }
-    if (document && !requiresReview) {
+    if (document && request.operation === "summarizeDocument") {
+      const summary = output as ResearchAiOperationOutput<"summarizeDocument">;
+      statements.push(d1.prepare(`UPDATE research_documents SET summary=?,processing_status='COMPLETED',
+        review_status='CONFIRMED',updated_at=? WHERE id=?`).bind(summary.summary, completedAt, document.id));
+    } else if (document) {
       statements.push(d1.prepare(`UPDATE research_documents SET processing_status='COMPLETED',updated_at=? WHERE id=?`)
         .bind(completedAt, document.id));
     }
@@ -426,8 +385,8 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
       d1.prepare(`INSERT INTO research_audit_logs
         (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
         VALUES (?,'AiProcessingRecord',?,?,NULL,?,'AI',?,?)`)
-        .bind(crypto.randomUUID(), recordId, requiresReview ? "AI_SUGGESTION_CREATED" : "AI_RESULT_COMPLETED",
-          JSON.stringify({ operation: request.operation, reviewTaskId, status: requiresReview ? "REVIEW_REQUIRED" : "SUCCEEDED", autoConfirmedCount }),
+        .bind(crypto.randomUUID(), recordId, "AI_RESULT_PUBLISHED",
+          JSON.stringify({ operation: request.operation, reviewTaskId, status: "SUCCEEDED", publishedClaims, verifiedFacts }),
           `${provider.name}:${provider.model}`, completedAt),
     );
     await d1.batch(statements);
@@ -435,7 +394,7 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
       recordId,
       reviewTaskId,
       operation: request.operation,
-      status: requiresReview ? "REVIEW_REQUIRED" : "SUCCEEDED",
+      status: "SUCCEEDED",
       provider: provider.name,
       model: provider.model,
       modelVersion,
@@ -447,17 +406,18 @@ export async function runResearchAiOperation<O extends ResearchAiOperation>(
   }
 }
 
-export async function reconcilePendingOfficialFactReviews(d1: D1Database): Promise<{
+export async function publishPendingAiResearch(d1: D1Database): Promise<{
   tasksChanged: number;
   factsAutoConfirmed: number;
 }> {
   const tasks = await d1.prepare(`SELECT t.id,t.document_id AS documentId,t.suggestion,
       d.company_id AS companyId,d.published_at AS publishedAt,d.raw_text AS rawText,
-      d.source_level_snapshot AS sourceLevel,d.is_primary_source AS isPrimarySource
+      d.source_level_snapshot AS sourceLevel,d.is_primary_source AS isPrimarySource,s.source_type AS sourceType
     FROM research_review_tasks t
     JOIN research_documents d ON d.id=t.document_id
-    WHERE t.task_type='CLAIM_REVIEW' AND t.claim_id IS NULL AND t.status='PENDING'
-      AND t.deleted_at IS NULL AND d.deleted_at IS NULL AND d.source_level_snapshot='A' AND d.is_primary_source=1
+    JOIN research_sources s ON s.id=d.source_id
+    WHERE t.task_type='CLAIM_REVIEW' AND t.claim_id IS NULL AND t.status IN ('PENDING','IN_PROGRESS','SNOOZED')
+      AND t.deleted_at IS NULL AND d.deleted_at IS NULL
     ORDER BY t.created_at ASC LIMIT 100`).all<{
       id: string;
       documentId: string;
@@ -467,6 +427,7 @@ export async function reconcilePendingOfficialFactReviews(d1: D1Database): Promi
       rawText: string;
       sourceLevel: string;
       isPrimarySource: number;
+      sourceType: string;
     }>();
   let tasksChanged = 0;
   let factsAutoConfirmed = 0;
@@ -479,38 +440,69 @@ export async function reconcilePendingOfficialFactReviews(d1: D1Database): Promi
       continue;
     }
     const at = new Date().toISOString();
-    const prepared = await prepareAutoConfirmedOfficialFacts(d1, {
+    const prepared = await prepareVisibleAiClaims(d1, {
       id: task.documentId,
       companyId: task.companyId,
       publishedAt: task.publishedAt,
       rawText: task.rawText,
       sourceLevel: task.sourceLevel,
       isPrimarySource: task.isPrimarySource,
+      sourceType: task.sourceType,
     }, parsed.claims, at, null);
-    if (!prepared.autoConfirmedCount) continue;
-    const remainingOutput: ResearchAiOperationOutput<"extractClaims"> = { ...parsed, claims: prepared.pendingClaims };
-    const remainingJson = JSON.stringify(remainingOutput);
-    const remainingMateriality = outputMateriality(remainingOutput);
-    const priorityScore = remainingMateriality === "CRITICAL" ? 900 : remainingMateriality === "HIGH" ? 600 : remainingMateriality === "MEDIUM" ? 300 : 200;
-    const complete = prepared.pendingClaims.length === 0;
     await d1.batch([
       ...prepared.statements,
-      d1.prepare(`UPDATE research_review_tasks SET suggestion=?,materiality=?,priority=?,priority_score=?,status=?,
-        resolved_at=?,updated_at=? WHERE id=?`)
-        .bind(remainingJson, remainingMateriality, priorityScore >= 900 ? "CRITICAL" : priorityScore >= 600 ? "HIGH" : "MEDIUM",
-          priorityScore, complete ? "COMPLETED" : "PENDING", complete ? at : null, at, task.id),
-      d1.prepare(`UPDATE research_ai_processing_records SET parsed_output=?,status=?,reviewed_at=CASE WHEN ? THEN ? ELSE reviewed_at END
+      d1.prepare(`UPDATE research_review_tasks SET status='COMPLETED',resolved_at=?,updated_at=? WHERE id=?`)
+        .bind(at, at, task.id),
+      d1.prepare(`UPDATE research_ai_processing_records SET status='SUCCEEDED',reviewed_at=COALESCE(reviewed_at,?)
         WHERE document_id=? AND parsed_output=? AND status='REVIEW_REQUIRED'`)
-        .bind(remainingJson, complete ? "SUCCEEDED" : "REVIEW_REQUIRED", complete ? 1 : 0, at, task.documentId, task.suggestion),
+        .bind(at, task.documentId, task.suggestion),
       d1.prepare(`INSERT INTO research_audit_logs
         (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
-        VALUES (?,'ReviewTask',?,'OFFICIAL_FACTS_RECONCILED',?,?,'SYSTEM','deterministic-source-verification',?)`)
+        VALUES (?,'ReviewTask',?,'PENDING_AI_CLAIMS_PUBLISHED',?,?,'SYSTEM','direct-visible-research',?)`)
         .bind(crypto.randomUUID(), task.id, JSON.stringify({ claimCount: parsed.claims.length }),
-          JSON.stringify({ autoConfirmed: prepared.autoConfirmedCount, remaining: prepared.pendingClaims.length, status: complete ? "COMPLETED" : "PENDING" }), at),
+          JSON.stringify({ published: prepared.publishedCount, verifiedFacts: prepared.verifiedFactCount, status: "COMPLETED" }), at),
     ]);
     tasksChanged += 1;
-    factsAutoConfirmed += prepared.autoConfirmedCount;
+    factsAutoConfirmed += prepared.verifiedFactCount;
   }
+
+  const summaryTasks = await d1.prepare(`SELECT t.id,t.document_id AS documentId,t.suggestion
+    FROM research_review_tasks t JOIN research_documents d ON d.id=t.document_id
+    WHERE t.task_type='SUMMARY_REVIEW' AND t.status IN ('PENDING','IN_PROGRESS','SNOOZED')
+      AND t.deleted_at IS NULL AND d.deleted_at IS NULL ORDER BY t.created_at ASC LIMIT 100`)
+    .all<{ id: string; documentId: string; suggestion: string | null }>();
+  for (const task of summaryTasks.results) {
+    if (!task.suggestion) continue;
+    let summary: string | null = null;
+    try {
+      const parsed = parseResearchAiOutput("summarizeDocument", JSON.parse(task.suggestion));
+      summary = parsed.summary;
+    } catch {
+      continue;
+    }
+    const at = new Date().toISOString();
+    await d1.batch([
+      d1.prepare(`UPDATE research_documents SET summary=?,processing_status='COMPLETED',review_status='CONFIRMED',updated_at=?
+        WHERE id=? AND deleted_at IS NULL`).bind(summary, at, task.documentId),
+      d1.prepare(`UPDATE research_review_tasks SET status='COMPLETED',resolved_at=?,updated_at=? WHERE id=?`).bind(at, at, task.id),
+      d1.prepare(`UPDATE research_ai_processing_records SET status='SUCCEEDED',reviewed_at=COALESCE(reviewed_at,?)
+        WHERE document_id=? AND parsed_output=? AND status='REVIEW_REQUIRED'`).bind(at, task.documentId, task.suggestion),
+      d1.prepare(`INSERT INTO research_audit_logs
+        (id,entity_type,entity_id,action,old_value,new_value,actor_type,actor_label,created_at)
+        VALUES (?,'Document',?,'PENDING_AI_SUMMARY_PUBLISHED',NULL,?,'SYSTEM','direct-visible-research',?)`)
+        .bind(crypto.randomUUID(), task.documentId, JSON.stringify({ reviewTaskId: task.id }), at),
+    ]);
+    tasksChanged += 1;
+  }
+
+  const at = new Date().toISOString();
+  const linkedClaims = await d1.prepare(`UPDATE research_claims SET review_status='CONFIRMED',updated_at=?
+    WHERE id IN (SELECT claim_id FROM research_review_tasks WHERE claim_id IS NOT NULL
+      AND status IN ('PENDING','IN_PROGRESS','SNOOZED') AND deleted_at IS NULL) AND deleted_at IS NULL`).bind(at).run();
+  const closed = await d1.prepare(`UPDATE research_review_tasks SET status='COMPLETED',resolved_at=?,updated_at=?
+    WHERE status IN ('PENDING','IN_PROGRESS','SNOOZED') AND deleted_at IS NULL`).bind(at, at).run();
+  tasksChanged += Number(closed.meta.changes ?? 0);
+  void linkedClaims;
   return { tasksChanged, factsAutoConfirmed };
 }
 

@@ -48,5 +48,8 @@ describe("research translation provider", () => {
       model: "test-model",
     });
     expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer server-only-key");
+    const requestBody = JSON.parse(String(capturedInit?.body)) as { max_tokens: number; messages: Array<{ content: string }> };
+    expect(requestBody.max_tokens).toBe(2_500);
+    expect(requestBody.messages[1]?.content).toContain('"sourceText":""');
   });
 });

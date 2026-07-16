@@ -135,4 +135,16 @@ describe("IR RSS/Atom connector", () => {
       now: new Date("2026-07-15T00:00:00.000Z"),
     })).toBeNull();
   });
+
+  it("does not turn a past annual meeting replay expiry into a future activity", () => {
+    expect(detectFutureActivity({
+      title: "NVIDIA Stockholder Meeting Set for June 24; Individuals Can Participate Online",
+      summary: "NVIDIA will hold its 2026 Annual Meeting of Stockholders on Wednesday, June 24, at 9 a.m. PT.",
+      text: "June 11, 2026. NVIDIA will hold its 2026 Annual Meeting of Stockholders on Wednesday, June 24, at 9 a.m. PT. A replay of the 2026 annual meeting webcast will be available until June 24, 2027.",
+      publishedAt: "2026-06-11T21:32:00.000Z",
+      sourceLevel: "A",
+      isPrimarySource: true,
+      now: new Date("2026-07-16T00:00:00.000Z"),
+    })).toBeNull();
+  });
 });

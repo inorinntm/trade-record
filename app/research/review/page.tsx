@@ -1,5 +1,5 @@
-import { ResearchApp } from "../../../components/research/research-app";
+import { redirect } from "next/navigation";
 
 export default function ResearchReviewPage() {
-  return <ResearchApp view="review"/>;
+  redirect("/research/claims");
 }

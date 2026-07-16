@@ -35,10 +35,10 @@ export async function GET(): Promise<Response> {
     enabled: provider.configured,
     provider: provider.name,
     model: provider.model,
-    mode: provider.configured ? "verified-primary-facts-auto-confirmed" : "disabled",
+    mode: provider.configured ? "direct-visible-research" : "disabled",
     operations: researchAiOperations,
-    writes: ["research_ai_processing_records", "verified FACT Claims from A-level primary documents", "PENDING research_review_tasks", "research_audit_logs"],
-    protectedEntities: ["Claims", "Claim relations", "Scenarios", "probabilities", "Thesis", "Catalysts", "Risks"],
+    writes: ["research_ai_processing_records", "document summaries", "market-relevant Claims", "research_audit_logs"],
+    protectedEntities: ["Claim relations", "Scenarios", "probabilities", "Thesis", "Catalysts", "Risks"],
   });
 }
 
@@ -46,7 +46,7 @@ export async function POST(request: Request): Promise<Response> {
   const provider = providerFromEnvironment();
   if (!provider.configured) {
     return Response.json({
-      error: "Research AI is disabled. Configure OPENCODE_ZEN_API_KEY to enable review-only suggestions; manual research remains available.",
+      error: "Research AI is disabled. Configure OPENCODE_ZEN_API_KEY to enable summaries and Claim extraction; manual research remains available.",
       code: "RESEARCH_AI_DISABLED",
     }, { status: 400 });
   }

@@ -43,6 +43,8 @@ export const structuredFinancialsSchema = z.object({
     url: z.string().url(),
     fetchedAt: z.string().datetime(),
     lastUpdated: z.string().nullable(),
+    identityVerified: z.literal(true).optional(),
+    companyCik: z.string().regex(/^\d{10}$/).nullable().optional(),
   }).strict(),
 }).strict();
 
@@ -86,6 +88,15 @@ function embeddedBlock(html: string): string {
   return html.slice(start, end);
 }
 
+function embeddedInfoBlock(html: string): string {
+  const financialStart = html.indexOf("financialData:{");
+  const start = financialStart < 0 ? -1 : html.lastIndexOf("info:{", financialStart);
+  if (start < 0) throw new Error("Stock Analysis company identity is unavailable for this ticker.");
+  const end = financialStart;
+  if (end < 0) throw new Error("Stock Analysis company identity format was not recognized.");
+  return html.slice(start, end);
+}
+
 function findArrayBody(block: string, key: string): string | null {
   const match = block.match(new RegExp(`${escapeRegExp(key)}:\\[([^\\]]*)\\]`));
   return match?.[1] ?? null;
@@ -126,6 +137,26 @@ function embeddedString(html: string, key: string): string | null {
   if (!match) return null;
   try { return JSON.parse(`"${match[1]}"`) as string; }
   catch { return match[1]; }
+}
+
+function normalizedCik(value: string | null | undefined): string | null {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return digits && digits.length <= 10 ? digits.padStart(10, "0") : null;
+}
+
+function assertFinancialIdentity(input: {
+  requestedTicker: string;
+  sourceTicker: string | null;
+  sourceCik: string | null;
+  expectedCik?: string | null;
+}) {
+  if (!input.sourceTicker || input.sourceTicker.toUpperCase() !== input.requestedTicker) {
+    throw new Error(`Stock Analysis returned financial data for ${input.sourceTicker || "an unknown ticker"}, not ${input.requestedTicker}.`);
+  }
+  const expectedCik = normalizedCik(input.expectedCik);
+  if (expectedCik && input.sourceCik !== expectedCik) {
+    throw new Error(`Stock Analysis identity check failed for ${input.requestedTicker}: CIK does not match the subscribed company.`);
+  }
 }
 
 function percent(value: number | null): string {
@@ -182,11 +213,27 @@ function buildRating(periods: FinancialPeriod[]): FinancialPerformanceRating {
   };
 }
 
-export function parseStockAnalysisFinancials(html: string, input: { ticker: string; sourceUrl: string; fetchedAt?: string }): StructuredFinancials {
+export function parseStockAnalysisFinancials(html: string, input: {
+  ticker: string;
+  sourceUrl: string;
+  fetchedAt?: string;
+  expectedCik?: string | null;
+}): StructuredFinancials {
+  const ticker = input.ticker.trim().toUpperCase();
   const block = embeddedBlock(html);
+  const info = embeddedInfoBlock(html);
+  const sourceTicker = embeddedString(info, "ticker")?.toUpperCase() ?? null;
+  const sourceCik = normalizedCik(embeddedString(info, "cik"));
+  assertFinancialIdentity({ requestedTicker: ticker, sourceTicker, sourceCik, expectedCik: input.expectedCik });
   const dates = parseStringArray(block, "datekey");
   const fiscalYears = parseStringArray(block, "fiscalYear");
   const fiscalQuarters = parseStringArray(block, "fiscalQuarter");
+  if (!dates.length || dates.length !== fiscalYears.length || dates.length !== fiscalQuarters.length) {
+    throw new Error("Stock Analysis quarterly dates and fiscal periods are incomplete.");
+  }
+  if (new Set(dates).size !== dates.length || dates.some((date) => !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)))) {
+    throw new Error("Stock Analysis returned invalid or duplicate quarterly dates.");
+  }
   const arrays = Object.fromEntries(Object.entries(metricFields).map(([field, aliases]) => [field, parseOptionalNumberArray(block, aliases, dates.length)])) as Record<keyof typeof metricFields, Array<number | null>>;
   const periods = dates.map((date, index) => financialPeriodSchema.parse({
     date,
@@ -204,12 +251,25 @@ export function parseStockAnalysisFinancials(html: string, input: { ticker: stri
     grossMargin: arrays.grossMargin[index] ?? null,
     operatingMargin: arrays.operatingMargin[index] ?? null,
     profitMargin: arrays.profitMargin[index] ?? null,
-  }));
-  const ticker = input.ticker.trim().toUpperCase();
-  const currency = embeddedString(html, "financial") || "USD";
+  })).sort((left, right) => Date.parse(right.date) - Date.parse(left.date));
+  if (!periods.some((period) => period.revenue !== null || period.netIncome !== null || period.epsDiluted !== null)) {
+    throw new Error("Stock Analysis did not return any usable core financial metrics for this ticker.");
+  }
+  for (const period of periods) {
+    if (period.revenue && period.grossProfit !== null && period.grossMargin !== null) {
+      const derived = period.grossProfit / period.revenue;
+      if (Math.abs(derived - period.grossMargin) > 0.035) {
+        throw new Error(`Stock Analysis gross-margin fields are internally inconsistent for ${period.fiscalYear} ${period.fiscalQuarter}.`);
+      }
+    }
+  }
+  const currency = embeddedString(info, "financial")?.toUpperCase() ?? null;
+  if (!currency || !/^[A-Z]{3}$/.test(currency)) {
+    throw new Error("Stock Analysis reporting currency is unavailable; financial values were not loaded.");
+  }
   return structuredFinancialsSchema.parse({
     ticker,
-    companyName: embeddedString(html, "nameFull"),
+    companyName: embeddedString(info, "nameFull"),
     currency,
     periodType: "quarterly",
     periods,
@@ -220,11 +280,17 @@ export function parseStockAnalysisFinancials(html: string, input: { ticker: stri
       url: input.sourceUrl,
       fetchedAt: input.fetchedAt || new Date().toISOString(),
       lastUpdated: embeddedString(html, "lastUpdated"),
+      identityVerified: true,
+      companyCik: sourceCik,
     },
   });
 }
 
-export async function fetchStockAnalysisFinancials(tickerInput: string, options: { fetchImpl?: typeof fetch; now?: Date } = {}): Promise<StructuredFinancials> {
+export async function fetchStockAnalysisFinancials(tickerInput: string, options: {
+  fetchImpl?: typeof fetch;
+  now?: Date;
+  expectedCik?: string | null;
+} = {}): Promise<StructuredFinancials> {
   const ticker = tickerInput.trim().toUpperCase();
   if (!/^[A-Z0-9.-]{1,12}$/.test(ticker)) throw new Error("Ticker format is not supported by the financial data source.");
   const sourceUrl = `https://stockanalysis.com/stocks/${encodeURIComponent(ticker.toLowerCase())}/financials/?p=quarterly`;
@@ -233,12 +299,18 @@ export async function fetchStockAnalysisFinancials(tickerInput: string, options:
       accept: "text/html,application/xhtml+xml",
       "user-agent": "TradeRecord Research/1.0 (+structured financial dashboard; attributed source snippets)",
     },
+    signal: AbortSignal.timeout(20_000),
   });
   if (response.status === 404) throw new Error(`${ticker} 没有可用的公司季度财务报表；ETF、基金或尚未形成标准财报的标的不适用此页面。`);
   if (!response.ok) throw new Error(`Financial data source returned ${response.status} for ${ticker}.`);
   const html = await response.text();
   if (html.length > 2_500_000) throw new Error("Financial data source response exceeded the safe parsing limit.");
-  return parseStockAnalysisFinancials(html, { ticker, sourceUrl, fetchedAt: (options.now || new Date()).toISOString() });
+  return parseStockAnalysisFinancials(html, {
+    ticker,
+    sourceUrl,
+    fetchedAt: (options.now || new Date()).toISOString(),
+    expectedCik: options.expectedCik,
+  });
 }
 
 export function financialAnalysisInput(financials: StructuredFinancials): string {

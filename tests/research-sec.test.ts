@@ -3,6 +3,7 @@ import {
   SecClient,
   buildSecArchiveUrl,
   filingsAfterSecCursor,
+  isLowSignalSecDocumentLabel,
   isRelevantSecForm,
   normalizeCik,
   parseSecSubmissions,
@@ -26,6 +27,10 @@ describe("SEC research connector", () => {
       expect(isRelevantSecForm(form), form).toBe(true);
     }
     for (const form of ["3", "4/A", "5", "424B2", "424B3", "SC 13G/A", "SCHEDULE 13G"]) expect(isRelevantSecForm(form), form).toBe(false);
+    for (const label of ["Form 4 · 2026-07-14", "SEC Form 144 - Filing", "SC 13G/A · 2026-04-29", "424B2 · 2026-07-10", "SD · 2026-05-28"]) {
+      expect(isLowSignalSecDocumentLabel(label), label).toBe(true);
+    }
+    expect(isLowSignalSecDocumentLabel("10-Q · 2026-03-31")).toBe(false);
     expect(isRelevantSecForm("UPLOAD")).toBe(false);
     expect(buildSecArchiveUrl("0001045810", "0001045810-26-000123", "nvda-20260714.htm"))
       .toBe("https://www.sec.gov/Archives/edgar/data/1045810/000104581026000123/nvda-20260714.htm");

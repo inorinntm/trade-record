@@ -107,6 +107,11 @@ export function isRelevantSecForm(value: string): boolean {
   return amendable === "DEF 14A" || amendable === "DEF14A";
 }
 
+export function isLowSignalSecDocumentLabel(value: string): boolean {
+  const label = value.trim().replace(/^(?:SEC\s+)?Form\s+/i, "");
+  return /^(?:(?:3|4|5)(?:\/A)?|144(?:\/A)?|SD(?:\/A)?|424B[12378]|(?:SC |SCHEDULE )?13G(?:\/A)?)(?:\s|\u00b7|-|$)/i.test(label);
+}
+
 export function parseTickerExchangePayload(payload: unknown, requestedTicker: string): SecCompanyIdentity | null {
   const target = normalizeTicker(requestedTicker);
   const root = asRecord(payload);

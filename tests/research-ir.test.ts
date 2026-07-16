@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   IrClient,
   assertSafeIrUrl,
+  discoverIrFeedUrls,
   isOfficialIrUrl,
   parseIrFeed,
   parseIrListingPage,
 } from "../lib/research/connectors/ir";
-import { classifyFeedDocument, isMaterialOfficialDisclosure } from "../lib/research/activity-classification";
+import { classifyFeedDocument, isMaterialCompanyNews, isMaterialOfficialDisclosure } from "../lib/research/activity-classification";
 import { detectFutureActivity } from "../lib/research/future-activity-detection";
 
 describe("IR RSS/Atom connector", () => {
@@ -17,6 +18,13 @@ describe("IR RSS/Atom connector", () => {
     expect(isMaterialOfficialDisclosure({ title: "Major League Soccer returns to Apple TV tomorrow", summary: null })).toBe(false);
     expect(isMaterialOfficialDisclosure({ title: "Shareholder Info", summary: null })).toBe(false);
     expect(isMaterialOfficialDisclosure({ title: "Gamers save $35 during a summer promotion", summary: null })).toBe(false);
+  });
+
+  it("keeps thesis-relevant company news and rejects generic stock content", () => {
+    expect(isMaterialCompanyNews({ title: "Apple raises guidance after quarterly earnings", summary: null })).toBe(true);
+    expect(isMaterialCompanyNews({ title: "JPMorgan increases provision for credit losses", summary: null })).toBe(true);
+    expect(isMaterialCompanyNews({ title: "Top 5 stocks to buy now", summary: "Apple is on the list." })).toBe(false);
+    expect(isMaterialCompanyNews({ title: "Apple TV announces a new celebrity show", summary: null })).toBe(false);
   });
 
   it("extracts material documents and dated events from an official IR page", () => {
@@ -37,6 +45,13 @@ describe("IR RSS/Atom connector", () => {
       "Third-Quarter 2026 Earnings Conference Call",
     ]);
     expect(items[2].publishedAt).toBe("2026-10-13T12:30:00.000Z");
+  });
+
+  it("discovers an official RSS/Atom fallback from a generic IR page", () => {
+    expect(discoverIrFeedUrls(`
+      <link rel="alternate" type="application/rss+xml" href="/news/rss.xml">
+      <a href="https://unrelated.example.net/feed.xml">RSS</a>
+    `, "https://ir.example.com/")).toEqual(["https://ir.example.com/news/rss.xml"]);
   });
 
   it("parses RSS, preserves GUID identity and canonicalizes tracking URLs", () => {

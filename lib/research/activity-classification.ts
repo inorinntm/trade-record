@@ -8,6 +8,15 @@ export function isMaterialOfficialDisclosure(item: { title: string; summary: str
   return /earnings|financial results|financial highlights|financial statements|guidance|revenue|profit|margin|cash flow|quarter(?:ly)?|annual report|annual meeting|shareholder meeting|stockholder meeting|proxy statement|10-[kq]|8-k|investor day|conference|presentation|transcript|product launch|launches|launched|unveils|introduced|partnership|contract|agreement|purchase order|customer|regulat|approval|acquisition|merger|capital raise|debt|offering|repurchase|buyback|dividend|chief executive|chief financial|\bceo\b|\bcfo\b|resign|appoint|supply|manufactur|investment|spend|billion|million/.test(value);
 }
 
+/** Keep the company-news lane focused on events that can change an equity thesis. */
+export function isMaterialCompanyNews(item: { title: string; summary: string | null }): boolean {
+  const value = `${item.title} ${item.summary || ""}`.toLowerCase();
+  const lowSignal = /coupon|discount|giveaway|sweepstakes|game(?:s)? (?:coming|available)|celebrity|award show|wallpaper|how to watch|top \d+ stocks|best stocks? to buy|stock to buy now|price target screenshot|daily horoscope/.test(value);
+  const materialEvent = /earnings|quarter(?:ly)? results|annual results|financial results|revenue|profit|margin|cash flow|guidance|outlook|forecast|preliminar(?:y|ily)|restatement|impairment|write[- ]?down|acquisition|merger|divest|spin[- ]?off|strategic review|contract|agreement|partnership|customer|order|backlog|product launch|production|shipment|supply|manufactur|capacity|capital expenditure|\bcapex\b|investment|layoff|workforce|restructur|chief executive|chief financial|\bceo\b|\bcfo\b|resign|appoint|regulat|approval|antitrust|investigation|subpoena|lawsuit|court|settlement|recall|data breach|cyber|export control|sanction|tariff|financing|capital raise|offering|debt|liquidity|repurchase|buyback|dividend|bankruptcy|default|credit loss|stress test/.test(value);
+  if (!materialEvent) return false;
+  return !lowSignal || /earnings|financial results|guidance|acquisition|regulat|lawsuit|financing|data breach|recall/.test(value);
+}
+
 export function classifyFeedDocument(connectorType: string, title: string, url: string, content = ""): FeedDocumentClassification {
   const value = `${title} ${content} ${url}`.toLowerCase();
   if (connectorType.startsWith("MEDIA_")) {

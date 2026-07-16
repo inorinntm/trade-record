@@ -167,6 +167,30 @@ export function isOfficialIrUrl(candidate: string, companyUrls: Array<string | n
   });
 }
 
+export function discoverIrFeedUrls(html: string, pageUrl: string): string[] {
+  const candidates: string[] = [];
+  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
+    const attributes = match[1];
+    const rel = attributeValue(attributes, "rel")?.toLowerCase() ?? "";
+    const type = attributeValue(attributes, "type")?.toLowerCase() ?? "";
+    const href = attributeValue(attributes, "href");
+    if (!href || !rel.includes("alternate") || !/(?:rss|atom|xml)/.test(type)) continue;
+    try {
+      const url = canonicalizeIrUrl(href, pageUrl);
+      if (isOfficialIrUrl(url, [pageUrl])) candidates.push(url);
+    } catch { /* malformed discovery link */ }
+  }
+  for (const match of html.matchAll(/<a\b[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = match[1] ?? match[2] ?? "";
+    if (!/(?:rss|atom|feed)/i.test(`${href} ${extractHtmlText(match[3] ?? "")}`)) continue;
+    try {
+      const url = canonicalizeIrUrl(href, pageUrl);
+      if (isOfficialIrUrl(url, [pageUrl])) candidates.push(url);
+    } catch { /* malformed discovery link */ }
+  }
+  return [...new Set(candidates)].slice(0, 3);
+}
+
 function absoluteMetadataUrl(value: string | null, base: string): string | null {
   if (!value) return null;
   try { return assertSafeIrUrl(decodeXml(value), base).toString(); } catch { return null; }
@@ -319,6 +343,7 @@ export class IrClient {
       const response = await this.fetchImpl(url, {
         headers: { "User-Agent": this.userAgent, ...headers },
         redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
       });
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;
       const location = response.headers.get("location");

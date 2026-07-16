@@ -9,7 +9,7 @@ export type ResearchFormKind = "company" | "source" | "document" | "claim" | "fe
 export type ResearchMutation = (action: string, data: Record<string, unknown>, successMessage: string) => Promise<void>;
 
 const formMeta: Record<ResearchFormKind, { title: string; subtitle: string }> = {
-  company: { title: "一键订阅公司", subtitle: "只输入 Ticker；系统自动匹配法律实体、交易所、CIK、SEC 与媒体来源。" },
+  company: { title: "一键订阅公司", subtitle: "只输入 Ticker；系统校验公司身份，并订阅核心 SEC、官方 IR、重要媒体与已验真的季度财务数据。" },
   source: { title: "创建信息来源", subtitle: "等级描述来源性质，不代表观点方向。" },
   document: { title: "导入原始文档", subtitle: "原文与来源将永久分开保存，摘要不会覆盖原文。" },
   claim: { title: "创建可验证 Claim", subtitle: "FACT 必须包含可在原文中定位的证据摘录。" },

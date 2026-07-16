@@ -1,6 +1,6 @@
 import { getD1, getFiles } from "../../db";
 import { ensureResearchDatabase } from "../../db/research-bootstrap";
-import { IrClient, isOfficialIrUrl, parseIrListingPage, type IrFeedResult } from "./connectors/ir";
+import { discoverIrFeedUrls, IrClient, isOfficialIrUrl, parseIrListingPage, type IrFeedResult } from "./connectors/ir";
 import {
   SEC_SUBMISSIONS_URL,
   SecClient,
@@ -8,10 +8,11 @@ import {
   normalizeCik,
   sha256Hex,
   filingsAfterSecCursor,
+  isLowSignalSecDocumentLabel,
   type FetchLike,
   type SecFiling,
 } from "./connectors/sec";
-import { classifyFeedDocument, isMaterialOfficialDisclosure } from "./activity-classification";
+import { classifyFeedDocument, isMaterialCompanyNews, isMaterialOfficialDisclosure } from "./activity-classification";
 import { ensureDetectedFutureActivities } from "./future-activity-detection";
 import {
   ensureMarketInformationFlow,
@@ -270,6 +271,7 @@ function secPublishedAt(filing: SecFiling): string | null {
 function isRelevantMediaItem(company: CompanyRow, item: { title: string; summary: string | null; author?: string | null }): boolean {
   if (company.id === MARKET_HUB_COMPANY_ID) return isImportantMarketHeadline(item.title, item.summary ?? "");
   if (/^nvidia(?:\s+(?:blog|developer))?$/i.test(item.author?.trim() || "")) return false;
+  if (!isMaterialCompanyNews(item)) return false;
   const text = `${item.title} ${item.summary || ""}`.toLowerCase();
   const ticker = company.ticker.toLowerCase();
   const companyTokens = company.company_name.toLowerCase().split(/[^a-z0-9]+/)
@@ -449,8 +451,7 @@ async function archiveExistingSecNoise(d1: D1Database, companyId: string, now: s
     let tags: unknown = [];
     try { tags = JSON.parse(row.tags || "[]"); } catch { tags = []; }
     const formTags = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
-    const lowSignalSecPattern = /^(?:(?:3|4|5)(?:\/A)?|424B[12378]|(?:SC |SCHEDULE )?13G(?:\/A)?)(?:\s|\u00b7|-|$)/i;
-    const lowSignalForm = formTags.some((tag) => lowSignalSecPattern.test(tag)) || lowSignalSecPattern.test(row.title.trim());
+    const lowSignalForm = formTags.some(isLowSignalSecDocumentLabel) || isLowSignalSecDocumentLabel(row.title);
     const keys = [row.accessionNumber ? `accession:${row.accessionNumber}` : null, row.canonicalUrl ? `url:${row.canonicalUrl}` : null]
       .filter((key): key is string => Boolean(key));
     const duplicate = keys.some((key) => seen.has(key));
@@ -695,6 +696,18 @@ async function syncIrSubscription(
     const feed: IrFeedResult = subscription.connector_type === "IR_PAGE"
       ? await (async () => {
           const page = await client.fetchDocument(subscription.feed_url);
+          const listingItems = parseIrListingPage(page.body, page.url);
+          if (listingItems.length < 3) {
+            const discoveredFeed = discoverIrFeedUrls(page.body, page.url)[0];
+            if (discoveredFeed) {
+              try {
+                const alternate = await client.fetchFeed(discoveredFeed);
+                if (alternate.status === "ok" && alternate.items.length) return alternate;
+              } catch {
+                // The official listing page remains the safe fallback.
+              }
+            }
+          }
           return {
             status: "ok" as const,
             url: page.url,
@@ -704,7 +717,7 @@ async function syncIrSubscription(
             snapshotHash: page.rawContentHash,
             etag: page.etag,
             lastModified: page.lastModified,
-            items: parseIrListingPage(page.body, page.url),
+            items: listingItems,
           };
         })()
       : await client.fetchFeed(subscription.feed_url, Number(needsMetadata?.count ?? 0) > 0
@@ -725,11 +738,12 @@ async function syncIrSubscription(
       customMetadata: { contentHash: feed.snapshotHash, fetchedAt: now },
     });
     const marketCutoff = Date.parse(now) - 7 * 86_400_000;
+    const companyNewsCutoff = Date.parse(now) - 45 * 86_400_000;
     const relevantItems = provider === "MEDIA" ? feed.items.filter((item) => {
       if (!isRelevantMediaItem(company, item)) return false;
-      if (company.id !== MARKET_HUB_COMPANY_ID) return true;
       const published = item.publishedAt ? Date.parse(item.publishedAt) : Number.NaN;
-      return Number.isFinite(published) && published >= marketCutoff && published <= Date.parse(now) + 3_600_000;
+      const cutoff = company.id === MARKET_HUB_COMPANY_ID ? marketCutoff : companyNewsCutoff;
+      return Number.isFinite(published) && published >= cutoff && published <= Date.parse(now) + 3_600_000;
     }) : ["IR_RSS", "IR_ATOM"].includes(subscription.connector_type)
       ? feed.items.filter(isMaterialOfficialDisclosure)
       : feed.items;

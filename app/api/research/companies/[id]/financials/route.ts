@@ -27,12 +27,17 @@ type SnapshotRow = {
   errorMessage: string | null;
 };
 
-type CompanyRow = { id: string; ticker: string; companyName: string };
+type CompanyRow = { id: string; ticker: string; companyName: string; cik: string | null };
 
-function parseSnapshotPayload(value: string): StructuredFinancials | null {
+function parseSnapshotPayload(value: string, company: CompanyRow): StructuredFinancials | null {
   try {
     const parsed = structuredFinancialsSchema.safeParse(JSON.parse(value));
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success || parsed.data.source.identityVerified !== true) return null;
+    if (parsed.data.ticker !== company.ticker.toUpperCase()) return null;
+    if (!parsed.data.source.url.toLowerCase().includes(`/stocks/${company.ticker.toLowerCase()}/`)) return null;
+    const expectedCik = company.cik?.replace(/\D/g, "").padStart(10, "0") || null;
+    if (expectedCik && parsed.data.source.companyCik !== expectedCik) return null;
+    return parsed.data;
   } catch { return null; }
 }
 
@@ -45,7 +50,7 @@ function parseAiAnalysis(value: string | null): FinancialAiAnalysis | null {
 }
 
 async function getCompany(id: string): Promise<CompanyRow | null> {
-  return getD1().prepare(`SELECT id,ticker,company_name AS companyName FROM research_companies
+  return getD1().prepare(`SELECT id,ticker,company_name AS companyName,cik FROM research_companies
     WHERE id=? AND archived_at IS NULL LIMIT 1`).bind(id).first<CompanyRow>();
 }
 
@@ -65,7 +70,7 @@ async function loadFinancials(company: CompanyRow, force: boolean): Promise<{
   warning: string | null;
 }> {
   const existing = await getSnapshot(company.id);
-  const existingPayload = existing ? parseSnapshotPayload(existing.payload) : null;
+  const existingPayload = existing ? parseSnapshotPayload(existing.payload, company) : null;
   if (!force && existing && existingPayload && new Date(existing.expiresAt).getTime() > Date.now()) {
     return {
       financials: existingPayload,
@@ -78,7 +83,7 @@ async function loadFinancials(company: CompanyRow, force: boolean): Promise<{
   }
 
   try {
-    const financials = await fetchStockAnalysisFinancials(company.ticker);
+    const financials = await fetchStockAnalysisFinancials(company.ticker, { expectedCik: company.cik });
     const payload = JSON.stringify(financials);
     const dataHash = await sha256Hex(financialAnalysisInput(financials));
     const now = new Date().toISOString();

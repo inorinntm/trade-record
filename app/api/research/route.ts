@@ -676,17 +676,18 @@ export async function POST(request: Request) {
       const mediaFeed = companyMediaDiscoveryFeed(profile);
       const subscriptionStatements: D1PreparedStatement[] = [
         d1.prepare(`INSERT INTO research_companies
-          (id,ticker,company_name,legal_name,exchange,country,industry,description,website,investor_relations_url,cik,
+          (id,ticker,company_name,legal_name,exchange,country,sector,industry,description,website,investor_relations_url,cik,
            research_status,tags,created_at,updated_at,archived_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,'WATCHING',?,?,?,NULL)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'WATCHING',?,?,?,NULL)
           ON CONFLICT(id) DO UPDATE SET company_name=excluded.company_name,legal_name=excluded.legal_name,
             exchange=COALESCE(excluded.exchange,research_companies.exchange),country=COALESCE(excluded.country,research_companies.country),
+            sector=COALESCE(excluded.sector,research_companies.sector),
             industry=COALESCE(excluded.industry,research_companies.industry),description=COALESCE(excluded.description,research_companies.description),
             website=COALESCE(excluded.website,research_companies.website),
             investor_relations_url=COALESCE(excluded.investor_relations_url,research_companies.investor_relations_url),
             cik=COALESCE(excluded.cik,research_companies.cik),updated_at=excluded.updated_at,archived_at=NULL`)
           .bind(companyId, profile.ticker, profile.companyName, profile.legalName, profile.exchange, profile.country,
-            profile.industry, profile.description, profile.website, profile.investorRelationsUrl, profile.cik,
+            profile.sector, profile.industry, profile.description, profile.website, profile.investorRelationsUrl, profile.cik,
             json(["live", "auto-subscribed"]), now, now),
         d1.prepare(`INSERT OR IGNORE INTO research_sources
           (id,name,domain,source_type,credibility_level,default_reliability_score,notes,is_active,failed_link_count,created_at,updated_at,deleted_at)
@@ -698,15 +699,15 @@ export async function POST(request: Request) {
           .bind(mediaSubscriptionId, companyId, mediaSourceId, mediaFeed, now, now, now),
         d1.prepare("UPDATE research_sources SET is_active=1,deleted_at=NULL,updated_at=? WHERE id=?")
           .bind(now, mediaSourceId),
-        d1.prepare(`UPDATE research_feed_subscriptions SET source_id=?,is_enabled=1,deleted_at=NULL,next_poll_at=?,updated_at=?
-          WHERE company_id=? AND connector_type='MEDIA_RSS' AND feed_url=?`)
-          .bind(mediaSourceId, now, now, companyId, mediaFeed),
+        d1.prepare(`UPDATE research_feed_subscriptions SET source_id=?,feed_url=?,is_enabled=1,deleted_at=NULL,next_poll_at=?,updated_at=?
+          WHERE id=?`)
+          .bind(mediaSourceId, mediaFeed, now, now, mediaSubscriptionId),
         d1.prepare(`INSERT OR IGNORE INTO research_monitoring_checkpoints
           (company_id,baseline_at,last_opened_at,last_reviewed_at,last_auto_sync_at,monitoring_status,created_at,updated_at)
           VALUES (?,?,NULL,NULL,NULL,'BUILDING',?,?)`).bind(companyId, now, now, now),
         auditStatement(d1, "Company", companyId, existing ? "AUTO_SUBSCRIPTION_REFRESHED" : "AUTO_SUBSCRIBED", null, {
           ticker: profile.ticker, companyName: profile.companyName, legalName: profile.legalName,
-          cik: profile.cik, exchange: profile.exchange, website: profile.website,
+          cik: profile.cik, exchange: profile.exchange, sector: profile.sector, website: profile.website,
           investorRelationsUrl: profile.investorRelationsUrl, subscriptions: ["SEC", "IR", "MEDIA"],
         }, "SYSTEM"),
       ];

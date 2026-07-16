@@ -40,6 +40,8 @@ describe("Stock Analysis structured financials", () => {
 
   it("keeps a company usable when growth and cash-flow fields are not published", () => {
     const sparseHtml = embeddedFinancialHtml
+      .replace('ticker:"NVDA"', 'ticker:"POET"')
+      .replace('nameFull:"NVIDIA Corporation"', 'nameFull:"POET Technologies Inc."')
       .replace(/,epsGrowth:\[[^\]]*\]/, "")
       .replace(/,fcf:\[[^\]]*\]/, "")
       .replace(/,fcfGrowth:\[[^\]]*\]/, "");
@@ -50,6 +52,22 @@ describe("Stock Analysis structured financials", () => {
 
     expect(result.periods[0]).toMatchObject({ epsDiluted: 2.39, epsGrowth: null, freeCashFlow: null, freeCashFlowGrowth: null });
     expect(result.rating.grade).toMatch(/[A-D]/);
+  });
+
+  it("rejects a response whose embedded ticker or CIK belongs to another company", () => {
+    expect(() => parseStockAnalysisFinancials(embeddedFinancialHtml, {
+      ticker: "AAPL",
+      sourceUrl: "https://stockanalysis.com/stocks/aapl/financials/?p=quarterly",
+    })).toThrow(/not AAPL/i);
+    const identified = embeddedFinancialHtml.replace(
+      'nameFull:"NVIDIA Corporation"',
+      'nameFull:"NVIDIA Corporation",cik:"0001045810"',
+    );
+    expect(() => parseStockAnalysisFinancials(identified, {
+      ticker: "NVDA",
+      expectedCik: "0000320193",
+      sourceUrl: "https://stockanalysis.com/stocks/nvda/financials/?p=quarterly",
+    })).toThrow(/CIK does not match/i);
   });
 
   it("retries once when the AI provider returns truncated JSON", async () => {

@@ -18,6 +18,9 @@ describe("IR RSS/Atom connector", () => {
     expect(isMaterialOfficialDisclosure({ title: "Major League Soccer returns to Apple TV tomorrow", summary: null })).toBe(false);
     expect(isMaterialOfficialDisclosure({ title: "Shareholder Info", summary: null })).toBe(false);
     expect(isMaterialOfficialDisclosure({ title: "Gamers save $35 during a summer promotion", summary: null })).toBe(false);
+    expect(isMaterialOfficialDisclosure({ title: "Apple Creator Studio gets smarter, faster, and more connected", summary: null })).toBe(false);
+    expect(isMaterialOfficialDisclosure({ title: "Apple unveils innovative features across services", summary: null })).toBe(false);
+    expect(isMaterialOfficialDisclosure({ title: "NVIDIA launches next-generation Blackwell platform", summary: null })).toBe(true);
   });
 
   it("keeps thesis-relevant company news and rejects generic stock content", () => {

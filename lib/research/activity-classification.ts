@@ -5,7 +5,11 @@ export type FeedDocumentClassification = {
 
 export function isMaterialOfficialDisclosure(item: { title: string; summary: string | null }): boolean {
   const value = `${item.title} ${item.summary || ""}`.toLowerCase();
-  return /earnings|financial results|financial highlights|financial statements|guidance|revenue|profit|margin|cash flow|quarter(?:ly)?|annual report|annual meeting|shareholder meeting|stockholder meeting|proxy statement|10-[kq]|8-k|investor day|conference|presentation|transcript|product launch|launches|launched|unveils|introduced|partnership|contract|agreement|purchase order|customer|regulat|approval|acquisition|merger|capital raise|debt|offering|repurchase|buyback|dividend|chief executive|chief financial|\bceo\b|\bcfo\b|resign|appoint|supply|manufactur|investment|spend|billion|million/.test(value);
+  const coreResearchEvent = /earnings|financial results|financial highlights|financial statements|guidance|revenue|profit|margin|cash flow|quarter(?:ly)? results|annual report|annual meeting|shareholder meeting|stockholder meeting|proxy statement|10-[kq]|8-k|investor day|conference|presentation|transcript|partnership|contract|agreement|purchase order|major customer|regulat|approval|acquisition|merger|capital raise|debt|offering|repurchase|buyback|dividend|chief executive|chief financial|\bceo\b|\bcfo\b|resign|appoint|supply|manufactur|investment|spend|billion|million/.test(value);
+  if (coreResearchEvent) return true;
+  const productAnnouncement = /product launch|launches|launched|unveils|introduced|commercial availability|mass production/.test(value);
+  const lowSignalProductMarketing = /features?|developer|creator|studio|games?|entertainment|award|promotion|discount|coupon|wallpaper|how to/.test(value);
+  return productAnnouncement && !lowSignalProductMarketing;
 }
 
 /** Keep the company-news lane focused on events that can change an equity thesis. */

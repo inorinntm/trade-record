@@ -11,7 +11,7 @@ import {
   type FetchLike,
   type SecFiling,
 } from "./connectors/sec";
-import { classifyFeedDocument } from "./activity-classification";
+import { classifyFeedDocument, isMaterialOfficialDisclosure } from "./activity-classification";
 import { ensureDetectedFutureActivities } from "./future-activity-detection";
 import {
   ensureMarketInformationFlow,
@@ -449,12 +449,12 @@ async function archiveExistingSecNoise(d1: D1Database, companyId: string, now: s
     let tags: unknown = [];
     try { tags = JSON.parse(row.tags || "[]"); } catch { tags = []; }
     const formTags = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [];
-    const routineOwnership = formTags.some((tag) => /^(?:3|4|5)(?:\/A)?$/i.test(tag));
+    const lowSignalForm = formTags.some((tag) => /^(?:(?:3|4|5)(?:\/A)?|424B[12378])$/i.test(tag));
     const keys = [row.accessionNumber ? `accession:${row.accessionNumber}` : null, row.canonicalUrl ? `url:${row.canonicalUrl}` : null]
       .filter((key): key is string => Boolean(key));
     const duplicate = keys.some((key) => seen.has(key));
-    if (routineOwnership || duplicate) {
-      archived.push({ id: row.id, title: row.title, reason: routineOwnership ? "routine-ownership-form" : "duplicate-sec-document" });
+    if (lowSignalForm || duplicate) {
+      archived.push({ id: row.id, title: row.title, reason: lowSignalForm ? "low-signal-sec-form" : "duplicate-sec-document" });
       continue;
     }
     keys.forEach((key) => seen.add(key));
@@ -707,7 +707,9 @@ async function syncIrSubscription(
       if (company.id !== MARKET_HUB_COMPANY_ID) return true;
       const published = item.publishedAt ? Date.parse(item.publishedAt) : Number.NaN;
       return Number.isFinite(published) && published >= marketCutoff && published <= Date.parse(now) + 3_600_000;
-    }) : feed.items;
+    }) : ["IR_RSS", "IR_ATOM"].includes(subscription.connector_type)
+      ? feed.items.filter(isMaterialOfficialDisclosure)
+      : feed.items;
     const existing = await existingExternalIds(d1, source.id);
     const missing = relevantItems.filter((item) => !existing.has(item.externalId));
     const existingMetadata = await d1.prepare(`SELECT external_id AS externalId,preview_image_url AS previewImageUrl,

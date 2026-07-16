@@ -99,7 +99,10 @@ export function isRelevantSecForm(value: string): boolean {
   const form = value.trim().toUpperCase().replace(/\s+/g, " ");
   const amendable = /\/A$/.test(form) ? form.slice(0, -2) : form;
   if (["10-K", "10-Q", "8-K", "6-K", "20-F", "S-1", "S-3"].includes(amendable)) return true;
-  if (/^424B\d*$/i.test(amendable)) return true;
+  // 424B2/3 filings are frequently routine structured-note supplements for
+  // large financial institutions and overwhelm a personal-equity workflow.
+  // Keep the offering forms that normally represent a material priced raise.
+  if (/^424B[45]$/i.test(amendable)) return true;
   if (/^(?:SC |SCHEDULE )?13[DG]$/i.test(amendable)) return true;
   return amendable === "DEF 14A" || amendable === "DEF14A";
 }

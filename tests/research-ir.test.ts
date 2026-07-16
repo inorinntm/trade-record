@@ -6,10 +6,17 @@ import {
   parseIrFeed,
   parseIrListingPage,
 } from "../lib/research/connectors/ir";
-import { classifyFeedDocument } from "../lib/research/activity-classification";
+import { classifyFeedDocument, isMaterialOfficialDisclosure } from "../lib/research/activity-classification";
 import { detectFutureActivity } from "../lib/research/future-activity-detection";
 
 describe("IR RSS/Atom connector", () => {
+  it("keeps market-relevant official updates and filters promotional newsroom noise", () => {
+    expect(isMaterialOfficialDisclosure({ title: "Apple to increase spend with Broadcom by billions", summary: null })).toBe(true);
+    expect(isMaterialOfficialDisclosure({ title: "Apple reports second quarter results", summary: null })).toBe(true);
+    expect(isMaterialOfficialDisclosure({ title: "Major League Soccer returns to Apple TV tomorrow", summary: null })).toBe(false);
+    expect(isMaterialOfficialDisclosure({ title: "Gamers save $35 during a summer promotion", summary: null })).toBe(false);
+  });
+
   it("extracts material documents and dated events from an official IR page", () => {
     const items = parseIrListingPage(`
       <section><h2>Quarterly Earnings</h2>

@@ -16,6 +16,7 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@fontsource-variable/manrope": "^5.2.8",
     "@stoqey/ib": "^1.6.3",
     "decimal.js": "^10.6.0",
     "drizzle-orm": "0.45.2",

@@ -1,9 +1,14 @@
 import { getD1 } from "../../db";
 import { refreshResearchInbox } from "./monitoring";
 import { runMarketResearchSync, runResearchSync, type ResearchSyncRunResult } from "./ingestion";
+import { createResearchAiProvider } from "./ai";
+import { refreshMarketStatusSummary } from "./ai/market-status";
 
 export type ResearchMonitoringCycleOptions = {
   secUserAgent?: string;
+  researchAiApiKey?: string;
+  researchAiModel?: string;
+  marketSummaryMinRefreshMinutes?: number;
   now?: () => Date;
 };
 
@@ -51,11 +56,22 @@ async function executeResearchMonitoringCycle(options: ResearchMonitoringCycleOp
       WHERE company_id=?`).bind(now, now, companyId)));
   }
   await refreshResearchInbox(getD1(), new Date(now));
+  const provider = createResearchAiProvider({ apiKey: options.researchAiApiKey, model: options.researchAiModel });
+  const marketSummary = await refreshMarketStatusSummary(provider, {
+    now: new Date(now),
+    minRefreshMinutes: options.marketSummaryMinRefreshMinutes,
+  }).catch((error: unknown) => ({
+    summary: null,
+    updated: false,
+    reason: error instanceof Error ? error.message : "MARKET_SUMMARY_FAILED",
+  }));
   return {
     ok: providers.every((provider) => provider.ok),
     importedCount: runs.reduce((sum, run) => sum + run.importedCount, 0),
     failedCount: runs.reduce((sum, run) => sum + run.failedCount, 0),
     providers,
+    marketSummaryUpdated: marketSummary.updated,
+    marketSummaryReason: marketSummary.reason,
     completedAt: now,
   };
 }

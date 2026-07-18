@@ -69,6 +69,8 @@ AI 摘要、Key Points 和通过严格结构校验的市场相关 Claims 会在�
 
 Research Inbox 使用每家公司的订阅基线和复查检查点，只保存基线之后真正可能改变基本面判断的变化。财报、重大官方文件、已确认的纠正/冲突、高严重度 Risk、临近 Catalyst 与来源故障会持久化；促销、社区活动和普通产品内容默认过滤。Critical 项必须由用户显式确认，打开页面不会自动清除。前端每 3 分钟做一次 due-only 后台检查，只在数据发生变化时局部更新研究区域。
 
+大盘页顶部提供常驻 AI 市场总结。后台监控会基于过去 7 天及未来 30 天内已保存的 A/B/C 级宏观来源，整理当前市场状态、关键驱动、跨资产影响和下一批重要日程；每个驱动与日程都可回到保存的原始来源。结果写入 AI Processing Record 和 Audit Log，并默认至少缓存 180 分钟。页面访问只读取最后一次成功结果；模型失败或返回格式异常时保留旧结果并进入冷却，不会在刷新页面时重复调用。
+
 ### 一键订阅公司
 
 在公司清单点击“添加公司”，只需输入 `MSFT` 这类 Ticker。系统会使用 SEC 官方 Ticker 映射精确识别法律实体、CIK 和交易所，可选使用 Massive 补充公司描述，并自动创建 SEC 与公司新闻发现订阅。官网和 IR 地址只在已验证的公司配置或可信资料可用时保存；无法确认的媒体来源不会被标记为 A 级。
@@ -122,6 +124,7 @@ RESEARCH_SYNC_INTERVAL_SECONDS=900
 OPENCODE_ZEN_API_KEY=
 OPENCODE_ZEN_MODEL=deepseek-v4-flash
 RESEARCH_AI_AUTO_DAILY_LIMIT=12
+RESEARCH_MARKET_SUMMARY_MINUTES=180
 
 # 可选：IBKR Flex
 IBKR_FLEX_TOKEN=

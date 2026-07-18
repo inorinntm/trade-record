@@ -119,6 +119,7 @@ function normalizePayload(input: unknown): ResearchPayload {
     monitoringCheckpoints: array(value.monitoringCheckpoints), inboxItems: array(value.inboxItems),
     feedSubscriptions: array(value.feedSubscriptions), notes: array(value.notes), auditLogs: array(value.auditLogs),
     aiProcessingRecords: array(value.aiProcessingRecords),
+    marketSummary: value.marketSummary ?? null,
   };
 }
 
@@ -230,10 +231,10 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     setMonitoring(true);
     try {
       const response = await fetch("/api/research/monitor", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-      const result = await response.json() as { cycle?: { importedCount?: number }; snapshot?: { unread?: number; critical?: number; requiresAction?: number } };
+      const result = await response.json() as { cycle?: { importedCount?: number; marketSummaryUpdated?: boolean }; marketSummaryUpdated?: boolean; snapshot?: { unread?: number; critical?: number; requiresAction?: number } };
       if (!response.ok) return;
       const snapshot = `${result.snapshot?.unread ?? 0}:${result.snapshot?.critical ?? 0}:${result.snapshot?.requiresAction ?? 0}`;
-      if (!monitorSnapshot.current || monitorSnapshot.current !== snapshot || Number(result.cycle?.importedCount || 0) > 0) await load();
+      if (!monitorSnapshot.current || monitorSnapshot.current !== snapshot || Number(result.cycle?.importedCount || 0) > 0 || Boolean(result.marketSummaryUpdated || result.cycle?.marketSummaryUpdated)) await load();
       monitorSnapshot.current = snapshot;
     } catch {
       // Source health is exposed in the Research Inbox; background polling stays quiet.
@@ -417,6 +418,52 @@ function marketCategory(document: ResearchDocument): MarketCategory {
   return "GROWTH";
 }
 
+const marketStateLabel = {
+  RISK_ON: "风险偏好较强",
+  RISK_OFF: "防御 / 避险",
+  MIXED: "信号分化",
+  TRANSITION: "状态切换中",
+} as const;
+
+const marketAssetLabel = {
+  US_EQUITIES: "美股",
+  RATES: "利率",
+  USD: "美元",
+  OIL: "原油",
+  GOLD: "黄金",
+  CREDIT: "信用",
+  VOLATILITY: "波动率",
+} as const;
+
+const marketDirectionLabel = {
+  POSITIVE: "偏正面",
+  NEGATIVE: "偏负面",
+  MIXED: "分化",
+  NEUTRAL: "中性",
+} as const;
+
+function MarketStatusCard({ data, onOpen }: { data: ResearchPayload; onOpen: (documentId: string) => void }) {
+  const status = data.marketSummary;
+  if (!status) return <section className="research-market-status research-market-status-empty">
+    <header><div><CircleGauge/><span><small>ALWAYS-ON AI MARKET READ</small><b>常驻 AI 市场总结</b></span></div><em>后台准备中</em></header>
+    <div className="research-market-status-placeholder"><Activity/><span><b>等待第一版市场状态</b><small>后台会基于最近 7 天的重要信息和未来 30 天日程生成并缓存；页面打开不会重复调用 AI。</small></span></div>
+  </section>;
+  return <section className={`research-market-status research-market-status-${status.marketState.toLowerCase().replaceAll("_", "-")}`}>
+    <header><div><CircleGauge/><span><small>ALWAYS-ON AI MARKET READ</small><b>常驻 AI 市场总结</b></span></div><div className="research-market-status-meta"><em>{marketStateLabel[status.marketState]}</em><span>{relativeFreshness(status.generatedAt)}</span></div></header>
+    <div className="research-market-status-lead"><span>当前判断</span><h3>{status.headline}</h3><p>{status.summary}</p></div>
+    <div className="research-market-status-grid">
+      <section><header><b>当前关键驱动</b><small>{status.keyDrivers.length} 项</small></header><div className="research-market-driver-list">{status.keyDrivers.map((driver, index) => {
+        const source = driver.documentIds.find((documentId) => data.documents.some((document) => document.id === documentId));
+        return <article key={`${driver.title}-${index}`}><i className={`research-market-direction research-market-direction-${driver.direction.toLowerCase()}`}/><div><b>{driver.title}</b><p>{driver.explanation}</p>{source && <button type="button" onClick={() => onOpen(source)}><FileText size={13}/>查看依据{driver.documentIds.length > 1 ? ` · ${driver.documentIds.length} 份来源` : ""}</button>}</div></article>;
+      })}{status.keyDrivers.length === 0 && <p className="research-market-section-empty">本轮没有足够证据形成关键驱动。</p>}</div></section>
+      <section><header><b>跨资产信号</b><small>影响倾向，不是交易信号</small></header><div className="research-market-asset-grid">{status.crossAssetSignals.map((signal) => <article key={signal.assetClass}><span>{marketAssetLabel[signal.assetClass]}</span><b className={`research-market-signal-${signal.direction.toLowerCase()}`}>{marketDirectionLabel[signal.direction]}</b><p>{signal.explanation}</p></article>)}{status.crossAssetSignals.length === 0 && <p className="research-market-section-empty">结构化信号不足，请以当前判断和原始来源为准。</p>}</div></section>
+      <section><header><b>接下来关注</b><small>已排期与需验证事项</small></header><div className="research-market-watch-list">{status.watchItems.map((item, index) => <article key={`${item.title}-${index}`}><time>{item.eventAt ? dateText(item.eventAt, true) : "待确认"}</time><div><b>{item.title}</b><p>{item.whyItMatters}</p>{item.documentId && data.documents.some((document) => document.id === item.documentId) && <button type="button" onClick={() => onOpen(item.documentId!)}>查看来源 <ChevronRight size={13}/></button>}</div></article>)}{status.watchItems.length === 0 && <p className="research-market-section-empty">未来 30 天暂无已保存的重要排期。</p>}</div></section>
+    </div>
+    {status.uncertainties.length > 0 && <div className="research-market-uncertainties"><AlertTriangle/><span><b>仍需保留的不确定性</b><small>{status.uncertainties.join(" · ")}</small></span></div>}
+    <footer><span>基于 {status.sourceCount} 份已保存来源 · {status.provider} / {status.model}</span><small>Research assistance only. AI-generated content requires human verification. 后台缓存，页面访问不会重复收费。</small></footer>
+  </section>;
+}
+
 function MarketView({
   data,
   mutate,
@@ -458,6 +505,7 @@ function MarketView({
       <div><span className="research-eyebrow">GLOBAL MARKET CONTEXT · LIVE 7-DAY WINDOW</span><h2>大盘基本盘信息流</h2><p>宏观数据、央行日程和影响全球市场的地缘事件。过去只保留最近 7 天，未来只展示已排期或有明确来源的事件。</p></div>
       <div className="research-market-hero-actions"><span><Radio/>{syncing ? "正在刷新实时来源…" : `更新于 ${dateText(lastUpdated?.importedAt || lastUpdated?.updatedAt)}`}</span><button type="button" className="research-button research-button-primary" disabled={syncing} onClick={() => void sync("market")}>{syncing ? <RefreshCw className="research-spin"/> : <Globe2/>}刷新大盘信息</button></div>
     </section>
+    <MarketStatusCard data={data} onOpen={setSelectedDocumentId}/>
     <section className="research-metric-grid"><ResearchMetric label="未来已排期" value={future.length} hint="官方日期与推测窗口分开" icon={<CalendarDays/>}/><ResearchMetric label="最近 7 天" value={recent.length} hint="过期信息自动退出主时间轴" icon={<History/>}/><ResearchMetric label="关键宏观节点" value={critical} hint="CPI、就业、GDP 与 FOMC" icon={<CircleGauge/>}/><ResearchMetric label="AI 已预加载" value={aiReady.size} hint="点开新闻无需再等待整理" icon={<MessageSquareQuote/>}/></section>
     <div className="research-market-filters"><span>主题</span>{(["ALL", "INFLATION", "CENTRAL_BANK", "GROWTH", "LABOR", "CONSUMER", "HOUSING", "GEOPOLITICS"] as const).map((item) => <button type="button" key={item} className={category === item ? "active" : ""} onClick={() => setCategory(item)}>{item === "ALL" ? "全部" : item.replaceAll("_", " ")}</button>)}</div>
     <section className="research-activity-workspace research-market-workspace">

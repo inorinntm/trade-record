@@ -14,6 +14,9 @@ interface Env {
   IBKR_PAPER_FLEX_TOKEN?: string;
   IBKR_PAPER_FLEX_QUERY_ID?: string;
   MASSIVE_API_KEY?: string;
+  OPENCODE_ZEN_API_KEY?: string;
+  OPENCODE_ZEN_MODEL?: string;
+  RESEARCH_MARKET_SUMMARY_MINUTES?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -81,7 +84,13 @@ const worker = {
     if (request.method === "GET" && (url.pathname.startsWith("/research") || url.pathname === "/api/research")
       && Date.now() >= nextOpportunisticMonitoringAt) {
       nextOpportunisticMonitoringAt = Date.now() + 5 * 60_000;
-      ctx.waitUntil(runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }).catch(() => undefined));
+      const minimumMinutes = Number(env.RESEARCH_MARKET_SUMMARY_MINUTES ?? 180);
+      ctx.waitUntil(runResearchMonitoringCycle({
+        secUserAgent: env.SEC_USER_AGENT,
+        researchAiApiKey: env.OPENCODE_ZEN_API_KEY,
+        researchAiModel: env.OPENCODE_ZEN_MODEL,
+        marketSummaryMinRefreshMinutes: Number.isFinite(minimumMinutes) ? minimumMinutes : 180,
+      }).catch(() => undefined));
     }
 
     // A normal visit after the post-market cutoff catches up a missed cron
@@ -108,7 +117,12 @@ const worker = {
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {
       await Promise.allSettled([
-        runResearchMonitoringCycle({ secUserAgent: env.SEC_USER_AGENT }),
+        runResearchMonitoringCycle({
+          secUserAgent: env.SEC_USER_AGENT,
+          researchAiApiKey: env.OPENCODE_ZEN_API_KEY,
+          researchAiModel: env.OPENCODE_ZEN_MODEL,
+          marketSummaryMinRefreshMinutes: Number(env.RESEARCH_MARKET_SUMMARY_MINUTES ?? 180),
+        }),
         runDueIbkrSync(env, ctx),
       ]);
     })());

@@ -354,6 +354,35 @@ export type ResearchDailyBrief = {
   }>;
 };
 
+export type ResearchMarketStatus = {
+  marketState: "RISK_ON" | "RISK_OFF" | "MIXED" | "TRANSITION";
+  headline: string;
+  summary: string;
+  keyDrivers: Array<{
+    title: string;
+    direction: "POSITIVE" | "NEGATIVE" | "MIXED" | "NEUTRAL";
+    explanation: string;
+    documentIds: string[];
+  }>;
+  crossAssetSignals: Array<{
+    assetClass: "US_EQUITIES" | "RATES" | "USD" | "OIL" | "GOLD" | "CREDIT" | "VOLATILITY";
+    direction: "POSITIVE" | "NEGATIVE" | "MIXED" | "NEUTRAL";
+    explanation: string;
+  }>;
+  watchItems: Array<{
+    title: string;
+    eventAt: string | null;
+    whyItMatters: string;
+    documentId: string | null;
+  }>;
+  uncertainties: string[];
+  generatedAt: string;
+  provider: string;
+  model: string;
+  sourceCount: number;
+  cached: boolean;
+};
+
 export type ResearchPayload = {
   companies: ResearchCompany[];
   sources: ResearchSource[];
@@ -377,6 +406,7 @@ export type ResearchPayload = {
   aiProcessingRecords: ResearchAiProcessingRecord[];
   dashboard?: Record<string, unknown> | null;
   dailyBrief?: ResearchDailyBrief | null;
+  marketSummary?: ResearchMarketStatus | null;
 };
 
 export type ResearchView = "dashboard" | "inbox" | "market" | "companies" | "company" | "financials" | "documents" | "claims" | "sources" | "search";
@@ -404,6 +434,7 @@ export const emptyResearchPayload: ResearchPayload = {
   aiProcessingRecords: [],
   dashboard: null,
   dailyBrief: null,
+  marketSummary: null,
 };
 
 export function companyLabel(company: ResearchCompany): string {

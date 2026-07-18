@@ -44,7 +44,13 @@ export async function POST(request: Request) {
   }
   try {
     await ensureResearchDatabase();
-    const cycle = await runResearchMonitoringCycle({ secUserAgent: variables.SEC_USER_AGENT });
+    const minimumMinutes = Number(variables.RESEARCH_MARKET_SUMMARY_MINUTES ?? 180);
+    const cycle = await runResearchMonitoringCycle({
+      secUserAgent: variables.SEC_USER_AGENT,
+      researchAiApiKey: variables.OPENCODE_ZEN_API_KEY,
+      researchAiModel: variables.OPENCODE_ZEN_MODEL,
+      marketSummaryMinRefreshMinutes: Number.isFinite(minimumMinutes) ? minimumMinutes : 180,
+    });
     return Response.json({ ...cycle, snapshot: await snapshot() });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Research monitoring failed." }, { status: 500 });

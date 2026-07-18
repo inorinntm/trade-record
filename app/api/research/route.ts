@@ -43,6 +43,7 @@ import {
   summarizeDocumentOutputSchema,
 } from "../../../lib/research/ai/schemas";
 import { publishPendingAiResearch } from "../../../lib/research/ai/service";
+import { readLatestMarketStatus } from "../../../lib/research/ai/market-status";
 import { isFormalResearchClaim } from "../../../lib/research/claim-policy";
 import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
 import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
@@ -294,7 +295,8 @@ async function readResearchState() {
     })),
   };
 
-  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, monitoringCheckpoints, inboxItems, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief: dailyBriefPayload };
+  const marketSummary = await readLatestMarketStatus();
+  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, monitoringCheckpoints, inboxItems, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief: dailyBriefPayload, marketSummary };
 }
 
 export async function GET() {

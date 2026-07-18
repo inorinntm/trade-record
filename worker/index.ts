@@ -64,9 +64,18 @@ async function postInternalRoute(path: string, accountMode: ScheduledAccountMode
 
 async function runDueIbkrSync(env: Env, ctx: ExecutionContext, now = new Date()): Promise<void> {
   if (!ibkrAutoSyncWindow(now).due) return;
+  let saved: { live_configured: number; paper_configured: number } | null = null;
+  try {
+    saved = await env.DB.prepare(`SELECT
+      CASE WHEN ibkr_live_flex_token IS NOT NULL AND ibkr_live_flex_token<>'' AND ibkr_live_flex_query_id IS NOT NULL AND ibkr_live_flex_query_id<>'' THEN 1 ELSE 0 END AS live_configured,
+      CASE WHEN ibkr_paper_flex_token IS NOT NULL AND ibkr_paper_flex_token<>'' AND ibkr_paper_flex_query_id IS NOT NULL AND ibkr_paper_flex_query_id<>'' THEN 1 ELSE 0 END AS paper_configured
+      FROM trading_integrations WHERE id='default'`).first<{ live_configured: number; paper_configured: number }>();
+  } catch {
+    // A new database is bootstrapped by the first application route request.
+  }
   const modes: Array<{ mode: ScheduledAccountMode; configured: boolean }> = [
-    { mode: "live", configured: Boolean(env.IBKR_FLEX_TOKEN && env.IBKR_FLEX_QUERY_ID) },
-    { mode: "paper", configured: Boolean(env.IBKR_PAPER_FLEX_TOKEN && env.IBKR_PAPER_FLEX_QUERY_ID) },
+    { mode: "live", configured: Boolean(saved?.live_configured || (env.IBKR_FLEX_TOKEN && env.IBKR_FLEX_QUERY_ID)) },
+    { mode: "paper", configured: Boolean(saved?.paper_configured || (env.IBKR_PAPER_FLEX_TOKEN && env.IBKR_PAPER_FLEX_QUERY_ID)) },
   ];
   for (const { mode, configured } of modes) {
     if (!configured || completedAfterAutoSyncCutoff(await latestFlexSyncAttempt(env, mode), now)) continue;

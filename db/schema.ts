@@ -14,6 +14,23 @@ export const settings = sqliteTable("settings", {
   ...timestamps,
 });
 
+// Connection secrets deliberately live outside `settings`. The public state and
+// backup APIs serialize `settings`, so keeping credentials in a separate table
+// prevents IBKR and AI tokens from ever reaching the browser by accident.
+export const tradingIntegrations = sqliteTable("trading_integrations", {
+  id: text("id").primaryKey(),
+  ibkrLiveFlexToken: text("ibkr_live_flex_token"),
+  ibkrLiveFlexQueryId: text("ibkr_live_flex_query_id"),
+  ibkrPaperFlexToken: text("ibkr_paper_flex_token"),
+  ibkrPaperFlexQueryId: text("ibkr_paper_flex_query_id"),
+  ibkrFlexTimezone: text("ibkr_flex_timezone").notNull().default("America/New_York"),
+  tradeAiProvider: text("trade_ai_provider").notNull().default("OpenRouter"),
+  tradeAiApiBase: text("trade_ai_api_base").notNull().default("https://openrouter.ai/api/v1"),
+  tradeAiApiKey: text("trade_ai_api_key"),
+  tradeAiModel: text("trade_ai_model").notNull().default("openai/gpt-5.6-luna-pro"),
+  ...timestamps,
+});
+
 export const trades = sqliteTable("trades", {
   id: text("id").primaryKey(),
   accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),

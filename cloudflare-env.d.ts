@@ -12,6 +12,9 @@ declare namespace Cloudflare {
     IBKR_LIVE_SYNC_SECRET?: string;
     OPENCODE_ZEN_API_KEY?: string;
     OPENCODE_ZEN_MODEL?: string;
+    OPENROUTER_API_KEY?: string;
+    OPENROUTER_MODEL?: string;
+    TRADE_AI_API_BASE?: string;
     RESEARCH_AI_AUTO_DAILY_LIMIT?: string;
     MASSIVE_API_KEY?: string;
     SEC_USER_AGENT?: string;

@@ -4,25 +4,12 @@ import { getD1 } from "../../../../db";
 import { fetchFlexReport, IbkrFlexError, parseFlexReport, scopedIbkrId } from "../../../../lib/ibkr";
 import { fetchMassiveBars, minuteBenchmark } from "../../../../lib/massive";
 import type { AccountMode } from "../../../../lib/types";
+import { resolveIbkrCredentials } from "../../../../lib/trading-integrations";
 import Decimal from "decimal.js";
-
-function credentials(accountMode: AccountMode) {
-  if (accountMode === "paper") return {
-    token: env.IBKR_PAPER_FLEX_TOKEN,
-    queryId: env.IBKR_PAPER_FLEX_QUERY_ID,
-    timezone: env.IBKR_PAPER_FLEX_TIMEZONE || env.IBKR_FLEX_TIMEZONE || "UTC",
-  };
-  return {
-    token: env.IBKR_FLEX_TOKEN,
-    queryId: env.IBKR_FLEX_QUERY_ID,
-    timezone: env.IBKR_FLEX_TIMEZONE || "UTC",
-  };
-}
 
 export async function GET() {
   await ensureDatabase();
-  const live = credentials("live");
-  const paper = credentials("paper");
+  const [live, paper] = await Promise.all([resolveIbkrCredentials("live"), resolveIbkrCredentials("paper")]);
   const latestGateway = await getD1().prepare("SELECT account_mode,completed_at FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
     .first<{ account_mode: AccountMode; completed_at: string | null }>();
   const gatewayLastSeenAt = latestGateway?.completed_at || null;
@@ -32,6 +19,8 @@ export async function GET() {
     configured: Boolean(live.token && live.queryId),
     liveConfigured: Boolean(live.token && live.queryId),
     paperConfigured: Boolean(paper.token && paper.queryId),
+    liveSource: live.source,
+    paperSource: paper.source,
     hasToken: Boolean(live.token),
     hasQueryId: Boolean(live.queryId),
     refreshMode: "automatic-after-hours-with-manual-fallback",
@@ -53,7 +42,7 @@ export async function POST(request: Request) {
     const body = await request.json() as { accountMode?: AccountMode };
     if (body.accountMode === "paper") accountMode = "paper";
   } catch { /* Backward-compatible empty request body. */ }
-  const config = credentials(accountMode);
+  const config = await resolveIbkrCredentials(accountMode);
   if (!config.token || !config.queryId) {
     const label = accountMode === "paper" ? "Paper Trading" : "LIVE";
     return Response.json({ error: `${label} Flex 尚未配置，请填写独立的 Token 和 Query ID` }, { status: 400 });

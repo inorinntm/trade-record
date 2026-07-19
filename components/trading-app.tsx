@@ -4,8 +4,8 @@ import { createContext, FormEvent, useContext, useEffect, useMemo, useState } fr
 import Link from "next/link";
 import Decimal from "decimal.js";
 import {
-  Activity, Bot, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, Database, Download, GitMerge, Globe2, LayoutDashboard, LibraryBig, Menu, Moon, PanelLeftClose, PanelLeftOpen, RefreshCcw,
-  Save, Scissors, Search, ShieldCheck, Sparkles, Sun, Upload, WalletCards, X,
+  Activity, Bot, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, Database, Download, GitMerge, Globe2, LayoutDashboard, LibraryBig, Menu, PanelLeftClose, PanelLeftOpen, RefreshCcw,
+  Save, Scissors, Search, ShieldCheck, Sparkles, Upload, WalletCards, X,
 } from "lucide-react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { AccountMode, AppState, Strategy, Trade } from "../lib/types";
@@ -171,7 +171,6 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const [state, setState] = useState<AppState | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<Notice>(null);
-  const [dark, setDark] = useState(false);
   const [locale, setLocale] = useState<Locale>("zh");
   const [mobileNav, setMobileNav] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
@@ -216,16 +215,16 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
     setSidebarCollapsed(savedSidebar !== "false");
   }, []);
   useEffect(() => {
-    const savedTheme = localStorage.getItem("trade-record-theme");
     const savedLocale = localStorage.getItem("trade-record-locale");
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (savedTheme === "dark" || savedTheme === "light") setDark(savedTheme === "dark");
     if (savedLocale === "en" || savedLocale === "zh") setLocale(savedLocale);
+    localStorage.removeItem("trade-record-theme");
   }, []);
   useEffect(() => {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.theme = "light";
+    document.documentElement.style.colorScheme = "light";
     document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
-  }, [dark, locale]);
+  }, [locale]);
 
   const mutate = async (action: string, data: unknown, message: string) => {
     try {
@@ -268,7 +267,6 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
 
   const changeAccountMode = (next: AccountMode) => { setAccountMode(next); localStorage.setItem("trade-record-account-mode", next); setNotice(null); };
   const changeLocale = (next: Locale) => { setLocale(next); localStorage.setItem("trade-record-locale", next); };
-  const toggleTheme = () => setDark((current) => { const next = !current; localStorage.setItem("trade-record-theme", next ? "dark" : "light"); return next; });
   const toggleSidebar = () => setSidebarCollapsed((current) => { const next = !current; localStorage.setItem("trade-record-sidebar-collapsed", String(next)); return next; });
   const visibleState = state ? filterState(state, accountMode) : null;
   const accountCurrency = visibleState ? detectAccountCurrency(visibleState) : state?.settings.baseCurrency || "USD";
@@ -294,7 +292,6 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
             <button className={accountMode === "paper" ? "active" : ""} onClick={() => changeAccountMode("paper")}>PAPER</button>
           </div>
           <button className="locale-button" onClick={() => changeLocale(locale === "zh" ? "en" : "zh")} title={copy(locale, "切换至英文", "Switch to Chinese")}><Globe2 size={16}/>{locale === "zh" ? "EN" : "中"}</button>
-          <button className="icon-button" onClick={toggleTheme} title={copy(locale, "切换明暗模式", "Toggle theme")}>{dark ? <Sun size={18}/> : <Moon size={18}/>}</button>
           <button className="primary-button" onClick={() => void sync()} disabled={syncing || !configured}>{syncing ? <RefreshCcw className="spin" size={17}/> : <RefreshCcw size={17}/>} {copy(locale, "同步", "Sync")} {accountMode === "paper" ? "PAPER" : "LIVE"}</button>
         </div>
       </header>

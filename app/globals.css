@@ -471,46 +471,28 @@ html[data-theme="dark"] .app-shell{--bg:#0c1117;--panel:#0c1117;--panel-2:#12192
   .app-shell .trade-detail-grid>.panel+.panel{border-top:1px solid var(--line);border-left:0}
 }
 
-/* Emerald Ledger — a layered financial workspace, scoped away from Research. */
-.app-shell{
-  --bg:#edf6f0;
-  --panel:#fbfdfb;
-  --panel-2:#eef6f1;
-  --text:#13231c;
-  --muted:#6b7d73;
-  --line:#d6e5da;
-  --input:#fbfdfb;
-  --accent:#167455;
-  --accent-soft:#dff1e7;
-  --positive:#12845b;
-  --negative:#d45662;
-  --warning:#b47a2a;
-  --sidebar:#0b2118;
-  --sidebar-text:#d9eee3;
-  --shadow:0 18px 48px rgba(22,72,51,.09),0 2px 8px rgba(22,72,51,.04);
+/* Light trading workspace — neutral surfaces with restrained financial green. */
+.app-shell,
+html[data-theme="dark"] .app-shell{
+  --bg:#f3f5f4;
+  --panel:#ffffff;
+  --panel-2:#f7f8f7;
+  --text:#17201c;
+  --muted:#707a75;
+  --line:#e0e5e2;
+  --input:#ffffff;
+  --accent:#19765b;
+  --accent-soft:#e8f2ed;
+  --positive:#16815e;
+  --negative:#d75b68;
+  --warning:#ad762c;
+  --sidebar:#f8faf9;
+  --sidebar-text:#28332e;
+  --shadow:0 18px 48px rgba(28,41,35,.055),0 2px 8px rgba(28,41,35,.025);
   font-family:"Trade Manrope","Noto Sans SC","Microsoft YaHei UI",system-ui,sans-serif;
   font-variant-numeric:tabular-nums;
-  background:
-    radial-gradient(circle at 18% 0%,rgba(103,190,146,.18),transparent 31rem),
-    linear-gradient(145deg,#eaf5ed 0%,#f6faf7 48%,#edf6f0 100%);
-}
-html[data-theme="dark"] .app-shell{
-  --bg:#09120e;
-  --panel:#0e1a15;
-  --panel-2:#14251d;
-  --text:#eaf5ee;
-  --muted:#8ea399;
-  --line:#253b31;
-  --input:#101e18;
-  --accent:#58c99b;
-  --accent-soft:#173a2b;
-  --positive:#62d6a5;
-  --negative:#ef7c87;
-  --warning:#d8a95c;
-  --sidebar:#06100b;
-  --sidebar-text:#dcefe5;
-  --shadow:0 22px 52px rgba(0,0,0,.28);
-  background:radial-gradient(circle at 15% 0%,rgba(46,125,88,.18),transparent 30rem),#09120e;
+  color-scheme:light;
+  background:linear-gradient(180deg,#f7f8f7 0%,#f1f3f2 100%);
 }
 .app-shell :is(button,input,select,textarea){font-family:inherit}
 .app-shell :is(strong,b,.mono,.metric-card strong,.dashboard-inline-stats b,.position-facts dd){font-variant-numeric:tabular-nums}
@@ -519,16 +501,21 @@ html[data-theme="dark"] .app-shell{
   height:68px;
   margin-bottom:16px;
   border:0;
-  background:color-mix(in srgb,var(--bg) 78%,transparent);
-  backdrop-filter:blur(18px) saturate(1.25);
+  background:rgba(247,248,247,.92);
+  backdrop-filter:blur(18px);
 }
 .app-shell .topbar:after{content:"";position:absolute;right:0;bottom:0;left:0;height:1px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
 .app-shell .topbar h1{font-size:19px;font-weight:720;letter-spacing:-.035em}
-.app-shell .sidebar{background:linear-gradient(180deg,#0c241a 0%,#081a12 68%,#06130d 100%);border-right-color:rgba(211,242,224,.08)}
-.app-shell .brand-mark{background:linear-gradient(145deg,#65d3a5,#1a7a58);color:#062016;box-shadow:0 8px 24px rgba(52,183,126,.22)}
-.app-shell .sidebar nav a{color:#81998e}
-.app-shell .sidebar nav a:hover{background:rgba(130,211,170,.08);color:#e7f6ed}
-.app-shell .sidebar nav a.active{background:linear-gradient(90deg,rgba(74,190,135,.19),rgba(74,190,135,.05));color:#eaf8f0;box-shadow:inset 2px 0 #63d3a5}
+.app-shell .sidebar{background:#f8faf9;border-right:1px solid #dfe5e2;box-shadow:5px 0 26px rgba(29,46,38,.035)}
+.app-shell .brand-mark{background:#1b765c;color:#fff;box-shadow:0 7px 18px rgba(25,118,91,.16)}
+.app-shell .brand strong{color:#1f2924}
+.app-shell .brand small{color:#7a8580}
+.app-shell .sidebar nav a{color:#69756f}
+.app-shell .sidebar nav a:hover{background:#f0f3f1;color:#24312b}
+.app-shell .sidebar nav a.active{background:#e8f2ed;color:#176d54;box-shadow:inset 2px 0 #1c7b5f}
+.app-shell .sidebar-collapse{border-color:#d9e0dc;background:#fff;color:#67736d;box-shadow:0 4px 12px rgba(32,48,40,.08)}
+.app-shell .sidebar-foot{border-top-color:#e0e5e2;color:#718079}
+.app-shell .sidebar-foot small{color:#8a958f}
 
 .app-shell .workspace-page{
   position:relative;
@@ -536,9 +523,9 @@ html[data-theme="dark"] .app-shell{
   max-width:1380px;
   padding:18px;
   overflow:visible;
-  border:1px solid color-mix(in srgb,var(--line) 88%,transparent);
+  border:1px solid var(--line);
   border-radius:24px;
-  background:color-mix(in srgb,var(--panel) 94%,transparent);
+  background:rgba(255,255,255,.94);
   box-shadow:var(--shadow);
 }
 .app-shell .workspace-page:before{
@@ -550,12 +537,13 @@ html[data-theme="dark"] .app-shell{
   width:34%;
   height:96px;
   border-radius:0 0 50% 50%;
-  background:radial-gradient(ellipse at top,rgba(69,177,124,.11),transparent 68%);
+  background:radial-gradient(ellipse at top,rgba(25,118,91,.045),transparent 68%);
   pointer-events:none;
 }
 .app-shell .workspace-page>*{position:relative;z-index:1}
-.app-shell .primary-button{border-radius:10px;background:linear-gradient(135deg,#1a7f5d,#116247);color:#fff;box-shadow:0 5px 14px rgba(18,116,82,.17)}
-.app-shell .secondary-button,.app-shell .icon-button,.app-shell .locale-button{background:color-mix(in srgb,var(--panel) 88%,transparent)}
+.app-shell .primary-button{border-radius:10px;background:#19765b;color:#fff;box-shadow:0 5px 14px rgba(25,118,91,.15)}
+.app-shell .primary-button:hover{background:#14674e}
+.app-shell .secondary-button,.app-shell .icon-button,.app-shell .locale-button{border-color:#dce2df;background:#fff}
 .app-shell .account-switch.live button.active,.app-shell .account-switch.paper button.active{background:#177557;color:#fff}
 .app-shell input:focus,.app-shell select:focus,.app-shell textarea:focus{border-color:#3aa87c;box-shadow:0 0 0 3px rgba(50,158,113,.12)}
 
@@ -563,20 +551,19 @@ html[data-theme="dark"] .app-shell{
 .app-shell .dashboard-command-bar{
   min-height:62px;
   padding:11px 13px 11px 15px;
-  border:1px solid rgba(187,230,207,.16);
+  border:1px solid var(--line);
   border-radius:16px;
-  background:
-    radial-gradient(circle at 24% -90%,rgba(118,224,172,.3),transparent 46%),
-    linear-gradient(118deg,#0e3b2b,#15553d 64%,#1a6648);
-  color:#effaf4;
-  box-shadow:0 14px 28px rgba(14,64,43,.16);
+  background:linear-gradient(90deg,#ffffff 0%,#f8faf9 100%);
+  color:var(--text);
+  box-shadow:0 10px 24px rgba(28,41,35,.045);
 }
-.app-shell .dashboard-command-title>span{background:rgba(194,245,217,.13);color:#a7ebc9}
-.app-shell .dashboard-command-title small{display:block;color:#9fc1b0}
-.app-shell .dashboard-command-bar .connection-badge{color:#d9f3e5}
-.app-shell .dashboard-command-bar .secondary-button{border-color:rgba(218,243,229,.17);background:rgba(255,255,255,.07);color:#ecf8f1}
-.app-shell .dashboard-command-bar .primary-button{background:#ecf8f1;color:#124b36;box-shadow:none}
-.app-shell .dashboard-utility-row>.ai-recorder{min-height:62px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,var(--panel),var(--panel-2))}
+.app-shell .dashboard-command-bar:before{content:"";align-self:stretch;width:3px;flex:none;border-radius:999px;background:#1d7b60}
+.app-shell .dashboard-command-title>span{background:var(--accent-soft);color:var(--accent)}
+.app-shell .dashboard-command-title small{display:block;color:var(--muted)}
+.app-shell .dashboard-command-bar .connection-badge{color:#52615a}
+.app-shell .dashboard-command-bar .secondary-button{border-color:#dbe2de;background:#fff;color:#53605a}
+.app-shell .dashboard-command-bar .primary-button{background:#19765b;color:#fff;box-shadow:none}
+.app-shell .dashboard-utility-row>.ai-recorder{min-height:62px;border:1px solid var(--line);border-radius:16px;background:#fff}
 .app-shell .dashboard-utility-row>.ai-recorder summary{min-height:60px;padding:9px 12px}
 .app-shell .dashboard-heading{min-height:36px;padding:0;border:0}
 .app-shell .dashboard-heading h2{font-size:16px;font-weight:720;letter-spacing:-.025em}
@@ -590,7 +577,7 @@ html[data-theme="dark"] .app-shell{
   border:1px solid var(--line);
   border-radius:21px;
   background:var(--panel);
-  box-shadow:0 12px 32px rgba(31,83,60,.07);
+  box-shadow:0 12px 32px rgba(28,41,35,.045);
 }
 .dashboard-finance-canvas>.dashboard-visual-grid{display:contents;border:0}
 .dashboard-finance-canvas .panel{
@@ -604,18 +591,18 @@ html[data-theme="dark"] .app-shell{
 .dashboard-finance-canvas .panel>header{margin-bottom:13px;padding-bottom:9px;border-bottom:1px solid color-mix(in srgb,var(--line) 78%,transparent)}
 .dashboard-finance-canvas .panel>header h3{font-size:11px;font-weight:800;letter-spacing:.085em;text-transform:uppercase}
 .dashboard-finance-canvas .nav-chart-panel{grid-column:1;grid-row:1;min-height:326px}
-.dashboard-finance-canvas .allocation-chart-panel{grid-column:2;grid-row:1;min-height:326px;color:#ecf8f1;background:linear-gradient(148deg,#103d2d 0%,#15543c 58%,#1b6648 100%)}
+.dashboard-finance-canvas .allocation-chart-panel{grid-column:2;grid-row:1;min-height:326px;color:var(--text);background:#f6f8f7}
 .dashboard-finance-canvas .market-prices-panel{grid-column:1;grid-row:2;min-height:342px;border-top:1px solid var(--line)}
-.dashboard-finance-canvas .pnl-driver-panel{grid-column:2;grid-row:2;min-height:342px;border-top:1px solid rgba(195,229,209,.14);background:linear-gradient(180deg,var(--panel-2),color-mix(in srgb,var(--panel-2) 68%,var(--panel)))}
+.dashboard-finance-canvas .pnl-driver-panel{grid-column:2;grid-row:2;min-height:342px;border-top:1px solid var(--line);background:#fafbfa}
 .dashboard-finance-canvas .strategy-chart-panel{grid-column:1;grid-row:3;min-height:248px;border-top:1px solid var(--line)}
 .dashboard-finance-canvas .recent-executions-panel{grid-column:2;grid-row:3;min-height:248px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--panel-2) 74%,var(--panel))}
 .dashboard-finance-canvas :is(.allocation-chart-panel,.pnl-driver-panel,.recent-executions-panel){border-left:1px solid var(--line)}
-.dashboard-finance-canvas .allocation-chart-panel>header{border-color:rgba(212,241,224,.16)}
-.dashboard-finance-canvas .allocation-chart-panel small,.dashboard-finance-canvas .allocation-chart-panel .allocation-donut span{color:#a9c7b8}
-.dashboard-finance-canvas .allocation-chart-panel .allocation-legend{border-color:rgba(218,243,229,.16)}
+.dashboard-finance-canvas .allocation-chart-panel>header{border-color:var(--line)}
+.dashboard-finance-canvas .allocation-chart-panel small,.dashboard-finance-canvas .allocation-chart-panel .allocation-donut span{color:var(--muted)}
+.dashboard-finance-canvas .allocation-chart-panel .allocation-legend{border-color:var(--line)}
 .dashboard-finance-canvas .allocation-chart-panel .allocation-legend>div{padding:3px 0}
-.dashboard-finance-canvas .allocation-chart-panel .allocation-legend b{color:#effaf4}
-.dashboard-finance-canvas .allocation-chart-panel .allocation-legend small{color:#b7d5c6}
+.dashboard-finance-canvas .allocation-chart-panel .allocation-legend b{color:var(--text)}
+.dashboard-finance-canvas .allocation-chart-panel .allocation-legend small{color:var(--muted)}
 .dashboard-finance-canvas .nav-chart-panel>.panel-body{display:grid;grid-template-rows:auto 1fr}
 .dashboard-finance-canvas .nav-chart-panel .recharts-responsive-container{height:218px!important}
 .dashboard-finance-canvas .market-prices-panel .recharts-responsive-container{height:238px!important}

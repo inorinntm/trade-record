@@ -114,7 +114,8 @@ const paddedChartDomain = (values: number[]): [number, number] => {
   const maximum = Math.max(0, ...finite);
   if (minimum === 0 && maximum === 0) return [-1, 1];
   const span = Math.max(maximum - minimum, Math.abs(maximum), Math.abs(minimum), 1);
-  return [minimum < 0 ? minimum - span * 0.22 : 0, maximum > 0 ? maximum + span * 0.22 : 0];
+  const labelPadding = (value: number) => Math.min(0.46, 0.14 + formatChartValue(value, 2, true).length * 0.021);
+  return [minimum < 0 ? minimum - span * labelPadding(minimum) : 0, maximum > 0 ? maximum + span * labelPadding(maximum) : 0];
 };
 function HorizontalBarValueLabel({ x, y, width, height, value, digits = 2, showPositiveSign = true, suffix = "" }: ChartLabelProps) {
   const numeric = Number(value ?? 0);
@@ -132,7 +133,11 @@ function VerticalBarValueLabel({ x, y, width, height, value, digits = 2, showPos
   const barY = coordinate(y);
   const barWidth = coordinate(width);
   const barHeight = coordinate(height);
-  return <text className="chart-value-label" x={barX + barWidth / 2} y={numeric >= 0 ? barY - 8 : barY + barHeight + 15} textAnchor="middle">{formatChartValue(value, digits, showPositiveSign, suffix)}</text>;
+  const leftEdge = Math.min(barX, barX + barWidth);
+  const rightEdge = Math.max(barX, barX + barWidth);
+  const topEdge = Math.min(barY, barY + barHeight);
+  const bottomEdge = Math.max(barY, barY + barHeight);
+  return <text className="chart-value-label vertical-outside" x={(leftEdge + rightEdge) / 2} y={numeric >= 0 ? topEdge - 8 : bottomEdge + 15} textAnchor="middle">{formatChartValue(value, digits, showPositiveSign, suffix)}</text>;
 }
 
 function flexDateKey(value: string) {

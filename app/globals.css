@@ -703,6 +703,9 @@ html[data-theme="dark"] .app-shell{
 .app-shell .settings-field-grid input,
 .app-shell .settings-field-grid select{min-width:0}
 .app-shell .chart-value-label.horizontal-outside{fill:var(--text);font-size:11px}
+.app-shell .chart-value-label.vertical-outside{fill:var(--text);font-size:11px}
+.app-shell .execution-quality-strip{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px}
+.app-shell .execution-quality-strip>span{min-width:max-content;padding-right:0;white-space:nowrap}
 
 .app-shell .calendar-pnl-panel{padding:17px 18px;border:1px solid var(--line);border-radius:17px;background:var(--panel)}
 .app-shell .calendar-pnl-controls{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin:-3px 0 4px}

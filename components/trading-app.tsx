@@ -116,11 +116,15 @@ const paddedChartDomain = (values: number[]): [number, number] => {
   const span = Math.max(maximum - minimum, Math.abs(maximum), Math.abs(minimum), 1);
   return [minimum < 0 ? minimum - span * 0.22 : 0, maximum > 0 ? maximum + span * 0.22 : 0];
 };
-function HorizontalBarValueLabel({ x, y, width, value, digits = 2, showPositiveSign = true, suffix = "" }: ChartLabelProps) {
+function HorizontalBarValueLabel({ x, y, width, height, value, digits = 2, showPositiveSign = true, suffix = "" }: ChartLabelProps) {
+  const numeric = Number(value ?? 0);
   const barX = coordinate(x);
   const barY = coordinate(y);
   const barWidth = coordinate(width);
-  return <text className="chart-value-label horizontal-outside" x={barX + barWidth / 2} y={Math.max(13, barY - 7)} textAnchor="middle">{formatChartValue(value, digits, showPositiveSign, suffix)}</text>;
+  const barHeight = coordinate(height);
+  const leftEdge = Math.min(barX, barX + barWidth);
+  const rightEdge = Math.max(barX, barX + barWidth);
+  return <text className="chart-value-label horizontal-outside" x={numeric >= 0 ? rightEdge + 8 : leftEdge - 8} y={barY + barHeight / 2 + 4} textAnchor={numeric >= 0 ? "start" : "end"}>{formatChartValue(value, digits, showPositiveSign, suffix)}</text>;
 }
 function VerticalBarValueLabel({ x, y, width, height, value, digits = 2, showPositiveSign = true, suffix = "" }: ChartLabelProps) {
   const numeric = Number(value ?? 0);

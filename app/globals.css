@@ -667,3 +667,72 @@ html[data-theme="dark"] .app-shell{
   .app-shell .dashboard-inline-stats>div:nth-last-child(-n+2){border-bottom:0}
   .app-shell .dashboard-inline-stats>div:first-child b{font-size:19px}
 }
+
+/* Interaction and density refinements */
+.app-shell .dashboard-utility-row{align-items:start}
+.app-shell .dashboard-utility-row>.dashboard-command-bar,
+.app-shell .dashboard-utility-row>.ai-recorder{align-self:start;width:100%;height:auto}
+
+.app-shell .paper-account-banner{
+  position:sticky;
+  z-index:22;
+  top:0;
+  height:23px;
+  margin:0 -24px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  border-bottom:1px solid #efd47c;
+  background:#fff5cf;
+  color:#775600;
+  box-shadow:inset 0 2px #e4b72e;
+  font-size:10px;
+  font-weight:750;
+  letter-spacing:.04em;
+}
+.app-shell .paper-mode .topbar{top:23px}
+
+.app-shell :is(.panel,.panel-body,.metric-card,.dashboard-command-title,.dashboard-command-title>div,.ai-title,.ai-title>div,.performance-quality>div,.behavior-feedback-grid>div,.calendar-day-detail article,.integration-status-head,.integration-status-head>div,.integration-drawer-title,.integration-drawer-title>span,.market-chart-toolbar){min-width:0}
+.app-shell :is(.panel h3,.panel header p,.metric-card small,.performance-quality b,.behavior-feedback-grid b,.integration-status-head b,.integration-status-head small,.integration-drawer-title b,.integration-drawer-title small,.calendar-day-detail small){overflow-wrap:anywhere}
+.app-shell .dashboard-command-title small{max-width:38rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app-shell .connection-row{min-width:0;flex-wrap:wrap}
+.app-shell .preset-row button{max-width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere}
+.app-shell .table-wrap{overflow:auto;overscroll-behavior-inline:contain}
+.app-shell .performance-table td:first-child small{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app-shell .settings-field-grid>*{min-width:0}
+.app-shell .settings-field-grid input,
+.app-shell .settings-field-grid select{min-width:0}
+.app-shell .chart-value-label.horizontal-outside{fill:var(--text);font-size:11px}
+
+.app-shell .calendar-pnl-panel{padding:17px 18px;border:1px solid var(--line);border-radius:17px;background:var(--panel)}
+.app-shell .calendar-pnl-controls{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin:-3px 0 4px}
+.app-shell .calendar-pnl-controls>span{color:var(--muted);font-size:11px;font-weight:700}
+.app-shell .calendar-pnl-controls .period-switch button{min-width:42px}
+
+.app-shell .integration-settings-stack{display:grid;gap:12px}
+.app-shell .integration-config-drawer{overflow:hidden;border:1px solid var(--line);border-radius:15px;background:var(--panel)}
+.app-shell .integration-config-drawer>summary{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:64px;padding:12px 15px;list-style:none;cursor:pointer;user-select:none}
+.app-shell .integration-config-drawer>summary::-webkit-details-marker{display:none}
+.app-shell .integration-config-drawer>summary:hover{background:var(--panel-2)}
+.app-shell .integration-drawer-title{display:flex;align-items:center;gap:11px;min-width:0}
+.app-shell .integration-drawer-title>span:last-child{display:grid;gap:3px;min-width:0}
+.app-shell .integration-drawer-title b{font-size:13px}
+.app-shell .integration-drawer-title small{display:block;max-width:min(62vw,720px);overflow:hidden;color:var(--muted);font-size:10px;text-overflow:ellipsis;white-space:nowrap}
+.app-shell .integration-drawer-status{display:flex;align-items:center;gap:12px;flex:none}
+.app-shell .integration-drawer-status>svg{color:var(--muted);transition:transform .18s ease}
+.app-shell .integration-config-drawer[open] .integration-drawer-status>svg{transform:rotate(180deg)}
+.app-shell .integration-drawer-content{border-top:1px solid var(--line);animation:drawerIn .16s ease}
+.app-shell .integration-config-drawer .integration-status-head{padding:14px 16px 0}
+
+.app-shell :is(.dashboard-finance-canvas,.performance-chart-grid,.performance-lower-grid,.major-surface,.calendar-pnl-panel,.position-allocation-panel,.position-list,.integration-config-drawer){box-shadow:0 12px 30px rgba(28,41,35,.055),0 2px 7px rgba(28,41,35,.025)}
+.app-shell .major-surface{border:1px solid var(--line);border-radius:15px;background:var(--panel)}
+
+@media(max-width:720px){
+  .app-shell .paper-account-banner{margin-inline:-10px}
+  .app-shell .dashboard-command-title small{max-width:70vw}
+  .app-shell .calendar-pnl-controls{align-items:stretch;flex-direction:column}
+  .app-shell .calendar-pnl-controls .period-switch{width:100%}
+  .app-shell .calendar-pnl-controls .period-switch button{flex:1}
+  .app-shell .integration-config-drawer>summary{padding-inline:12px}
+  .app-shell .integration-drawer-status .connection-badge{display:none}
+}

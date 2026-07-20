@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterDashboardPeriod, normalizeDailyPerformanceCurrency, prepareAccountPerformanceRows, reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
+import { dashboardNavChange, filterDashboardPeriod, normalizeDailyPerformanceCurrency, prepareAccountPerformanceRows, reconcileStrategyPerformance, summarizeIbkrAccountPerformance } from "../lib/dashboard-metrics";
 
 const row = (date: string, dailyPnl: number, commissions: number) => ({
   currency: "USD", reportDate: date, fromDate: date, toDate: date,
@@ -58,5 +58,18 @@ describe("dashboard account metrics", () => {
     ], "USD", { provider: "ibkr-live", currency: "USD", netLiquidation: 3809.88, reportDate: "20260716" });
     expect(summary).toMatchObject({ usesLiveSnapshot: true, latestNav: "3809.88" });
     expect(Number(summary?.totalPnl)).toBeCloseTo(-42.737, 3);
+  });
+
+  it("calculates NAV change from the first baseline to the end of the selected range", () => {
+    const selectedRange = [
+      { ...row("20260710", 10, -1), startingNav: 1000, endingNav: 1010 },
+      { ...row("20260711", 15, -1), startingNav: 1010, endingNav: 1025 },
+      { ...row("20260712", -5, -1), startingNav: 1025, endingNav: 1020 },
+    ];
+    expect(dashboardNavChange(selectedRange, "USD")).toBe("20");
+    expect(dashboardNavChange(selectedRange, "USD", {
+      provider: "ibkr-live", currency: "USD", netLiquidation: 1032, reportDate: "20260713",
+    })).toBe("32");
+    expect(dashboardNavChange(selectedRange.slice(-1), "USD")).toBe("-5");
   });
 });

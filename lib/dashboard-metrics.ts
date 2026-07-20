@@ -203,6 +203,26 @@ export function summarizeIbkrAccountPerformance(
   };
 }
 
+export function dashboardNavChange(
+  rows: ConvertibleDailyAccountPerformanceLike[],
+  currency: string,
+  currentSnapshot?: AccountNavSnapshotLike | null,
+) {
+  const daily = rows
+    .filter((row) => row.currency.toUpperCase() === currency.toUpperCase() && row.fromDate === row.toDate)
+    .sort((left, right) => left.reportDate.localeCompare(right.reportDate));
+  if (!daily.length) return null;
+  const first = daily[0];
+  const last = daily.at(-1)!;
+  const liveNetLiquidation = Number(currentSnapshot?.netLiquidation);
+  const useLiveSnapshot = currentSnapshot?.provider === "ibkr-live"
+    && currentSnapshot.currency.toUpperCase() === currency.toUpperCase()
+    && currentSnapshot.reportDate >= last.reportDate
+    && Number.isFinite(liveNetLiquidation);
+  const endingNav = useLiveSnapshot ? liveNetLiquidation : last.endingNav;
+  return new Decimal(endingNav).minus(first.startingNav).toString();
+}
+
 export function reconcileStrategyPerformance<T extends { pnl: number }>(rows: T[], accountPnl: Decimal.Value) {
   const attributed = rows.reduce((total, row) => total.plus(row.pnl), new Decimal(0));
   const residual = d(accountPnl).minus(attributed).toDecimalPlaces(2);

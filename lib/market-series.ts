@@ -5,10 +5,16 @@ export type MarketChartInterval = "1D" | "1W";
 export type MarketChartPoint = {
   time: string;
   period: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
   price: number;
   fetchedAt: string;
   resolution: "intraday" | "daily" | "weekly";
 };
+
+type MarketBar = AppState["marketBars"][number];
 
 function dayKey(value: string) {
   return value.slice(0, 10);
@@ -21,58 +27,101 @@ function weekKey(value: string) {
   return date.toISOString().slice(0, 10);
 }
 
-function intradayPoints(bars: AppState["marketBars"]): MarketChartPoint[] {
-  // Keep charts responsive if a provider later returns more than a few hundred
-  // points. Always retain the last point so the visible trend ends correctly.
+function candle(
+  bars: MarketBar[],
+  period: string,
+  resolution: MarketChartPoint["resolution"],
+): MarketChartPoint {
+  const first = bars[0];
+  const last = bars.at(-1)!;
+  const open = Number(first.open);
+  const close = Number(last.close);
+  const high = Math.max(...bars.map((bar) => Number(bar.high)));
+  const low = Math.min(...bars.map((bar) => Number(bar.low)));
+  return {
+    time: last.barTime,
+    period,
+    open,
+    high: Math.max(high, open, close),
+    low: Math.min(low, open, close),
+    close,
+    price: close,
+    fetchedAt: last.fetchedAt,
+    resolution,
+  };
+}
+
+function groupCandles(
+  bars: MarketBar[],
+  key: (bar: MarketBar) => string,
+  resolution: MarketChartPoint["resolution"],
+) {
+  const groups = new Map<string, MarketBar[]>();
+  for (const bar of bars) {
+    const period = key(bar);
+    const rows = groups.get(period) ?? [];
+    rows.push(bar);
+    groups.set(period, rows);
+  }
+  return [...groups.entries()].map(([period, rows]) => candle(rows, period, resolution));
+}
+
+function intradayPoints(bars: MarketBar[]): MarketChartPoint[] {
+  // Aggregate instead of sampling so every source bar still contributes to
+  // the displayed candle's open, high, low and close.
   const maximumPoints = 160;
-  const step = Math.max(1, Math.ceil(bars.length / maximumPoints));
-  return bars
-    .filter((_bar, index) => index % step === 0 || index === bars.length - 1)
-    .map((bar) => ({
-      time: bar.barTime,
-      period: bar.barTime,
-      price: Number(bar.close),
-      fetchedAt: bar.fetchedAt,
-      resolution: "intraday" as const,
-    }));
+  const chunkSize = Math.max(1, Math.ceil(bars.length / maximumPoints));
+  const points: MarketChartPoint[] = [];
+  for (let index = 0; index < bars.length; index += chunkSize) {
+    const rows = bars.slice(index, index + chunkSize);
+    points.push(candle(rows, rows.at(-1)!.barTime, "intraday"));
+  }
+  return points;
 }
 
 /**
- * Prefers daily/weekly closes when enough history exists. Legacy syncs only
- * stored one trading day's minute bars; collapsing those bars to one daily
- * close made the line invisible, so the chart falls back to that intraday
- * trend until the daily history provider has supplied multiple dates.
+ * Builds real OHLC candles. Daily history is preferred when available;
+ * legacy one-day minute data remains visible as aggregated intraday candles.
  */
 export function buildMarketChartSeries(
   bars: AppState["marketBars"],
   interval: MarketChartInterval,
 ): MarketChartPoint[] {
   const valid = [...bars]
-    .filter((bar) => Number.isFinite(Number(bar.close)))
+    .filter((bar) => [bar.open, bar.high, bar.low, bar.close].every((value) => Number.isFinite(Number(value))))
     .sort((left, right) => left.barTime.localeCompare(right.barTime));
   const storedDaily = valid.filter((bar) => bar.interval.toLowerCase() === "1d");
   const dailyInput = storedDaily.length >= 2 ? storedDaily : valid;
-  const daily = new Map<string, AppState["marketBars"][number]>();
-  for (const bar of dailyInput) daily.set(dayKey(bar.barTime), bar);
+  const dailyPoints = groupCandles(dailyInput, (bar) => dayKey(bar.barTime), "daily");
 
-  const dailyPoints = [...daily.entries()].map(([period, bar]) => ({
-    time: bar.barTime,
-    period,
-    price: Number(bar.close),
-    fetchedAt: bar.fetchedAt,
-    resolution: "daily" as const,
-  }));
   if (interval === "1D") {
     return dailyPoints.length >= 2 ? dailyPoints : intradayPoints(valid);
   }
 
-  const weekly = new Map<string, MarketChartPoint>();
-  for (const point of dailyPoints) weekly.set(weekKey(point.time), point);
-  const weeklyPoints = [...weekly.entries()].map(([period, point]) => ({
-    ...point,
-    period,
-    resolution: "weekly" as const,
-  }));
+  const weeklyGroups = new Map<string, MarketChartPoint[]>();
+  for (const point of dailyPoints) {
+    const period = weekKey(point.time);
+    const rows = weeklyGroups.get(period) ?? [];
+    rows.push(point);
+    weeklyGroups.set(period, rows);
+  }
+  const weeklyPoints = [...weeklyGroups.entries()].map(([period, rows]) => {
+    const first = rows[0];
+    const last = rows.at(-1)!;
+    const open = first.open;
+    const close = last.close;
+    return {
+      time: last.time,
+      period,
+      open,
+      high: Math.max(...rows.map((row) => row.high), open, close),
+      low: Math.min(...rows.map((row) => row.low), open, close),
+      close,
+      price: close,
+      fetchedAt: last.fetchedAt,
+      resolution: "weekly" as const,
+    };
+  });
   if (weeklyPoints.length >= 2) return weeklyPoints;
   if (dailyPoints.length >= 2) return dailyPoints;
   return intradayPoints(valid);

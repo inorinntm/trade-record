@@ -82,9 +82,19 @@ async function readState(options: ReadStateOptions = {}) {
     ? allTradeRows.filter((trade) => trade.ticker === requestedTrade.ticker)
     : allTradeRows;
   const tradeIds = tradeRows.map((trade) => trade.id);
-  const activeTickers = [...new Set(tradeRows.filter((trade) => trade.status === "open").map((trade) => trade.ticker))];
+  const d1 = getD1();
+  const positionTickerRows = view !== "data" && (sections.has("priceMarks") || sections.has("marketBars"))
+    ? await d1.prepare(`SELECT trades.ticker
+        FROM trades
+        JOIN executions ON executions.trade_id=trades.id AND executions.account_mode=trades.account_mode
+        WHERE trades.account_mode=? AND executions.account_mode=?
+        GROUP BY trades.ticker
+        HAVING ABS(SUM(CASE WHEN executions.side='BUY' THEN CAST(executions.quantity AS REAL) ELSE -CAST(executions.quantity AS REAL) END)) > 0.00000001
+        ORDER BY trades.ticker`).bind(accountMode, accountMode).all<{ ticker: string }>()
+    : { results: [] as Array<{ ticker: string }> };
+  const activeTickers = positionTickerRows.results.map((row) => row.ticker);
   const relevantTickers = view === "trade" && options.tradeId
-    ? [...new Set(tradeRows.filter((trade) => trade.id === options.tradeId || trade.status === "open").map((trade) => trade.ticker))]
+    ? [...new Set([...activeTickers, ...tradeRows.filter((trade) => trade.id === options.tradeId).map((trade) => trade.ticker)])]
     : activeTickers;
   const [orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, syncRows, snapshotRows, dailyPerformanceRows, barRows] = await Promise.all([
     sections.has("orders") && view === "data"

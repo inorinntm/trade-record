@@ -15,13 +15,21 @@ export async function POST(request: Request) {
   } catch { /* Backward-compatible empty request body. */ }
 
   const d1 = getD1();
-  const openTrades = await d1.prepare(`SELECT DISTINCT trades.ticker,COALESCE(price_marks.fx_rate,trades.fx_rate,'1') AS fx_rate,
-      COALESCE(history.last_bar,'') AS last_bar
-    FROM trades
-    LEFT JOIN price_marks ON price_marks.ticker=trades.ticker
-    LEFT JOIN (SELECT ticker,MAX(bar_time) AS last_bar FROM market_bars WHERE interval='1d' GROUP BY ticker) history ON history.ticker=trades.ticker
-    WHERE trades.account_mode=? AND trades.status='open'
-    ORDER BY COALESCE(history.last_bar,''),trades.ticker`)
+  const openTrades = await d1.prepare(`WITH current_positions AS (
+      SELECT trades.ticker,
+        COALESCE(MAX(price_marks.fx_rate),MAX(trades.fx_rate),'1') AS fx_rate,
+        SUM(CASE WHEN executions.side='BUY' THEN CAST(executions.quantity AS REAL) ELSE -CAST(executions.quantity AS REAL) END) AS net_quantity
+      FROM trades
+      JOIN executions ON executions.trade_id=trades.id AND executions.account_mode=trades.account_mode
+      LEFT JOIN price_marks ON price_marks.ticker=trades.ticker
+      WHERE trades.account_mode=?
+      GROUP BY trades.ticker
+      HAVING ABS(SUM(CASE WHEN executions.side='BUY' THEN CAST(executions.quantity AS REAL) ELSE -CAST(executions.quantity AS REAL) END)) > 0.00000001
+    )
+    SELECT current_positions.ticker,current_positions.fx_rate,COALESCE(history.last_bar,'') AS last_bar
+    FROM current_positions
+    LEFT JOIN (SELECT ticker,MAX(bar_time) AS last_bar FROM market_bars WHERE interval='1d' GROUP BY ticker) history ON history.ticker=current_positions.ticker
+    ORDER BY COALESCE(history.last_bar,''),current_positions.ticker`)
     .bind(accountMode).all<{ ticker: string; fx_rate: string }>();
   const now = new Date().toISOString();
   const to = now.slice(0, 10);
@@ -72,6 +80,6 @@ export async function POST(request: Request) {
     errors,
     message: openTrades.results.length
       ? `持仓行情已更新：${openTrades.results.length} 个标的，${storedBars} 个日线点${errors.length ? `，${errors.length} 个标的失败` : ""}`
-      : "当前没有持仓，无需更新行情",
+      : "当前没有净持仓，无需更新行情",
   });
 }

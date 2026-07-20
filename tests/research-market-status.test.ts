@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  containsMarketPromptLeak,
   parseJsonResponse,
   parseMarketStatusOutput,
+  recoverNaturalLanguageMarketStatus,
   recoverTruncatedMarketStatusOutput,
 } from "../lib/research/ai/market-status-schema";
 
@@ -38,5 +40,14 @@ describe("persistent market status AI output", () => {
 
   it("rejects invented source document ids", () => {
     expect(() => parseMarketStatusOutput(validOutput, new Set(["doc-cpi"]))).toThrow(/unknown source documents/i);
+  });
+
+  it("removes prompt and schema instructions from a natural-language market summary", () => {
+    const leaked = "我们分析当前市场状态。时间点是2026-07-18T19:20:12.010Z，来源窗口是过去7天及未来30天。综合来看，市场状态是MIXED（混合）：通胀数据降温支持风险偏好，但地缘政治紧张推高油价并增加通胀预期。市场仍在积极和消极因素之间摇摆。 headline: 需要简洁，不超过40汉字。 summary: 不超过300汉字。 keyDrivers: 最多4项，必须引用documentIds。";
+    const recovered = recoverNaturalLanguageMarketStatus(leaked);
+    expect(recovered).toMatchObject({ marketState: "MIXED" });
+    expect(recovered?.summary).toContain("通胀数据降温");
+    expect(containsMarketPromptLeak(recovered?.summary || "")).toBe(false);
+    expect(recovered?.summary).not.toMatch(/headline|keyDrivers|documentIds|来源窗口/i);
   });
 });

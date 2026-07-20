@@ -28,6 +28,55 @@ export const marketStatusOutputSchema = z.object({
 
 export type MarketStatusOutput = z.infer<typeof marketStatusOutputSchema>;
 
+const promptLeakPattern = /(?:来源窗口|时间点是\s*\d{4}-\d{2}-\d{2}|我们(?:需要|应当|将)根据|必须(?:严格)?返回|(?:headline|summary|keyDrivers|crossAssetSignals|watchItems|uncertainties|documentIds)\s*[:：])/i;
+const structuredFieldPattern = /(?:^|\s)(?:headline|summary|keyDrivers|crossAssetSignals|watchItems|uncertainties|documentIds)\s*[:：]/i;
+
+export function containsMarketPromptLeak(text: string): boolean {
+  return promptLeakPattern.test(text);
+}
+
+function beforeStructuredFields(text: string): string {
+  const marker = structuredFieldPattern.exec(text);
+  return marker ? text.slice(0, marker.index).trim() : text.trim();
+}
+
+function conciseHeadline(summary: string, state: MarketStatusOutput["marketState"]): string {
+  const firstSentence = summary.split(/[。；;]/, 1)[0]?.trim();
+  if (firstSentence) return firstSentence.length > 56 ? `${firstSentence.slice(0, 55)}…` : firstSentence;
+  return state === "RISK_ON" ? "风险偏好占优"
+    : state === "RISK_OFF" ? "市场转向防御"
+      : state === "TRANSITION" ? "市场状态切换中"
+        : "市场信号分化";
+}
+
+export function recoverNaturalLanguageMarketStatus(rawOutput: string): Pick<MarketStatusOutput, "marketState" | "headline" | "summary"> | null {
+  const normalized = rawOutput
+    .replace(/```(?:json)?/gi, "")
+    .replace(/```/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return null;
+
+  const stateMatches = [...normalized.matchAll(/\b(RISK_ON|RISK_OFF|MIXED|TRANSITION)\b/gi)];
+  const marketState = (stateMatches.at(-1)?.[1]?.toUpperCase() || "MIXED") as MarketStatusOutput["marketState"];
+  const synthesisMarkers = ["综合来看", "综合而言", "总体来看", "整体来看"];
+  const synthesisAt = Math.max(...synthesisMarkers.map((marker) => normalized.lastIndexOf(marker)));
+  const summaryAt = normalized.lastIndexOf("总结当前环境");
+  const startAt = synthesisAt >= 0 ? synthesisAt : summaryAt >= 0 ? summaryAt : 0;
+  let summary = beforeStructuredFields(normalized.slice(startAt))
+    .replace(/^(?:综合来看|综合而言|总体来看|整体来看)[，,:：]?\s*/u, "")
+    .replace(/^总结当前环境\s*[:：]?\s*/u, "")
+    .replace(/^市场状态(?:是|为)?\s*(?:RISK_ON|RISK_OFF|MIXED|TRANSITION)?\s*(?:[（(][^）)]*[）)])?\s*[:：]?\s*/iu, "")
+    .replace(/\s*[（(]\s*id\s*[:：][^）)]*[）)]/giu, "")
+    .replace(/\s+id\s*[:：]\s*[\w:-]+/giu, "")
+    .trim();
+
+  if (containsMarketPromptLeak(summary)) summary = beforeStructuredFields(summary);
+  if (summary.length > 700) summary = `${summary.slice(0, 699).replace(/[，,、\s]+$/u, "")}…`;
+  if (summary.length < 16 || containsMarketPromptLeak(summary)) return null;
+  return { marketState, headline: conciseHeadline(summary, marketState), summary };
+}
+
 export function parseJsonResponse(rawOutput: string): unknown {
   const trimmed = rawOutput.trim();
   const candidates = [trimmed];
@@ -125,7 +174,7 @@ export function recoverTruncatedMarketStatusOutput(
       keyDrivers,
       crossAssetSignals,
       watchItems: recoveredWatchItems.length ? recoveredWatchItems : fallbackWatchItems,
-      uncertainties: ["模型的结构化响应在末尾被截断；系统仅保留完整字段，并用已保存来源补齐未来日程。"],
+      uncertainties: [],
     }, allowedDocumentIds);
   } catch {
     return null;

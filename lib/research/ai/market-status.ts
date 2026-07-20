@@ -5,14 +5,16 @@ import { sha256Hex } from "../domain";
 import { MARKET_HUB_COMPANY_ID } from "../market-flow";
 import type { ResearchAiProvider } from "./provider";
 import {
+  containsMarketPromptLeak,
   marketStatusOutputSchema,
   parseJsonResponse,
   parseMarketStatusOutput,
+  recoverNaturalLanguageMarketStatus,
   recoverTruncatedMarketStatusOutput,
   type MarketStatusOutput,
 } from "./market-status-schema";
 
-const PROMPT_VERSION = "market-status-v1-zh";
+const PROMPT_VERSION = "market-status-v2-zh";
 const TASK_TYPE = "MARKET_STATUS";
 const DEFAULT_MIN_REFRESH_MINUTES = 180;
 const TIME_BUCKET_MS = 6 * 60 * 60 * 1_000;
@@ -79,6 +81,7 @@ function parseStored(record: LatestRecord | null, documents: MarketContextDocume
         futureWatchItems(documents, now),
       ) ?? parsed;
     }
+    parsed = cleanMarketStatusOutput(parsed, record.rawOutput || parsed.summary, documents, now);
     return {
       ...parsed,
       generatedAt: record.generatedAt,
@@ -148,17 +151,35 @@ function conciseSourceText(document: MarketContextDocument): string {
   return text || `该来源记录了“${document.title}”，请打开原文核验。`;
 }
 
+function cleanMarketStatusOutput(
+  output: MarketStatusOutput,
+  rawOutput: string,
+  documents: MarketContextDocument[],
+  now: Date,
+): MarketStatusOutput {
+  const hasLeak = containsMarketPromptLeak(output.headline) || containsMarketPromptLeak(output.summary);
+  if (!hasLeak) return output;
+  const recovered = recoverNaturalLanguageMarketStatus(rawOutput) ?? recoverNaturalLanguageMarketStatus(output.summary);
+  const sourceSummary = documents.slice(0, 2).map(conciseSourceText).filter(Boolean).join(" ").slice(0, 700);
+  const summary = recovered?.summary || sourceSummary;
+  if (!summary) return output;
+  return marketStatusOutputSchema.parse({
+    ...output,
+    marketState: recovered?.marketState || output.marketState,
+    headline: containsMarketPromptLeak(output.headline) ? (recovered?.headline || "市场信号分化") : output.headline,
+    summary,
+    watchItems: output.watchItems.length ? output.watchItems : futureWatchItems(documents, now),
+    uncertainties: output.uncertainties.filter((item) => !containsMarketPromptLeak(item)),
+  });
+}
+
 function fallbackFromNaturalLanguage(
   rawOutput: string,
   documents: MarketContextDocument[],
   now: Date,
 ): MarketStatusOutput {
-  const summary = rawOutput
-    .replace(/```(?:json)?/gi, "")
-    .replace(/```/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 2_000);
+  const recovered = recoverNaturalLanguageMarketStatus(rawOutput);
+  const summary = recovered?.summary || documents.slice(0, 2).map(conciseSourceText).filter(Boolean).join(" ").slice(0, 700);
   if (!summary) throw new Error("AI response did not contain usable market analysis.");
 
   const future = futureWatchItems(documents, now);
@@ -166,8 +187,8 @@ function fallbackFromNaturalLanguage(
   const recent = documents.filter((document) => !futureIds.has(document.id));
 
   return marketStatusOutputSchema.parse({
-    marketState: "MIXED",
-    headline: "当前市场环境：多项宏观与事件因素交织",
+    marketState: recovered?.marketState || "MIXED",
+    headline: recovered?.headline || "市场信号分化",
     summary,
     keyDrivers: recent.slice(0, 4).map((document) => ({
       title: document.title.slice(0, 160),
@@ -177,7 +198,7 @@ function fallbackFromNaturalLanguage(
     })),
     crossAssetSignals: [],
     watchItems: future,
-    uncertainties: ["模型此次返回自然语言分析；市场状态保守标记为混合，来源和未来日程由系统按已保存资料整理。"],
+    uncertainties: [],
   });
 }
 
@@ -263,6 +284,7 @@ export async function refreshMarketStatusSummary(
         futureWatchItems(documents, now),
       ) ?? fallbackFromNaturalLanguage(result.rawOutput, documents, now);
     }
+    output = cleanMarketStatusOutput(output, result.rawOutput, documents, now);
     const completedAt = new Date().toISOString();
     await d1.batch([
       d1.prepare(`UPDATE research_ai_processing_records SET raw_output=?,parsed_output=?,model_version=?,status='SUCCEEDED',

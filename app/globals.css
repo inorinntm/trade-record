@@ -959,3 +959,23 @@ html[data-theme="dark"] .app-shell{
   .app-shell .integration-config-drawer>summary{padding-inline:12px}
   .app-shell .integration-drawer-status .connection-badge{display:none}
 }
+
+/* Research density: keep data and actions, remove explanatory copy. */
+.app-shell .research-eyebrow,
+.app-shell .research-page-head p,
+.app-shell .research-financials-page-head p,
+.app-shell .research-document-scope>p,
+.app-shell .research-financials-teaser>p,
+.app-shell .research-financials-teaser small,
+.app-shell .research-inbox-section>header small,
+.app-shell .research-activity-workspace-head p,
+.app-shell .research-activity-timeline>header p,
+.app-shell .research-quick-create::before{display:none}
+.app-shell .research-page-head,
+.app-shell .research-market-hero{align-items:center}
+.app-shell .research-page-head h2,
+.app-shell .research-market-hero h2{margin-top:0}
+.app-shell .research-metric{min-height:88px}
+.app-shell .research-panel>header{min-height:52px}
+.app-shell .research-empty{gap:9px}
+.app-shell .research-empty-page{gap:14px}

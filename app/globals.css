@@ -471,6 +471,226 @@ html[data-theme="dark"] .app-shell{--bg:#0c1117;--panel:#0c1117;--panel-2:#12192
   .app-shell .trade-detail-grid>.panel+.panel{border-top:1px solid var(--line);border-left:0}
 }
 
+/* Research workspace aligned with the 2026 Trade Record visual system. */
+.research-shell,
+html[data-theme="dark"] .research-shell{
+  --bg:#f3f5f4;
+  --panel:#fff;
+  --panel-2:#f7f8f7;
+  --text:#17201c;
+  --muted:#707a75;
+  --line:#e0e5e2;
+  --input:#fff;
+  --accent:#19765b;
+  --accent-soft:#e8f2ed;
+  --positive:#16815e;
+  --negative:#d75b68;
+  --warning:#ad762c;
+  --shadow:0 18px 48px rgba(28,41,35,.055),0 2px 8px rgba(28,41,35,.025);
+  min-height:100vh;
+  background:linear-gradient(180deg,#f7f8f7 0%,#f1f3f2 100%);
+  color:var(--text);
+  color-scheme:light;
+  font-family:"Trade Manrope","Noto Sans SC","Microsoft YaHei UI",system-ui,sans-serif;
+  font-size:14px;
+  font-variant-numeric:tabular-nums;
+}
+.research-shell :is(button,input,select,textarea){font-family:inherit}
+.research-shell :is(b,strong,time,.research-ticker,.research-pill,.research-status){font-variant-numeric:tabular-nums}
+
+.research-sidebar{
+  width:196px;
+  padding:15px 11px;
+  border-right:1px solid #dfe5e2;
+  background:#f8faf9;
+  color:#28332e;
+  box-shadow:5px 0 26px rgba(29,46,38,.035);
+  transition:width .2s ease,padding .2s ease,transform .2s ease;
+}
+.research-sidebar.research-sidebar-compact{width:68px;padding-inline:8px}
+.research-brand{position:relative;display:flex;align-items:center;gap:9px;min-height:38px;padding:0 5px 18px;border-bottom:0;overflow:hidden}
+.research-brand-mark{width:32px;height:32px;border-radius:8px;background:#1b765c;color:#fff;box-shadow:0 7px 18px rgba(25,118,91,.16)}
+.research-brand-mark:hover{background:#14674e}
+.research-brand-copy{display:grid;min-width:0;gap:1px;white-space:nowrap}
+.research-brand-copy b{color:#1f2924;font-size:14px;letter-spacing:-.015em}
+.research-brand-copy small{margin:0;color:#7a8580;font-size:11px;letter-spacing:0;text-transform:none}
+.research-sidebar-collapse{position:absolute;right:-11px;top:52px;z-index:2;display:grid;place-items:center;width:23px;height:23px;padding:0;border:1px solid #d9e0dc;border-radius:7px;background:#fff;color:#67736d;box-shadow:0 4px 12px rgba(32,48,40,.08);cursor:pointer}
+.research-nav{gap:3px;padding:8px 0 15px}
+.research-nav a{gap:10px;min-height:38px;padding:8px 10px;border-radius:8px;color:#69756f;font-size:13px;font-weight:680}
+.research-nav a:hover{background:#f0f3f1;color:#24312b}
+.research-nav a.research-nav-active{background:#e8f2ed;color:#176d54;box-shadow:inset 2px 0 #1c7b5f}
+.research-nav a em{background:#f8e8ea;color:#b84858;font-size:10px}
+.research-sidebar-status{margin-top:auto;padding:10px 8px;border-color:#e0e5e2;background:#fff}
+.research-sidebar-status b{font-size:11px}.research-sidebar-status small{color:#7a8580;font-size:10px}
+.research-live-dot{background:#1f9a70;box-shadow:0 0 0 4px rgba(31,154,112,.11)}
+.research-sidebar-compact .research-brand{justify-content:center;padding-inline:0}
+.research-sidebar-compact .research-brand-copy,.research-sidebar-compact .research-nav a span,.research-sidebar-compact .research-sidebar-status{display:none}
+.research-sidebar-compact .research-nav a{justify-content:center;padding-inline:0}
+.research-sidebar-compact .research-nav a em{position:absolute;top:2px;right:1px;min-width:15px;padding:1px 3px}
+
+.research-main{min-width:0;margin-left:196px;padding:0 24px 34px;background:transparent;transition:margin-left .2s ease}
+.research-main.research-main-collapsed{margin-left:68px}
+.research-topbar{position:sticky;z-index:20;top:0;min-height:68px;margin-bottom:16px;border:0;background:rgba(247,248,247,.92);backdrop-filter:blur(18px)}
+.research-topbar:after{content:"";position:absolute;right:0;bottom:0;left:0;height:1px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
+.research-title span{display:none}.research-title h1{margin:0;font-size:19px;font-weight:720;letter-spacing:-.035em}
+.research-top-actions{gap:8px}.research-freshness{margin:0;padding:0 12px 0 0;border-right:1px solid var(--line)}
+.research-freshness b{font-size:12px}.research-freshness small{font-size:10px}
+.research-subscription-state{min-height:34px;padding:5px 9px;border-color:#cfe1d9;border-radius:10px;background:#edf6f1;color:#19765b}
+.research-subscription-state b{font-size:11px}.research-subscription-state small{font-size:9px}
+.research-icon-button{border-color:#dce2df;border-radius:9px;background:#fff}
+
+.research-workspace{position:relative;max-width:1380px;min-height:calc(100vh - 118px);padding:18px;border:1px solid var(--line);border-radius:24px;background:rgba(255,255,255,.95);box-shadow:var(--shadow)}
+.research-workspace:before{content:"";position:absolute;z-index:0;top:0;right:8%;width:34%;height:96px;border-radius:0 0 50% 50%;background:radial-gradient(ellipse at top,rgba(25,118,91,.045),transparent 68%);pointer-events:none}
+.research-workspace>*{position:relative;z-index:1}
+.research-quick-create{justify-content:flex-start;gap:3px;margin:0 0 16px;padding:0 0 12px;border-bottom:1px solid var(--line)}
+.research-quick-create:before{content:"快速添加";align-self:center;margin-right:8px;color:var(--muted);font-size:11px;font-weight:720}
+.research-quick-create button{min-height:31px;padding:5px 9px;border:1px solid transparent;border-radius:8px;color:#65716b;font-size:12px;font-weight:680}
+.research-quick-create button:hover{border-color:#dce5e0;background:var(--accent-soft);color:var(--accent)}
+.research-page-stack{max-width:none;gap:16px}
+
+.research-button{min-height:35px;padding:7px 11px;border-radius:9px;font-size:12px}
+.research-button-primary{border-color:#19765b;background:#19765b;color:#fff;box-shadow:0 5px 14px rgba(25,118,91,.13)}
+.research-button-primary:hover:not(:disabled){border-color:#14674e;background:#14674e}
+.research-button-secondary,.research-button-quiet{border-color:#dce2df;background:#fff;color:#52605a}
+.research-button-secondary:hover:not(:disabled),.research-button-quiet:hover:not(:disabled){border-color:#a9c6ba;background:#f7faf8;color:#176d54}
+.research-shell :is(input,select,textarea){border-color:var(--line);background:var(--input);color:var(--text)}
+.research-shell :is(input,select,textarea):focus{border-color:#3aa87c;box-shadow:0 0 0 3px rgba(50,158,113,.12)}
+
+.research-hero,.research-market-hero{
+  min-height:0;
+  padding:20px 22px;
+  border:1px solid var(--line);
+  border-radius:18px;
+  background:linear-gradient(110deg,#fff 0%,#f5f8f6 100%);
+  color:var(--text);
+  box-shadow:0 10px 24px rgba(28,41,35,.04);
+}
+.research-hero:before,.research-market-hero:before{content:"";align-self:stretch;width:3px;flex:none;border-radius:999px;background:#1d7b60}
+.research-hero:after{display:none}
+.research-hero h2,.research-market-hero h2{font-size:22px;font-weight:720}
+.research-hero p,.research-market-hero p{color:var(--muted);font-size:13px}
+.research-hero-signal{min-width:220px;padding:13px;border-color:#dbe7e1;border-radius:12px;background:#f7faf8;color:var(--positive)}
+.research-hero-signal b{font-size:13px}.research-hero-signal small{color:var(--muted);font-size:11px}
+.research-page-head,.research-financials-page-head,.research-company-hero{padding:4px 2px 14px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none}
+.research-page-head h2,.research-financials-page-head h2,.research-company-hero h2{font-size:24px;font-weight:720}
+.research-page-head p,.research-financials-page-head p,.research-company-hero p{font-size:13px}
+.research-eyebrow{color:var(--accent);font-size:10px;letter-spacing:.12em}
+
+.research-metric-grid{gap:0;border:1px solid var(--line);border-radius:15px;background:linear-gradient(110deg,var(--panel),var(--panel-2));box-shadow:none}
+.research-metric{min-height:76px;padding:13px 15px}
+.research-metric>span{width:32px;height:32px;border-radius:9px;background:var(--accent-soft)}
+.research-metric small{font-size:11px}.research-metric b{font-size:18px}.research-metric p{font-size:11px}
+.research-dashboard-grid,.research-company-detail-grid{gap:12px;align-items:stretch}
+.research-panel,.research-inbox-section,.research-company-card,.research-source-card,.research-claim-card,.research-scenario-card,.research-risk-card,.research-catalyst-card{
+  border-color:var(--line);
+  border-radius:16px;
+  background:var(--panel);
+  box-shadow:0 10px 26px rgba(28,41,35,.04);
+}
+.research-panel{overflow:hidden;height:100%}
+.research-panel>header{min-height:58px;padding:14px 16px 11px;background:linear-gradient(90deg,#fff,var(--panel-2))}
+.research-panel>header h3{font-size:13px;font-weight:760}.research-panel>header p{font-size:11px}
+.research-panel-body{padding:13px 16px}
+.research-change-list b,.research-task-mini-list b,.research-claim-mini-list>a>b,.research-catalyst-list b,.research-signal-list b{font-size:13px}
+.research-change-list p,.research-change-list small,.research-task-mini-list small,.research-claim-mini-list>a>small,.research-catalyst-list small,.research-signal-list small{font-size:11px}
+.research-inline-action{border-radius:8px;background:#fff;color:var(--accent)}
+
+.research-filterbar{padding:8px 9px;border-radius:12px;background:#fafbfa}
+.research-filterbar label,.research-filterbar select{height:35px;border-radius:8px;background:#fff}
+.research-filterbar input,.research-filterbar select{font-size:13px}
+.research-company-grid,.research-source-grid{gap:12px}
+.research-company-card,.research-source-card{padding:16px}
+.research-company-card:hover{transform:translateY(-1px);box-shadow:0 15px 30px rgba(28,41,35,.07)}
+.research-company-card h3{font-size:14px}.research-company-card>p{font-size:12px}
+.research-ticker{background:var(--accent-soft);color:var(--accent)}
+.research-thesis{border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:0 14px 14px 0;background:linear-gradient(90deg,#f7faf8,#fff);box-shadow:none}
+.research-scenario-grid{gap:12px}.research-scenario-card{min-height:220px;padding:16px}
+
+.research-inbox-section{overflow:hidden}
+.research-inbox-section>header{background:linear-gradient(90deg,#fff,var(--panel-2))}
+.research-inbox-list{gap:0}.research-inbox-card{border-width:0 0 1px;border-radius:0;box-shadow:none}.research-inbox-card:last-child{border-bottom:0}
+.research-claim-company-groups{gap:13px}
+.research-claim-company-group{border-color:var(--line);border-radius:16px;box-shadow:0 10px 26px rgba(28,41,35,.04)}
+.research-claim-company-group>header{background:linear-gradient(90deg,#fff,var(--panel-2))}
+.research-claim-type-group>summary{background:#fafbfa}
+.research-claim-type-group>.research-claim-list{background:#f5f7f6}
+.research-claim-card{box-shadow:none}
+
+.research-activity-workspace,.research-market-status,.research-earnings-intelligence{
+  border-color:var(--line);
+  border-radius:18px;
+  background:var(--panel);
+  box-shadow:0 12px 30px rgba(28,41,35,.05),0 2px 7px rgba(28,41,35,.02);
+}
+.research-activity-workspace-head,.research-market-status>header,.research-earnings-intelligence>header{padding:17px 19px;background:linear-gradient(90deg,#fff,#f6f8f7)}
+.research-activity-workspace-head h2{font-size:22px}.research-activity-workspace-head p{font-size:13px}
+.research-activity-tabs{border-radius:11px;background:#f3f6f4}.research-activity-tabs button{font-size:13px}
+.research-activity-card{flex-basis:300px;border-radius:14px;box-shadow:0 8px 22px rgba(28,41,35,.055)}
+.research-activity-card:hover,.research-activity-card:focus-visible{box-shadow:0 13px 28px rgba(28,41,35,.09)}
+.research-activity-card-body h4{font-size:15px}.research-activity-card-body p{font-size:13px}
+.research-activity-visual{background:#edf1ef}
+.research-activity-visual-placeholder{background:radial-gradient(circle at 72% 25%,rgba(25,118,91,.12),transparent 34%),linear-gradient(145deg,#eef3f0,#dde6e1);color:#355348}
+.research-activity-visual-placeholder svg{color:#27866a}
+.research-activity-visual-presentation{background:linear-gradient(145deg,#edf3f0,#dfe8e4)}
+.research-activity-visual-media_news,.research-activity-visual-media_analysis{background:linear-gradient(145deg,#f2f1ed,#e7e4dc)}
+.research-market-status-lead h3{font-size:21px}.research-market-status-lead p{font-size:13px}
+.research-market-driver-list>article,.research-market-asset-grid>article{border-radius:10px;background:#f8faf9}
+.research-market-status-grid>section{padding:16px 18px}
+.research-market-uncertainties{background:#fffaf0}
+
+.research-financials-kpis{gap:0;overflow:hidden;border:1px solid var(--line);border-radius:15px;background:linear-gradient(110deg,var(--panel),var(--panel-2))}
+.research-financials-kpis article{padding:14px 15px;border:0;border-right:1px solid var(--line);border-radius:0;background:transparent}
+.research-financials-kpis article:last-child{border-right:0}
+.research-financials-overview,.research-financials-charts{gap:12px}
+.research-financials-overview>article,.research-financials-charts>article,.research-financials-source{border-radius:16px;box-shadow:0 10px 26px rgba(28,41,35,.04)}
+.research-financials-ai-points span{background:#f6f8f7}
+.research-segmented{border-radius:10px;background:#f3f5f4}
+.research-segmented button.active{background:#fff;color:var(--accent);box-shadow:0 3px 9px rgba(22,82,56,.08)}
+
+.research-activity-drawer{background:#f3f5f4}
+.research-activity-drawer-top{background:rgba(255,255,255,.94)}
+.research-activity-detail-summary,.research-activity-detail-section,.research-macro-release-card{border-radius:15px;box-shadow:0 8px 22px rgba(28,41,35,.035)}
+.research-key-points>div,.research-activity-claims article{background:#f7f8f7}
+.research-activity-fulltext{background:#f7f8f7}
+.research-modal{border-radius:18px;background:#fff;box-shadow:0 28px 80px rgba(24,38,31,.2)}
+.research-modal-head{background:rgba(255,255,255,.94)}
+.research-form label{font-size:12px}.research-form input,.research-form select,.research-form textarea{font-size:13px}
+.research-shell .recharts-tooltip-wrapper .recharts-default-tooltip{border-color:#d9e1dd!important;border-radius:10px!important;background:#fff!important;box-shadow:0 14px 32px rgba(28,41,35,.14)!important;color:var(--text)!important}
+
+@media(max-width:1100px){
+  .research-dashboard-grid,.research-company-detail-grid{grid-template-columns:1fr}
+  .research-company-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .research-financials-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .research-financials-kpis article:nth-child(3){border-right:0}
+  .research-financials-kpis article:nth-child(-n+3){border-bottom:1px solid var(--line)}
+}
+@media(max-width:880px){
+  .research-sidebar,.research-sidebar.research-sidebar-compact{width:210px;padding:15px 11px;transform:translateX(-100%)}
+  .research-sidebar.research-sidebar-open{transform:translateX(0)}
+  .research-sidebar-compact .research-brand{justify-content:flex-start;padding-inline:5px}
+  .research-sidebar-compact .research-brand-copy,.research-sidebar-compact .research-nav a span,.research-sidebar-compact .research-sidebar-status{display:grid}
+  .research-sidebar-compact .research-nav a{justify-content:flex-start;padding:8px 10px}
+  .research-sidebar-compact .research-nav a em{position:static;margin-left:auto}
+  .research-sidebar-collapse{display:none}
+  .research-main,.research-main.research-main-collapsed{margin-left:0;padding:0 11px 22px}
+  .research-topbar{min-height:58px}.research-workspace{padding:13px;border-radius:18px}
+  .research-freshness small,.research-subscription-state small{display:none}
+  .research-company-grid{grid-template-columns:1fr}
+  .research-hero:before,.research-market-hero:before{display:none}
+}
+@media(max-width:620px){
+  .research-workspace{padding:11px}
+  .research-quick-create{overflow:auto}.research-quick-create:before{display:none}
+  .research-metric-grid{grid-template-columns:1fr 1fr}
+  .research-metric{min-height:70px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .research-metric:nth-child(2n){border-right:0}.research-metric:nth-last-child(-n+2){border-bottom:0}
+  .research-financials-kpis{grid-template-columns:1fr 1fr}
+  .research-financials-kpis article{border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .research-financials-kpis article:nth-child(2n){border-right:0}.research-financials-kpis article:nth-last-child(-n+2){border-bottom:0}
+  .research-top-actions .research-freshness{display:none}
+  .research-subscription-state{padding-inline:7px}.research-subscription-state span{display:none}
+}
+
 /* Light trading workspace — neutral surfaces with restrained financial green. */
 .app-shell,
 html[data-theme="dark"] .app-shell{

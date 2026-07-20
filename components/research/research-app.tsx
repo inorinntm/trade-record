@@ -45,7 +45,8 @@ import {
   Link2,
   Menu,
   MessageSquareQuote,
-  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Presentation,
   Quote,
@@ -55,7 +56,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  Sun,
   StickyNote,
   Newspaper,
   Download,
@@ -200,7 +200,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const [syncing, setSyncing] = useState<"sec" | "ir" | "media" | "market" | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [mobileNav, setMobileNav] = useState(false);
-  const [dark, setDark] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [form, setForm] = useState<ResearchFormKind | null>(null);
   const [monitoring, setMonitoring] = useState(false);
   const monitorRunning = useRef(false);
@@ -250,7 +250,14 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     document.addEventListener("visibilitychange", onVisible);
     return () => { window.clearTimeout(kickoff); window.clearInterval(interval); document.removeEventListener("visibilitychange", onVisible); };
   }, [runBackgroundMonitor]);
-  useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
+  useEffect(() => {
+    const savedSidebar = localStorage.getItem("research-sidebar-collapsed");
+    // Browser-only layout preference is restored after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSidebarCollapsed(savedSidebar !== "false");
+    document.documentElement.dataset.theme = "light";
+    document.documentElement.style.colorScheme = "light";
+  }, []);
 
   const { data, hiddenDemo } = useMemo(() => cleanLivePayload(rawData), [rawData]);
   const latestRun = useMemo(() => [...data.fetchRuns].sort((a, b) => String(b.completedAt || b.startedAt || "").localeCompare(String(a.completedAt || a.startedAt || "")))[0], [data.fetchRuns]);
@@ -260,6 +267,11 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const title = view === "company" ? companyLabel(selectedCompany || { id: "", ticker: "公司研究" })
     : view === "financials" ? `${companyLabel(selectedCompany || { id: "", ticker: "公司研究" })} · 财务分析`
       : researchNav.find(([key]) => key === view)?.[1] || "研究信息流";
+  const toggleSidebar = () => setSidebarCollapsed((current) => {
+    const next = !current;
+    localStorage.setItem("research-sidebar-collapsed", String(next));
+    return next;
+  });
 
   const mutate: ResearchMutation = async (action, payload, successMessage) => {
     const response = await fetch("/api/research", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data: payload }) });
@@ -296,23 +308,23 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   }, [load]);
 
   return <div className="research-shell">
-    <aside className={`research-sidebar ${mobileNav ? "research-sidebar-open" : ""}`}>
-      <Link className="research-brand" href="/research"><span className="research-brand-mark">RI</span><span><b>Research Intelligence</b><small>Verified information flow</small></span></Link>
-      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "inbox" ? data.inboxItems.filter((item) => item.status === "UNREAD").length : 0; return <Link key={key} href={href} className={view === key || ((view === "company" || view === "financials") && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
+    <aside className={`research-sidebar ${sidebarCollapsed ? "research-sidebar-compact" : ""} ${mobileNav ? "research-sidebar-open" : ""}`}>
+      <div className="research-brand"><Link className="research-brand-mark" href="/" title="切换到 Trade Record" aria-label="切换到 Trade Record"><ArrowLeft size={18}/></Link><Link className="research-brand-copy" href="/research"><b>Research Flow</b><small>研究信息流</small></Link></div>
+      <button className="research-sidebar-collapse" onClick={toggleSidebar} aria-label={sidebarCollapsed ? "展开导航" : "收起导航"} title={sidebarCollapsed ? "展开导航" : "收起导航"}>{sidebarCollapsed ? <PanelLeftOpen size={15}/> : <PanelLeftClose size={15}/>}</button>
+      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "inbox" ? data.inboxItems.filter((item) => item.status === "UNREAD").length : 0; return <Link key={key} href={href} title={sidebarCollapsed ? label : undefined} className={view === key || ((view === "company" || view === "financials") && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
       <div className="research-sidebar-status"><span className={`research-live-dot ${latestRun?.status === "FAILED" ? "research-live-dot-error" : ""}`}/><div><b>Live source pipeline</b><small>{relativeFreshness(freshestAt)}</small></div></div>
-      <Link className="research-back-link" href="/"><ArrowLeft size={16}/>返回 Trade Record</Link>
     </aside>
     {mobileNav && <button className="research-nav-backdrop" onClick={() => setMobileNav(false)} aria-label="关闭导航"/>}
-    <main className="research-main">
+    <main className={`research-main ${sidebarCollapsed ? "research-main-collapsed" : ""}`}>
       <header className="research-topbar">
         <button className="research-icon-button research-mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={19}/></button>
         <div className="research-title"><span>INSTITUTIONAL RESEARCH WORKFLOW</span><h1>{title}</h1></div>
         <div className="research-top-actions">
           <div className="research-freshness"><Radio size={14}/><span><b>{monitoring ? "正在检查新变化" : latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "后台监控中" : "Awaiting setup"}</b><small>{monitoring ? "只更新信息区域，不重置页面" : relativeFreshness(freshestAt)}</small></span></div>
-          <button className="research-icon-button" onClick={() => setDark((current) => !current)} aria-label="切换主题">{dark ? <Sun size={17}/> : <Moon size={17}/>}</button>
           {data.companies.length > 0 && <div className="research-subscription-state"><Radio size={15}/><span><b>信息已订阅</b><small>后台自动更新与过滤</small></span></div>}
         </div>
       </header>
+      <div className="research-workspace">
       <div className="research-quick-create" aria-label="快速创建"><button onClick={() => setForm("company")}><Building2 size={14}/>公司</button><button onClick={() => setForm("source")}><Rss size={14}/>来源</button><button onClick={() => setForm("document")} disabled={!data.companies.length}><FileText size={14}/>文档</button><button onClick={() => setForm("claim")} disabled={!data.companies.length}><MessageSquareQuote size={14}/>Claim</button></div>
       {notice && <div className={`research-notice research-notice-${notice.tone}`}><span>{notice.tone === "success" ? <CheckCircle2 size={16}/> : <AlertTriangle size={16}/>} {notice.message}</span><button onClick={() => setNotice(null)} aria-label="关闭提示"><X size={15}/></button></div>}
       {hiddenDemo > 0 && <div className="research-demo-hidden"><ShieldCheck size={15}/>已隐藏 {hiddenDemo} 条 Demo 记录；本模块只显示 Live 数据。</div>}
@@ -328,6 +340,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
         {view === "sources" && <SourcesView data={data} setForm={setForm} mutate={mutate}/>} 
         {view === "search" && <SearchView data={data}/>} 
       </>}
+      </div>
     </main>
     {form && <ResearchFormModal kind={form} companies={data.companies} sources={data.sources} documents={data.documents} mutate={mutate} onClose={() => setForm(null)} initialCompanyId={companyId}/>} 
   </div>;

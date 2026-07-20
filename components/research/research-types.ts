@@ -263,6 +263,7 @@ export type ResearchInboxItem = {
   riskId?: string | null;
   status: "UNREAD" | "READ" | "ACKNOWLEDGED" | "DISMISSED";
   requiresAction: boolean;
+  snoozedUntil?: string | null;
   readAt?: string | null;
   acknowledgedAt?: string | null;
   createdAt?: string;

@@ -263,6 +263,19 @@ export const markInboxItemSchema = z.object({
   status: z.enum(["READ", "ACKNOWLEDGED", "DISMISSED"]),
 });
 
+export const updateInboxItemsSchema = z.object({
+  ids: z.array(id).min(1).max(200).refine((values) => new Set(values).size === values.length, "Inbox item ids must be unique."),
+  action: z.enum(["READ", "ACKNOWLEDGED", "DISMISSED", "SNOOZE"]),
+  snoozedUntil: optionalDate,
+}).superRefine((value, context) => {
+  if (value.action === "SNOOZE" && !value.snoozedUntil) {
+    context.addIssue({ code: "custom", path: ["snoozedUntil"], message: "Snooze requires an end time." });
+  }
+  if (value.action !== "SNOOZE" && value.snoozedUntil) {
+    context.addIssue({ code: "custom", path: ["snoozedUntil"], message: "Only snooze accepts an end time." });
+  }
+});
+
 export const markCompanyReviewedSchema = z.object({
   companyId: id,
 });
@@ -295,6 +308,7 @@ export const researchActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("setDocumentEngagement"), data: setDocumentEngagementSchema }),
   z.object({ action: z.literal("reviewTask"), data: reviewTaskSchema }),
   z.object({ action: z.literal("markInboxItem"), data: markInboxItemSchema }),
+  z.object({ action: z.literal("updateInboxItems"), data: updateInboxItemsSchema }),
   z.object({ action: z.literal("markCompanyReviewed"), data: markCompanyReviewedSchema }),
   z.object({ action: z.literal("importTradingTickers"), data: z.object({}).strict().optional().default({}) }),
   z.object({ action: z.literal("softDelete"), data: softDeleteSchema }),

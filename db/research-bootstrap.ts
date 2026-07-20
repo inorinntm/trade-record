@@ -1,4 +1,5 @@
 import { getD1 } from ".";
+import { normalizeResearchInbox } from "../lib/research/monitoring";
 
 // Research tables are deliberately isolated from the trading schema. This keeps
 // research ingestion and soft-delete behavior from affecting executions or PnL.
@@ -139,7 +140,7 @@ const researchSchemaStatements = [
     catalyst_id TEXT REFERENCES research_catalysts(id) ON DELETE CASCADE,
     risk_id TEXT REFERENCES research_risks(id) ON DELETE CASCADE, dedupe_key TEXT NOT NULL UNIQUE,
     status TEXT NOT NULL DEFAULT 'UNREAD', requires_action INTEGER NOT NULL DEFAULT 0,
-    read_at TEXT, acknowledged_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    snoozed_until TEXT, read_at TEXT, acknowledged_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS research_audit_logs (
     id TEXT PRIMARY KEY NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, action TEXT NOT NULL,
@@ -239,6 +240,11 @@ async function initializeResearchDatabase() {
   for (const [name, definition] of [["translated_key_points", "TEXT"], ["translated_claims", "TEXT"]] as const) {
     if (!existingTranslationColumns.has(name)) await d1.prepare(`ALTER TABLE research_document_translations ADD COLUMN ${name} ${definition}`).run();
   }
+  const inboxColumns = await d1.prepare("PRAGMA table_info(research_inbox_items)").all<{ name: string }>();
+  if (!inboxColumns.results.some((column) => column.name === "snoozed_until")) {
+    await d1.prepare("ALTER TABLE research_inbox_items ADD COLUMN snoozed_until TEXT").run();
+  }
+  await normalizeResearchInbox(d1);
   await d1.prepare("CREATE INDEX IF NOT EXISTS research_documents_company_event_idx ON research_documents(company_id, event_at)").run();
 }
 

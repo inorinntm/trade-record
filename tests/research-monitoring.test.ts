@@ -14,7 +14,7 @@ describe("research monitoring materiality filter", () => {
     })).toBeNull();
   });
 
-  it("escalates earnings releases as critical changes requiring action", () => {
+  it("keeps earnings releases high priority without diluting the critical tier", () => {
     expect(classifyResearchDocumentSignal({
       title: "Quarterly financial results and updated guidance",
       sourceLevel: "A",
@@ -22,15 +22,40 @@ describe("research monitoring materiality filter", () => {
       activityKind: "EARNINGS",
       documentType: "EARNINGS_RELEASE",
       tags: ["10-Q"],
-    })).toMatchObject({ severity: "CRITICAL", requiresAction: true });
+    })).toMatchObject({ severity: "HIGH", requiresAction: true });
   });
 
-  it("keeps material fact-based reporting without treating it as a primary source", () => {
+  it("keeps material reporting visible without interrupting before primary-source confirmation", () => {
     expect(classifyResearchDocumentSignal({
       title: "Company lowers full-year revenue guidance after customer loss",
       sourceLevel: "B",
       isPrimarySource: false,
       documentType: "NEWS",
-    })).toMatchObject({ severity: "HIGH", requiresAction: true });
+    })).toMatchObject({ severity: "HIGH", requiresAction: false });
+  });
+
+  it("does not promote routine pricing supplements into the attention queue", () => {
+    expect(classifyResearchDocumentSignal({
+      title: "424B2 - preliminary pricing supplement",
+      sourceLevel: "A",
+      isPrimarySource: true,
+      documentType: "FILING",
+      tags: ["424B2"],
+    })).toBeNull();
+  });
+
+  it("reserves critical interruption for destructive primary-source evidence", () => {
+    expect(classifyResearchDocumentSignal({
+      title: "Company reports covenant breach and liquidity crisis",
+      sourceLevel: "A",
+      isPrimarySource: true,
+      documentType: "FILING",
+    })).toMatchObject({ severity: "CRITICAL", requiresAction: true });
+    expect(classifyResearchDocumentSignal({
+      title: "Report claims a possible covenant breach",
+      sourceLevel: "B",
+      isPrimarySource: false,
+      documentType: "NEWS",
+    })).toMatchObject({ severity: "HIGH", requiresAction: false });
   });
 });

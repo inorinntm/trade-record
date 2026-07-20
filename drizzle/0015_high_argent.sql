@@ -1,0 +1,1 @@
+ALTER TABLE `research_inbox_items` ADD `snoozed_until` text;

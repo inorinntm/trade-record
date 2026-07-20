@@ -3,6 +3,7 @@ import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } fr
 import handler from "vinext/server/app-router-entry";
 import { runResearchMonitoringCycle } from "../lib/research/monitoring-cycle";
 import { completedAfterAutoSyncCutoff, ibkrAutoSyncWindow } from "../lib/ibkr-auto-sync";
+import { apiAccessResponse, apiRateLimitPolicy, authorizeApiRequest } from "../lib/api-security";
 
 interface Env {
   ASSETS: Fetcher;
@@ -10,6 +11,7 @@ interface Env {
   FILES: R2Bucket;
   SEC_USER_AGENT?: string;
   IBKR_FLEX_TOKEN?: string;
+  TRADING_CREDENTIALS_ENCRYPTION_KEY?: string;
   IBKR_FLEX_QUERY_ID?: string;
   IBKR_PAPER_FLEX_TOKEN?: string;
   IBKR_PAPER_FLEX_QUERY_ID?: string;
@@ -17,6 +19,8 @@ interface Env {
   OPENCODE_ZEN_API_KEY?: string;
   OPENCODE_ZEN_MODEL?: string;
   RESEARCH_MARKET_SUMMARY_MINUTES?: string;
+  RESEARCH_SYNC_SECRET?: string;
+  APP_OWNER_EMAIL?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -37,10 +41,28 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
-let nextOpportunisticMonitoringAt = 0;
-let nextOpportunisticIbkrAt = 0;
-
 type ScheduledAccountMode = "live" | "paper";
+type RateWindow = { count: number; resetAt: number };
+const apiRateWindows = new Map<string, RateWindow>();
+
+function rateLimitResponse(request: Request, identity: string): Response | null {
+  const policy = apiRateLimitPolicy(request);
+  if (!policy) return null;
+  const now = Date.now();
+  const key = `${identity}:${policy.bucket}`;
+  const current = apiRateWindows.get(key);
+  const window = !current || current.resetAt <= now ? { count: 0, resetAt: now + policy.windowMs } : current;
+  window.count += 1;
+  apiRateWindows.set(key, window);
+  if (apiRateWindows.size > 2_000) {
+    for (const [candidate, value] of apiRateWindows) if (value.resetAt <= now) apiRateWindows.delete(candidate);
+  }
+  if (window.count <= policy.limit) return null;
+  return Response.json({ error: "Too many requests. Please retry after the current window." }, {
+    status: 429,
+    headers: { "cache-control": "no-store", "retry-after": String(Math.max(1, Math.ceil((window.resetAt - now) / 1000))) },
+  });
+}
 
 async function latestFlexSyncAttempt(env: Env, mode: ScheduledAccountMode): Promise<string | null> {
   const provider = mode === "paper" ? "ibkr-paper-flex" : "ibkr-flex";
@@ -88,27 +110,11 @@ const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    // A research page visit is enough to start a due-only background cycle.
-    // The module throttle prevents asset/API requests from creating a sync storm.
-    if (request.method === "GET" && (url.pathname.startsWith("/research") || url.pathname === "/api/research")
-      && Date.now() >= nextOpportunisticMonitoringAt) {
-      nextOpportunisticMonitoringAt = Date.now() + 5 * 60_000;
-      const minimumMinutes = Number(env.RESEARCH_MARKET_SUMMARY_MINUTES ?? 180);
-      ctx.waitUntil(runResearchMonitoringCycle({
-        secUserAgent: env.SEC_USER_AGENT,
-        researchAiApiKey: env.OPENCODE_ZEN_API_KEY,
-        researchAiModel: env.OPENCODE_ZEN_MODEL,
-        marketSummaryMinRefreshMinutes: Number.isFinite(minimumMinutes) ? minimumMinutes : 180,
-      }).catch(() => undefined));
-    }
-
-    // A normal visit after the post-market cutoff catches up a missed cron
-    // without blocking or reloading the page. D1 history prevents a second
-    // successful run for the same New York trading date.
-    if (request.method === "GET" && !url.pathname.startsWith("/_vinext/") && !url.pathname.startsWith("/api/sync/") && Date.now() >= nextOpportunisticIbkrAt) {
-      nextOpportunisticIbkrAt = Date.now() + 10 * 60_000;
-      ctx.waitUntil(runDueIbkrSync(env, ctx).catch(() => undefined));
-    }
+    const access = authorizeApiRequest(request, env);
+    const denied = apiAccessResponse(access);
+    if (denied) return denied;
+    const limited = rateLimitResponse(request, access.identity || "anonymous");
+    if (limited) return limited;
 
     if (url.pathname === "/_vinext/image") {
       const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];

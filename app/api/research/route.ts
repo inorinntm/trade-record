@@ -160,15 +160,18 @@ async function readResearchState(options: ResearchReadOptions) {
       ? eq(researchMonitoringCheckpoints.companyId, scopedCompanyId)
       : sql`1=1`).orderBy(desc(researchMonitoringCheckpoints.updatedAt)) : Promise.resolve([]),
     options.view === "inbox" || options.view === "dashboard"
-      ? db.select().from(researchInboxItems).orderBy(
+      ? db.select().from(researchInboxItems).where(and(
+        eq(researchInboxItems.status, "UNREAD"),
+        sql`(${researchInboxItems.snoozedUntil} IS NULL OR ${researchInboxItems.snoozedUntil} <= ${nowIso()})`,
+      )).orderBy(
         sql`case ${researchInboxItems.severity} when 'CRITICAL' then 4 when 'HIGH' then 3 when 'MEDIUM' then 2 else 1 end desc`,
         desc(researchInboxItems.eventAt),
-      ).limit(300)
+      ).limit(200)
       : Promise.resolve([]),
     db.select({
-      unread: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' then 1 else 0 end)`,
-      critical: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and ${researchInboxItems.severity} = 'CRITICAL' then 1 else 0 end)`,
-      requiresAction: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and ${researchInboxItems.requiresAction} = 1 then 1 else 0 end)`,
+      unread: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and (${researchInboxItems.snoozedUntil} is null or ${researchInboxItems.snoozedUntil} <= ${nowIso()}) then 1 else 0 end)`,
+      critical: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and (${researchInboxItems.snoozedUntil} is null or ${researchInboxItems.snoozedUntil} <= ${nowIso()}) and ${researchInboxItems.severity} = 'CRITICAL' then 1 else 0 end)`,
+      requiresAction: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and (${researchInboxItems.snoozedUntil} is null or ${researchInboxItems.snoozedUntil} <= ${nowIso()}) and ${researchInboxItems.requiresAction} = 1 then 1 else 0 end)`,
     }).from(researchInboxItems),
     sections.has("notes") ? db.select().from(researchNotes).where(scopedCompanyId
       ? and(isNull(researchNotes.deletedAt), eq(researchNotes.companyId, scopedCompanyId))
@@ -353,11 +356,48 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
       throw new ResearchDomainError("Critical research changes must be explicitly acknowledged.");
     }
     await d1.batch([
-      d1.prepare(`UPDATE research_inbox_items SET status=?,read_at=COALESCE(read_at,?),acknowledged_at=?,updated_at=? WHERE id=?`)
+      d1.prepare(`UPDATE research_inbox_items SET status=?,snoozed_until=NULL,read_at=COALESCE(read_at,?),acknowledged_at=?,updated_at=? WHERE id=?`)
         .bind(input.status, now, input.status === "ACKNOWLEDGED" ? now : null, now, input.id),
       auditStatement(d1, "ResearchInboxItem", input.id, input.status, old, { status: input.status }),
     ]);
     return ok({ id: input.id, status: input.status });
+  }
+
+  if (body.action === "updateInboxItems") {
+    const input = body.data;
+    const placeholders = input.ids.map(() => "?").join(",");
+    const selected = await d1.prepare(`SELECT id,severity,status,requires_action AS requiresAction,snoozed_until AS snoozedUntil
+      FROM research_inbox_items WHERE id IN (${placeholders})`).bind(...input.ids).all<{
+        id: string; severity: Materiality; status: string; requiresAction: number; snoozedUntil: string | null;
+      }>();
+    if (selected.results.length !== input.ids.length) throw new Error("One or more Research Inbox items were not found.");
+    const protectedItems = selected.results.filter((item) => item.severity === "CRITICAL" || item.requiresAction);
+    if ((input.action === "READ" || input.action === "DISMISSED") && protectedItems.length) {
+      throw new ResearchDomainError("Critical or action-required changes must be acknowledged explicitly.");
+    }
+    if (input.action === "SNOOZE") {
+      const until = new Date(input.snoozedUntil).getTime();
+      const maximum = new Date(now).getTime() + (protectedItems.length ? 24 : 30 * 24) * 60 * 60 * 1000;
+      if (!Number.isFinite(until) || until <= new Date(now).getTime() || until > maximum) {
+        throw new ResearchDomainError(protectedItems.length
+          ? "Critical changes may be snoozed for at most 24 hours."
+          : "Research changes may be snoozed for at most 30 days.");
+      }
+    }
+    const statements = selected.results.flatMap((item) => {
+      const next = input.action === "SNOOZE"
+        ? { status: "UNREAD", snoozedUntil: input.snoozedUntil }
+        : { status: input.action, snoozedUntil: null };
+      return [
+        input.action === "SNOOZE"
+          ? d1.prepare("UPDATE research_inbox_items SET status='UNREAD',snoozed_until=?,updated_at=? WHERE id=?").bind(input.snoozedUntil, now, item.id)
+          : d1.prepare("UPDATE research_inbox_items SET status=?,snoozed_until=NULL,read_at=COALESCE(read_at,?),acknowledged_at=?,updated_at=? WHERE id=?")
+            .bind(input.action, now, input.action === "ACKNOWLEDGED" ? now : null, now, item.id),
+        auditStatement(d1, "ResearchInboxItem", item.id, input.action, item, next),
+      ];
+    });
+    await d1.batch(statements);
+    return ok({ ids: input.ids, action: input.action, snoozedUntil: input.action === "SNOOZE" ? input.snoozedUntil : null });
   }
 
   if (body.action === "markCompanyReviewed") {

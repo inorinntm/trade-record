@@ -29,6 +29,7 @@ type IntegrationConfiguration = {
     paper: { configured: boolean; tokenMasked: string | null; queryIdMasked: string | null; source: string };
   };
   ai: { configured: boolean; provider: string; apiBase: string; model: string; apiKeyMasked: string | null; source: string };
+  security?: { encryptedStorageAvailable: boolean; legacyPlaintextStored: boolean };
 };
 type Locale = "zh" | "en";
 
@@ -46,7 +47,7 @@ const reviewTerm = (value: string, locale: Locale) => locale === "en" ? reviewEn
 
 const strategies: Strategy[] = ["Unclassified", "Core", "Satellite", "Swing", "Moonshot"];
 const strategyName = (strategy: Strategy, locale: Locale = "zh") => strategy === "Unclassified" ? copy(locale, "未分类", "Unclassified") : strategy;
-const colors: Record<string, string> = { Unclassified: "#75857c", Core: "#16795a", Satellite: "#48b58a", Swing: "#d6a852", Moonshot: "#8d7bd1", Cash: "#8c9c93" };
+const colors: Record<string, string> = { Unclassified: "#75857c", Core: "#16795a", Satellite: "#48b58a", Swing: "#d6a852", Moonshot: "#8d7bd1", Positions: "#16795a", Cash: "#8c9c93", Other: "#d6a852" };
 const nav = [
   ["dashboard", "总览", "Overview", LayoutDashboard, "/"],
   ["performance", "绩效", "Performance", ChartNoAxesCombined, "/performance"],
@@ -378,7 +379,17 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
   const a = analytics(state);
   const currency = detectAccountCurrency(state);
   const accountHint = a.snapshot ? `${a.snapshot.provider === "ibkr-live" ? "IB Gateway" : "IBKR Flex"} · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? copy(locale, "本地估算", "Local estimate") : copy(locale, `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`, `Waiting for the first ${accountMode.toUpperCase()} sync`);
-  const allocations: Array<{ name: string; key: string; value: number }> = [...strategies.map((strategy) => ({ name: strategyName(strategy, locale), key: strategy, value: a.positions.filter((item) => item.trade.strategy === strategy).reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0)).toNumber() })), { name: copy(locale, "现金", "Cash"), key: "Cash", value: Decimal.max(a.cash, 0).toNumber() }].filter((item) => item.value > 0);
+  const recordedPositionValue = a.positions.reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0));
+  const positionReconciliationDifference = a.invested.minus(recordedPositionValue);
+  const positionReconciliationTolerance = Decimal.max(1, a.invested.abs().mul(0.005));
+  const positionReconciled = !a.snapshot || positionReconciliationDifference.abs().lte(positionReconciliationTolerance);
+  const unclassifiedAssetValue = Decimal.max(a.equity.minus(a.invested).minus(a.cash), 0);
+  const allocations: Array<{ name: string; key: string; value: number }> = [
+    { name: copy(locale, "持仓", "Positions"), key: "Positions", value: Decimal.max(a.invested, 0).toNumber() },
+    { name: copy(locale, "现金", "Cash"), key: "Cash", value: Decimal.max(a.cash, 0).toNumber() },
+    { name: copy(locale, "其他资产", "Other assets"), key: "Other", value: unclassifiedAssetValue.toNumber() },
+  ].filter((item) => item.value > 0);
+  const allocationTotal = allocations.reduce((sum, item) => sum.plus(item.value), new Decimal(0));
   const allDailyRows = prepareAccountPerformanceRows(
     state.dailyAccountPerformance,
     currency,
@@ -419,15 +430,18 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
   const rangeSlippage = rangeExecutions.map((fill) => ({ fill, result: calculateSlippage(fill) })).filter((item) => item.result.total !== null)
     .reduce((sum, item) => sum.plus(d(item.result.total).mul(currency === "USD" ? 1 : item.fill.fxRate)), new Decimal(0));
   const completedTradePnl = rangePerformanceRecords.reduce((sum, record) => sum.plus(record[strategyCurrencyKey]), new Decimal(0));
-  const accountCommissions = ibkrPerformance && !d(ibkrPerformance.commissions).isZero()
-    ? d(ibkrPerformance.commissions)
-    : commissionsInDisplayCurrency.neg();
-  const pnlDrivers = ibkrPerformance ? [
-    { name: copy(locale, "净盈亏", "Net P&L"), value: d(ibkrPerformance.totalPnl).toDecimalPlaces(2).toNumber() },
+  const accountCommissions = ibkrPerformance ? d(ibkrPerformance.commissions) : commissionsInDisplayCurrency.neg();
+  const ibkrPnlComponents = ibkrPerformance ? [
     { name: copy(locale, "已实现", "Realized"), value: d(ibkrPerformance.realized).toDecimalPlaces(2).toNumber() },
     { name: copy(locale, "未实现", "Unrealized"), value: d(ibkrPerformance.changeInUnrealized).toDecimalPlaces(2).toNumber() },
     { name: copy(locale, "佣金", "Commission"), value: accountCommissions.toDecimalPlaces(2).toNumber() },
     { name: copy(locale, "其他", "Other"), value: d(ibkrPerformance.fees).plus(ibkrPerformance.other).toDecimalPlaces(2).toNumber() },
+  ] : [];
+  const ibkrPnlComponentTotal = ibkrPnlComponents.reduce((sum, row) => sum.plus(row.value), new Decimal(0));
+  const ibkrPnlResidual = ibkrPerformance ? d(ibkrPerformance.totalPnl).minus(ibkrPnlComponentTotal).toDecimalPlaces(2) : new Decimal(0);
+  const pnlDrivers = ibkrPerformance ? [
+    ...ibkrPnlComponents,
+    ...(!ibkrPnlResidual.abs().lt(0.01) ? [{ name: copy(locale, "核对差额", "Reconciliation"), value: ibkrPnlResidual.toNumber() }] : []),
   ] : [
     { name: copy(locale, "完整交易", "Closed trades"), value: completedTradePnl.toDecimalPlaces(2).toNumber() },
     { name: copy(locale, "佣金", "Commission"), value: commissionsInDisplayCurrency.neg().toDecimalPlaces(2).toNumber() },
@@ -454,19 +468,20 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
     <AiRecorder configured={ai.configured} mutate={mutate} accountMode={accountMode} compact/>
     </div>
     <div className="section-heading dashboard-heading"><div><h2>{copy(locale, "账户概览", "Portfolio overview")}</h2></div><div className="dashboard-range-controls"><div className="dashboard-range-switch" role="group" aria-label={copy(locale, "总览图表时间范围", "Dashboard range")}>{dashboardChartPeriods.map((item) => <button type="button" key={item.value} className={chartPeriod === item.value ? "active" : ""} onClick={() => setChartPeriod(item.value)}>{locale === "en" ? item.value : item.label}</button>)}</div></div></div>
+    {a.snapshot && <section className={`dashboard-reconciliation-bar ${positionReconciled ? "ok" : "warning"}`}><ShieldCheck size={17}/><div><b>{copy(locale, positionReconciled ? "持仓已核对" : "持仓存在核对差额", positionReconciled ? "Positions reconciled" : "Position reconciliation difference")}</b><small>{copy(locale, `交易记录 ${money(recordedPositionValue, currency)} · IBKR 快照 ${money(a.invested, currency)}`, `Trade records ${money(recordedPositionValue, currency)} · IBKR snapshot ${money(a.invested, currency)}`)}</small></div><strong className={positionReconciled ? "" : positionReconciliationDifference.lt(0) ? "loss" : "warning-text"}>{positionReconciliationDifference.gte(0) ? "+" : ""}{money(positionReconciliationDifference, currency)}</strong></section>}
     <section className="dashboard-finance-canvas">
     <section className="dashboard-visual-grid dashboard-primary-row">
       <Panel title={copy(locale, "账户净值", "Net liquidation value")} subtitle={`IBKR · ${currency}`} className="nav-chart-panel">
         <div className="dashboard-inline-stats"><div><span>{copy(locale, "净值", "Equity")}</span><b>{money(a.equity, currency)}</b></div><div><span>{copy(locale, "现金", "Cash")}</span><b>{money(a.cash, currency)}</b></div><div><span>{copy(locale, "持仓", "Positions")}</span><b>{money(a.invested, currency)}</b></div><div><span>{copy(locale, ibkrPerformance?.usesLiveSnapshot ? "净值变化" : "当日盈亏", ibkrPerformance?.usesLiveSnapshot ? "NAV change" : "Daily P&L")}</span><b className={latestAccountChange?.lt(0) ? "loss" : "profit"}>{latestAccountChange ? `${latestAccountChange.gte(0) ? "+" : ""}${money(latestAccountChange, currency)}` : "—"}</b></div></div>
         {navSeries.length ? <ResponsiveContainer width="100%" height={202}><AreaChart data={navSeries} margin={{ top: 12, right: 10, left: 0, bottom: 0 }}><defs><linearGradient id="dashboardNavFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#16815f" stopOpacity={0.3}/><stop offset="100%" stopColor="#16815f" stopOpacity={0.015}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="label" interval={navSeries.length <= 12 ? 0 : "preserveStartEnd"} minTickGap={24} tickMargin={6}/><YAxis width={62} domain={["auto", "auto"]} tickFormatter={(value) => Number(value).toLocaleString("en-US", { maximumFractionDigits: 0 })}/><Tooltip labelFormatter={(_, payload) => payload?.[0]?.payload?.date || ""} formatter={(value) => [money(String(value), currency), copy(locale, "账户净值", "Equity")]}/><Area type="monotone" dataKey="nav" stroke="#16815f" strokeWidth={2.2} fill="url(#dashboardNavFill)" dot={{ r: navSeries.length === 1 ? 4 : 2.5 }} activeDot={{ r: 4 }}/></AreaChart></ResponsiveContainer> : <div className="compact-chart-empty"><ChartNoAxesCombined/><span>{allDailyRows.length ? copy(locale, `${chartPeriodLabel}范围内没有净值数据`, `No equity data in ${chartPeriodLabel}`) : copy(locale, "同步后生成净值曲线", "Sync to build the equity curve")}</span></div>}
       </Panel>
-      <Panel title={copy(locale, "账户结构", "Allocation")} subtitle={copy(locale, "当前快照", "Current snapshot")} className="allocation-chart-panel">
-        {allocations.length ? <div className="allocation-visual"><div className="allocation-donut"><ResponsiveContainer width="100%" height={178}><PieChart><Pie data={allocations} dataKey="value" innerRadius={49} outerRadius={72} paddingAngle={2} stroke="none">{allocations.map((item) => <Cell key={item.key} fill={colors[item.key]}/>)}</Pie><Tooltip formatter={(value) => money(String(value), currency)}/></PieChart></ResponsiveContainer><div><b>{money(a.equity, currency)}</b><span>{copy(locale, "账户净值", "Equity")}</span></div></div><div className="allocation-legend">{allocations.map((item) => <div key={item.key}><span style={{ background: colors[item.key] }}/><b>{item.name}</b><small>{a.equity.isZero() ? "—" : `${d(item.value).div(a.equity).mul(100).toDecimalPlaces(1)}%`}</small></div>)}</div></div> : <div className="compact-chart-empty"><WalletCards/><span>{copy(locale, "等待账户数据", "Waiting for account data")}</span></div>}
+      <Panel title={copy(locale, "资产构成", "Asset composition")} subtitle={copy(locale, a.snapshot ? "IBKR 当前快照 · 图示合计 100%" : "本地估算 · 图示合计 100%", a.snapshot ? "Current IBKR snapshot · chart totals 100%" : "Local estimate · chart totals 100%")} className="allocation-chart-panel">
+        {allocations.length ? <div className="allocation-visual"><div className="allocation-donut"><ResponsiveContainer width="100%" height={178}><PieChart><Pie data={allocations} dataKey="value" innerRadius={49} outerRadius={72} paddingAngle={2} stroke="none">{allocations.map((item) => <Cell key={item.key} fill={colors[item.key]}/>)}</Pie><Tooltip formatter={(value) => money(String(value), currency)}/></PieChart></ResponsiveContainer><div><b>{money(allocationTotal, currency)}</b><span>{copy(locale, "图示资产", "Charted assets")}</span></div></div><div className="allocation-legend">{allocations.map((item) => <div key={item.key}><span style={{ background: colors[item.key] }}/><b>{item.name}</b><small>{allocationTotal.isZero() ? "—" : `${d(item.value).div(allocationTotal).mul(100).toDecimalPlaces(1)}%`}</small></div>)}</div></div> : <div className="compact-chart-empty"><WalletCards/><span>{copy(locale, "等待账户数据", "Waiting for account data")}</span></div>}
       </Panel>
     </section>
     <section className="dashboard-visual-grid dashboard-secondary-row">
       <MarketPriceChart state={state} period={chartPeriod} asOf={chartAsOf}/>
-      <Panel title={copy(locale, "盈亏与成本", "P&L and costs")} subtitle={ibkrPerformance ? `IBKR · ${accountPerformancePeriod}` : copy(locale, "交易记录估算", "Estimated from trades")} className="pnl-driver-panel">
+      <Panel title={copy(locale, ibkrPerformance ? "盈亏构成" : "交易记录指标", ibkrPerformance ? "P&L composition" : "Trade-record metrics")} subtitle={ibkrPerformance ? `IBKR · ${accountPerformancePeriod}` : copy(locale, "指标口径不同，不应相加", "Different bases; do not add together")} className="pnl-driver-panel">
         <ResponsiveContainer width="100%" height={202}><BarChart data={pnlDrivers} layout="vertical" margin={{ top: 6, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={pnlDriverDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={62}/><ReferenceLine x={0} stroke="#73867b"/><Tooltip formatter={(value) => [money(String(value), currency), currency]}/><Bar dataKey="value" radius={[0,5,5,0]} barSize={22}>{pnlDrivers.map((row) => <Cell key={row.name} fill={row.value >= 0 ? "#2f9f76" : "#df6672"}/>) }<LabelList dataKey="value" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer>
         <div className="execution-quality-strip">{ibkrPerformance ? <><span><b>{money(ibkrPerformance.totalPnl, currency)}</b> {copy(locale, "总盈亏", "Net P&L")}</span><span><b>{money(accountCommissions, currency)}</b> {copy(locale, "佣金", "Commission")}</span><span><b>{ibkrPerformance.reportDays}</b> {copy(locale, "报告日", "days")}</span></> : <><span><b>{state.executions.length}</b> {copy(locale, "笔成交", "fills")}</span><span><b>{a.slippageCoverage}</b> VWAP</span><span><b>{a.adverseFillCount}</b> {copy(locale, "笔滑点", "slipped")}</span><span><b>{money(a.cumulativeImprovementHkd, currency)}</b> {copy(locale, "价格改善", "improvement")}</span></>}</div>
       </Panel>
@@ -914,13 +929,14 @@ function DataSettings({ state, allState, ibkr, mutate, accountMode, locale, onLo
       <div className="language-switch" role="group" aria-label={copy(locale, "界面语言", "Language")}><button className={locale === "zh" ? "active" : ""} onClick={() => onLocaleChange("zh")}>中文</button><button className={locale === "en" ? "active" : ""} onClick={() => onLocaleChange("en")}>English</button></div>
     </section>
     {feedback && <div className={`notice inline ${feedback.type}`}><span>{feedback.message}</span><button onClick={() => setFeedback(null)}><X size={15}/></button></div>}
+    {configuration?.security?.legacyPlaintextStored && <div className="notice inline error"><span>{copy(locale, "检测到旧版明文凭据。请先配置服务器密钥或平台 Secret，再重新保存并清除旧值。", "Legacy plaintext credentials detected. Configure the server encryption key or platform secrets, then save again and clear the old values.")}</span></div>}
     <section className="integration-settings-stack">
       <details className="integration-config-drawer ibkr-config-card">
         <summary><div className="integration-drawer-title"><span className="integration-icon"><Database size={19}/></span><span><b>IBKR Flex</b><small>{copy(locale, "LIVE 与 PAPER 独立配置", "Separate LIVE and PAPER credentials")}</small></span></div><div className="integration-drawer-status"><Badge ok={Boolean(configuration?.ibkr.live.configured || configuration?.ibkr.paper.configured)} text={configuredText(Boolean(configuration?.ibkr.live.configured || configuration?.ibkr.paper.configured))}/><ChevronDown size={17}/></div></summary>
         <div className="integration-drawer-content">
         <div className="credential-account-list">
           {(["live", "paper"] as AccountMode[]).map((mode) => { const status = configuration?.ibkr[mode]; const prefix = mode === "live" ? "live" : "paper"; return <section className="credential-account" key={mode}>
-            <header><div><b>{mode.toUpperCase()}</b><small>{status?.source === "environment" ? copy(locale, "来自服务器环境", "Server environment") : copy(locale, "前端设置", "Saved in settings")}</small></div><Badge ok={Boolean(status?.configured)} text={configuredText(Boolean(status?.configured))}/></header>
+            <header><div><b>{mode.toUpperCase()}</b><small>{status?.source === "environment" ? copy(locale, "来自平台 Secret", "Platform secret") : configuration?.security?.encryptedStorageAvailable ? copy(locale, "D1 加密保存", "Encrypted in D1") : copy(locale, "本地或旧版设置", "Local or legacy settings")}</small></div><Badge ok={Boolean(status?.configured)} text={configuredText(Boolean(status?.configured))}/></header>
             <div className="settings-field-grid">
               <label>Flex Token<input type="password" autoComplete="new-password" value={ibkrForm[`${prefix}Token`]} placeholder={status?.tokenMasked || copy(locale, "输入 Token", "Enter token")} onChange={(event) => setIbkrForm((current) => ({ ...current, [`${prefix}Token`]: event.target.value }))}/></label>
               <label>Query ID<input type="password" autoComplete="new-password" value={ibkrForm[`${prefix}QueryId`]} placeholder={status?.queryIdMasked || copy(locale, "输入 Query ID", "Enter query ID")} onChange={(event) => setIbkrForm((current) => ({ ...current, [`${prefix}QueryId`]: event.target.value }))}/></label>

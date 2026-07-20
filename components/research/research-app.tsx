@@ -206,9 +206,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const [mobileNav, setMobileNav] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [form, setForm] = useState<ResearchFormKind | null>(null);
-  const [monitoring, setMonitoring] = useState(false);
-  const monitorRunning = useRef(false);
-  const monitorSnapshot = useRef("");
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async ({ blocking = false, fresh = true }: { blocking?: boolean; fresh?: boolean } = {}) => {
     const cached = researchPayloadCache.get(cacheKey)?.payload;
@@ -235,31 +233,15 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load({ blocking: true, fresh: false });
   }, [load]);
-  const runBackgroundMonitor = useCallback(async () => {
-    if (monitorRunning.current || document.visibilityState === "hidden") return;
-    monitorRunning.current = true;
-    setMonitoring(true);
+  const refreshVisibleState = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
     try {
-      const response = await fetch("/api/research/monitor", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-      const result = await response.json() as { cycle?: { importedCount?: number; marketSummaryUpdated?: boolean }; marketSummaryUpdated?: boolean; snapshot?: { unread?: number; critical?: number; requiresAction?: number } };
-      if (!response.ok) return;
-      const snapshot = `${result.snapshot?.unread ?? 0}:${result.snapshot?.critical ?? 0}:${result.snapshot?.requiresAction ?? 0}`;
-      if (!monitorSnapshot.current || monitorSnapshot.current !== snapshot || Number(result.cycle?.importedCount || 0) > 0 || Boolean(result.marketSummaryUpdated || result.cycle?.marketSummaryUpdated)) await load();
-      monitorSnapshot.current = snapshot;
-    } catch {
-      // Source health is exposed in the Research Inbox; background polling stays quiet.
+      await load();
     } finally {
-      monitorRunning.current = false;
-      setMonitoring(false);
+      setRefreshing(false);
     }
-  }, [load]);
-  useEffect(() => {
-    const kickoff = window.setTimeout(() => void runBackgroundMonitor(), 1_500);
-    const interval = window.setInterval(() => void runBackgroundMonitor(), 3 * 60_000);
-    const onVisible = () => { if (document.visibilityState === "visible") void runBackgroundMonitor(); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { window.clearTimeout(kickoff); window.clearInterval(interval); document.removeEventListener("visibilitychange", onVisible); };
-  }, [runBackgroundMonitor]);
+  }, [load, refreshing]);
   useEffect(() => {
     const savedSidebar = localStorage.getItem("research-sidebar-collapsed");
     // Browser-only layout preference is restored after hydration.
@@ -330,9 +312,9 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
         <button className="research-icon-button research-mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={19}/></button>
         <div className="research-title"><span>INSTITUTIONAL RESEARCH WORKFLOW</span><h1>{title}</h1></div>
         <div className="research-top-actions">
-          {view === "dashboard" && <button type="button" className="research-button research-button-secondary research-top-refresh" disabled={monitoring} onClick={() => void runBackgroundMonitor()}>{monitoring ? <RefreshCw className="research-spin" size={14}/> : <RefreshCw size={14}/>}刷新</button>}
+          {view === "dashboard" && <button type="button" className="research-button research-button-secondary research-top-refresh" disabled={refreshing} onClick={() => void refreshVisibleState()}>{refreshing ? <RefreshCw className="research-spin" size={14}/> : <RefreshCw size={14}/>}刷新状态</button>}
           {view === "market" && <button type="button" className="research-button research-button-primary research-top-refresh" disabled={syncing === "market"} onClick={() => void sync("market")}>{syncing === "market" ? <RefreshCw className="research-spin" size={14}/> : <Globe2 size={14}/>}刷新大盘</button>}
-          <div className="research-freshness"><Radio size={14}/><span><b>{monitoring ? "正在检查新变化" : latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "后台监控中" : "Awaiting setup"}</b><small>{monitoring ? "只更新信息区域，不重置页面" : relativeFreshness(freshestAt)}</small></span></div>
+          <div className="research-freshness"><Radio size={14}/><span><b>{refreshing ? "正在读取最新状态" : latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "定时监控中" : "Awaiting setup"}</b><small>{refreshing ? "不会触发外部来源同步" : relativeFreshness(freshestAt)}</small></span></div>
           {data.companies.length > 0 && <div className="research-subscription-state"><Radio size={15}/><span><b>信息已订阅</b><small>后台自动更新与过滤</small></span></div>}
         </div>
       </header>
@@ -380,7 +362,7 @@ function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; s
   const upcoming = [...data.catalysts].filter((item) => !item.status || ["UPCOMING", "UNKNOWN"].includes(item.status)).sort((a, b) => String(a.expectedDate || "9999").localeCompare(String(b.expectedDate || "9999"))).slice(0, 6);
   const latestClaims = [...materialClaims].sort((a, b) => String(b.lastObservedAt || b.createdAt || "").localeCompare(String(a.lastObservedAt || a.createdAt || ""))).slice(0, 5);
   const inboxItems = data.inboxItems.filter((item) => item.status === "UNREAD").slice(0, 6);
-  const criticalItems = inboxItems.filter((item) => item.severity === "CRITICAL");
+  const criticalItems = data.inboxItems.filter((item) => item.status === "UNREAD" && item.severity === "CRITICAL");
   const aiPublished = data.aiProcessingRecords.filter((item) => item.status === "SUCCEEDED").length;
 
   if (!data.companies.length) return <EmptyOnboarding setForm={setForm} mutate={mutate}/>;
@@ -403,26 +385,55 @@ function ResearchInboxView({ data, mutate }: { data: ResearchPayload; mutate: Re
   const [severity, setSeverity] = useState<"ALL" | Materiality>("ALL");
   const [companyId, setCompanyId] = useState("ALL");
   const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [actionLimit, setActionLimit] = useState(20);
+  const [reviewLimit, setReviewLimit] = useState(20);
+  const [bulkWorking, setBulkWorking] = useState(false);
   const visibleItems = data.inboxItems.filter((item) => item.status === "UNREAD" &&
     (severity === "ALL" || item.severity === severity) && (companyId === "ALL" || item.companyId === companyId));
   const actionItems = visibleItems.filter((item) => item.requiresAction || item.severity === "CRITICAL");
   const reviewItems = visibleItems.filter((item) => !item.requiresAction && item.severity !== "CRITICAL");
-  const renderItems = (items: ResearchInboxItem[], empty: string) => items.length ? <div className="research-inbox-list">{items.map((item) => {
+  const selectedItems = visibleItems.filter((item) => selectedIds.has(item.id));
+  const selectedHasProtected = selectedItems.some((item) => item.requiresAction || item.severity === "CRITICAL");
+  const toggleSelected = (id: string) => setSelectedIds((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const updateSelected = async (action: "READ" | "ACKNOWLEDGED" | "DISMISSED" | "SNOOZE") => {
+    if (!selectedItems.length || bulkWorking) return;
+    setBulkWorking(true);
+    try {
+      const snoozeHours = selectedHasProtected ? 4 : 24;
+      await mutate("updateInboxItems", {
+        ids: selectedItems.map((item) => item.id),
+        action,
+        ...(action === "SNOOZE" ? { snoozedUntil: new Date(Date.now() + snoozeHours * 60 * 60 * 1000).toISOString() } : {}),
+      }, action === "SNOOZE" ? `已稍后处理 ${selectedItems.length} 条变化` : `已更新 ${selectedItems.length} 条变化`);
+      setSelectedIds(new Set());
+    } finally {
+      setBulkWorking(false);
+    }
+  };
+  const changeCompany = (value: string) => { setCompanyId(value); setSelectedIds(new Set()); setActionLimit(20); setReviewLimit(20); };
+  const changeSeverity = (value: "ALL" | Materiality) => { setSeverity(value); setSelectedIds(new Set()); setActionLimit(20); setReviewLimit(20); };
+  const renderItems = (items: ResearchInboxItem[], empty: string, limit: number, onMore: () => void) => items.length ? <div className="research-inbox-list">{items.slice(0, limit).map((item) => {
     const company = companyFor(item.companyId, data.companies);
     const document = inboxDocument(item, data);
     return <article key={item.id} className={`research-inbox-card research-inbox-${item.severity.toLowerCase()}`}>
-      <header><div><span className={`research-pill research-material-${item.severity.toLowerCase()}`}>{item.severity}</span><span className="research-pill">{item.itemType.replaceAll("_", " ")}</span></div><time>{dateText(item.eventAt)}</time></header>
+      <header><div><label className="research-inbox-select"><input type="checkbox" checked={selectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} aria-label={`选择 ${item.title}`}/></label><span className={`research-pill research-material-${item.severity.toLowerCase()}`}>{item.severity}</span><span className="research-pill">{item.itemType.replaceAll("_", " ")}</span></div><time>{dateText(item.eventAt)}</time></header>
       <h3>{item.title}</h3>
       {item.summary && <p>{item.summary}</p>}
       <div className="research-inbox-reason"><ShieldCheck size={15}/><span>{item.reason}</span></div>
-      <footer><Link href={`/research/companies/${item.companyId}`}>{company?.ticker || "公司研究"} <ChevronRight size={14}/></Link><div className="research-inbox-source-actions">{document && <button type="button" className="research-button research-button-quiet" onClick={() => setSelectedDocumentId(document.id)}><FileText size={14}/>查看保存原文</button>}{document?.url && <a className="research-button research-button-quiet" href={document.url} target="_blank" rel="noreferrer">外部原始链接 <ExternalLink size={13}/></a>}<button type="button" className="research-button research-button-primary" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "标为已读"}</button></div></footer>
+      <footer><Link href={`/research/companies/${item.companyId}`}>{company?.ticker || "公司研究"} <ChevronRight size={14}/></Link><div className="research-inbox-source-actions">{document && <button type="button" className="research-button research-button-quiet" onClick={() => setSelectedDocumentId(document.id)}><FileText size={14}/>查看保存原文</button>}{document?.url && <a className="research-button research-button-quiet" href={document.url} target="_blank" rel="noreferrer">外部原始链接 <ExternalLink size={13}/></a>}<button type="button" className="research-button research-button-quiet" onClick={() => void mutate("updateInboxItems", { ids: [item.id], action: "SNOOZE", snoozedUntil: new Date(Date.now() + (item.requiresAction || item.severity === "CRITICAL" ? 4 : 24) * 60 * 60 * 1000).toISOString() }, item.requiresAction || item.severity === "CRITICAL" ? "已稍后 4 小时" : "已稍后 1 天")}><History size={14}/>{item.requiresAction || item.severity === "CRITICAL" ? "稍后 4 小时" : "稍后 1 天"}</button><button type="button" className="research-button research-button-primary" onClick={() => void mutate("markInboxItem", { id: item.id, status: item.requiresAction || item.severity === "CRITICAL" ? "ACKNOWLEDGED" : "READ" }, item.requiresAction ? "重要变化已确认处理" : "变化已标为已读")}>{item.requiresAction || item.severity === "CRITICAL" ? "确认已处理" : "标为已读"}</button></div></footer>
     </article>;
-  })}</div> : <ResearchEmpty icon={<Check/>} title={empty} text="新的高影响披露、纠正、冲突、风险与临近事件会自动进入这里。"/>;
+  })}{items.length > limit && <button type="button" className="research-inbox-load-more" onClick={onMore}>再显示 {Math.min(20, items.length - limit)} 条 · 仍有 {items.length - limit} 条</button>}</div> : <ResearchEmpty icon={<Check/>} title={empty} text="新的高影响披露、纠正、冲突、风险与临近事件会自动进入这里。"/>;
   return <div className="research-page-stack">
     <section className="research-page-head"><div><span className="research-eyebrow">PERSISTENT CHANGE QUEUE</span><h2>Research Inbox</h2><p>从上次研究基线之后，只保留可能改变判断的变化。Critical 项不会因为打开页面而自动消失。</p></div></section>
-    <div className="research-filterbar"><select value={companyId} onChange={(event) => setCompanyId(event.target.value)}><option value="ALL">全部公司</option>{data.companies.map((company) => <option value={company.id} key={company.id}>{company.ticker} · {companyLabel(company)}</option>)}</select><select value={severity} onChange={(event) => setSeverity(event.target.value as "ALL" | Materiality)}><option value="ALL">全部重要性</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><span>{visibleItems.length} 条未读</span></div>
-    <section className="research-inbox-section"><header><div><ShieldAlert/><span><b>必须处理</b><small>财报、破坏性事件、纠正、冲突与数据源故障</small></span></div><em>{actionItems.length}</em></header>{renderItems(actionItems, "没有必须处理的变化")}</section>
-    <section className="research-inbox-section"><header><div><BookOpenCheck/><span><b>下次复查</b><small>值得阅读，但不需要立即中断当前工作</small></span></div><em>{reviewItems.length}</em></header>{renderItems(reviewItems, "没有等待复查的变化")}</section>
+    <div className="research-filterbar"><select value={companyId} onChange={(event) => changeCompany(event.target.value)}><option value="ALL">全部公司</option>{data.companies.map((company) => <option value={company.id} key={company.id}>{company.ticker} · {companyLabel(company)}</option>)}</select><select value={severity} onChange={(event) => changeSeverity(event.target.value as "ALL" | Materiality)}><option value="ALL">全部重要性</option><option value="CRITICAL">Critical</option><option value="HIGH">High</option><option value="MEDIUM">Medium</option><option value="LOW">Low</option></select><span>{visibleItems.length} 条待处理</span></div>
+    {selectedItems.length > 0 && <section className="research-inbox-bulk" aria-label="批量处理 Research Inbox"><div><b>已选择 {selectedItems.length} 条</b><small>{selectedHasProtected ? "包含必须明确确认的变化" : "可批量处理"}</small></div><div><button type="button" className="research-button research-button-quiet" disabled={bulkWorking} onClick={() => void updateSelected("SNOOZE")}><History size={14}/>{selectedHasProtected ? "稍后 4 小时" : "稍后 1 天"}</button><button type="button" className="research-button research-button-quiet" disabled={bulkWorking || selectedHasProtected} onClick={() => void updateSelected("READ")}><Check size={14}/>标为已读</button><button type="button" className="research-button research-button-primary" disabled={bulkWorking} onClick={() => void updateSelected("ACKNOWLEDGED")}><ShieldCheck size={14}/>确认已处理</button><button type="button" className="research-icon-button" disabled={bulkWorking} onClick={() => setSelectedIds(new Set())} aria-label="清除选择"><X size={15}/></button></div></section>}
+    <section className="research-inbox-section"><header><div><ShieldAlert/><span><b>必须处理</b><small>仅保留已核验的破坏性事件、纠正/冲突、正式财报与连续数据源故障</small></span></div><em>{actionItems.length}</em></header>{renderItems(actionItems, "没有必须处理的变化", actionLimit, () => setActionLimit((current) => current + 20))}</section>
+    <section className="research-inbox-section"><header><div><BookOpenCheck/><span><b>下次复查</b><small>重要但不需要立即中断当前工作</small></span></div><em>{reviewItems.length}</em></header>{renderItems(reviewItems, "没有等待复查的变化", reviewLimit, () => setReviewLimit((current) => current + 20))}</section>
     {selectedDocumentId && <ActivityDetailDrawer documentId={selectedDocumentId} mutate={mutate} onClose={() => setSelectedDocumentId(null)}/>}
   </div>;
 }

@@ -388,6 +388,7 @@ export const researchInboxItems = sqliteTable("research_inbox_items", {
   dedupeKey: text("dedupe_key").notNull(),
   status: text("status", { enum: ["UNREAD", "READ", "ACKNOWLEDGED", "DISMISSED"] }).notNull().default("UNREAD"),
   requiresAction: integer("requires_action", { mode: "boolean" }).notNull().default(false),
+  snoozedUntil: text("snoozed_until"),
   readAt: text("read_at"),
   acknowledgedAt: text("acknowledged_at"),
   ...timestamps,

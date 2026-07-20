@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { env } from "cloudflare:workers";
 import { ensureDatabase } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
-import { DEFAULT_TRADE_AI_BASE, DEFAULT_TRADE_AI_MODEL, sanitizedIntegrationSettings } from "../../../../lib/trading-integrations";
+import { DEFAULT_TRADE_AI_BASE, DEFAULT_TRADE_AI_MODEL, migrateLegacyIntegrationCredentials, sanitizedIntegrationSettings } from "../../../../lib/trading-integrations";
+import { protectCredential } from "../../../../lib/credential-protection";
 
 const optionalCredential = z.string().trim().max(1024).optional();
 const payloadSchema = z.discriminatedUnion("section", [
@@ -27,6 +29,7 @@ const payloadSchema = z.discriminatedUnion("section", [
 
 export async function GET() {
   await ensureDatabase();
+  await migrateLegacyIntegrationCredentials();
   return Response.json(await sanitizedIntegrationSettings(), {
     headers: { "cache-control": "no-store" },
   });
@@ -38,6 +41,14 @@ export async function POST(request: Request) {
     const input = payloadSchema.parse(await request.json());
     const d1 = getD1();
     const now = new Date().toISOString();
+    const encryptionKey = String(env.TRADING_CREDENTIALS_ENCRYPTION_KEY || "").trim();
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname);
+    const forStorage = async (credential: string | undefined) => {
+      if (!credential?.trim()) return "";
+      if (encryptionKey) return protectCredential(credential.trim(), encryptionKey);
+      if (local) return credential.trim();
+      throw new Error("Hosted credential storage is disabled until TRADING_CREDENTIALS_ENCRYPTION_KEY is configured. Prefer platform secrets.");
+    };
     await d1.prepare(`INSERT INTO trading_integrations (
       id, ibkr_flex_timezone, trade_ai_provider, trade_ai_api_base,
       trade_ai_model, created_at, updated_at
@@ -45,6 +56,10 @@ export async function POST(request: Request) {
     ON CONFLICT(id) DO NOTHING`).bind(DEFAULT_TRADE_AI_BASE, DEFAULT_TRADE_AI_MODEL, now, now).run();
 
     if (input.section === "ibkr") {
+      const liveToken = await forStorage(input.liveToken);
+      const liveQueryId = await forStorage(input.liveQueryId);
+      const paperToken = await forStorage(input.paperToken);
+      const paperQueryId = await forStorage(input.paperQueryId);
       await d1.prepare(`UPDATE trading_integrations SET
         ibkr_live_flex_token=CASE WHEN ?=1 THEN NULL WHEN ?<>'' THEN ? ELSE ibkr_live_flex_token END,
         ibkr_live_flex_query_id=CASE WHEN ?=1 THEN NULL WHEN ?<>'' THEN ? ELSE ibkr_live_flex_query_id END,
@@ -52,18 +67,19 @@ export async function POST(request: Request) {
         ibkr_paper_flex_query_id=CASE WHEN ?=1 THEN NULL WHEN ?<>'' THEN ? ELSE ibkr_paper_flex_query_id END,
         ibkr_flex_timezone=?, updated_at=? WHERE id='default'`)
         .bind(
-          input.clearLive ? 1 : 0, input.liveToken || "", input.liveToken || "",
-          input.clearLive ? 1 : 0, input.liveQueryId || "", input.liveQueryId || "",
-          input.clearPaper ? 1 : 0, input.paperToken || "", input.paperToken || "",
-          input.clearPaper ? 1 : 0, input.paperQueryId || "", input.paperQueryId || "",
+          input.clearLive ? 1 : 0, liveToken, liveToken,
+          input.clearLive ? 1 : 0, liveQueryId, liveQueryId,
+          input.clearPaper ? 1 : 0, paperToken, paperToken,
+          input.clearPaper ? 1 : 0, paperQueryId, paperQueryId,
           input.timezone, now,
         ).run();
     } else {
+      const apiKey = await forStorage(input.apiKey);
       await d1.prepare(`UPDATE trading_integrations SET
         trade_ai_provider=?, trade_ai_api_base=?, trade_ai_model=?,
         trade_ai_api_key=CASE WHEN ?=1 THEN NULL WHEN ?<>'' THEN ? ELSE trade_ai_api_key END,
         updated_at=? WHERE id='default'`)
-        .bind(input.provider, input.apiBase, input.model, input.clearApiKey ? 1 : 0, input.apiKey || "", input.apiKey || "", now).run();
+        .bind(input.provider, input.apiBase, input.model, input.clearApiKey ? 1 : 0, apiKey, apiKey, now).run();
     }
     return Response.json({ ok: true, ...(await sanitizedIntegrationSettings()) });
   } catch (error) {

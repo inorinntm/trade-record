@@ -21,12 +21,19 @@ function readLocalConfig() {
 
 const config = readLocalConfig();
 const host = config.IBKR_LIVE_HOST || "127.0.0.1";
-const port = Number(config.IBKR_LIVE_PORT || "4002");
 const clientId = Number(config.IBKR_LIVE_CLIENT_ID || "38");
-const accountMode = config.IBKR_LIVE_ACCOUNT_MODE === "live" ? "live" : "paper";
+const configuredAccountMode = config.IBKR_LIVE_ACCOUNT_MODE === "live" ? "live" : "paper";
+const legacyPort = Number(config.IBKR_LIVE_PORT || "0");
+const livePort = Number(config.IBKR_LIVE_LIVE_PORT || (configuredAccountMode === "live" && legacyPort ? legacyPort : "4001"));
+const paperPort = Number(config.IBKR_LIVE_PAPER_PORT || (configuredAccountMode === "paper" && legacyPort ? legacyPort : "4002"));
 const syncUrl = config.IBKR_LIVE_SYNC_URL || "http://127.0.0.1:4173/api/sync/ibkr/live";
 const syncSecret = config.IBKR_LIVE_SYNC_SECRET || "";
 const siteAuthorization = config.IBKR_LIVE_SITE_AUTHORIZATION || "";
+const localBridgeEnabled = String(config.IBKR_LIVE_ENABLED || "").toLowerCase() === "true";
+
+let accountMode = configuredAccountMode;
+let port = accountMode === "live" ? livePort : paperPort;
+let bridgeEnabled = localBridgeEnabled;
 
 const executions = new Map();
 const commissions = new Map();
@@ -39,9 +46,73 @@ let requestId = 8100;
 let dirty = true;
 let sending = false;
 let reconnectTimer = null;
+let controlPolling = false;
+let controlKnown = false;
+let lastControlError = "";
 
 const log = (message) => console.log(`${new Date().toISOString()} ${message}`);
 const instrumentKey = (contract) => String(contract.conId || contract.localSymbol || `${contract.symbol || "UNKNOWN"}-${contract.secType || ""}`);
+const bridgeHeaders = () => {
+  const headers = {};
+  if (syncSecret) headers.authorization = `Bearer ${syncSecret}`;
+  if (siteAuthorization) headers["OAI-Sites-Authorization"] = siteAuthorization;
+  return headers;
+};
+
+function resetSnapshotState() {
+  executions.clear();
+  commissions.clear();
+  positions.clear();
+  accountValues.clear();
+  connectedAt = new Date().toISOString();
+  dirty = true;
+}
+
+function disconnectBridge() {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  connected = false;
+  const current = ib;
+  ib = null;
+  try { current?.disconnect(); } catch { /* already disconnected */ }
+}
+
+async function refreshControl(initial = false) {
+  if (controlPolling || !localBridgeEnabled) return;
+  controlPolling = true;
+  try {
+    const response = await fetch(syncUrl, { headers: bridgeHeaders() });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(String(result.error || `HTTP ${response.status}`));
+    const nextMode = result.accountMode === "paper" ? "paper" : "live";
+    const nextEnabled = Boolean(result.enabled);
+    const modeChanged = nextMode !== accountMode;
+    const enabledChanged = nextEnabled !== bridgeEnabled;
+    controlKnown = true;
+    lastControlError = "";
+    if (modeChanged) {
+      accountMode = nextMode;
+      port = accountMode === "live" ? livePort : paperPort;
+      disconnectBridge();
+      resetSnapshotState();
+    }
+    bridgeEnabled = nextEnabled;
+    if (!bridgeEnabled) {
+      if (connected || ib) disconnectBridge();
+      if (enabledChanged || initial) log("Real-time sync is disabled in Trade Record Settings");
+      return;
+    }
+    if (modeChanged || enabledChanged || initial) log(`Trade Record requests ${accountMode.toUpperCase()} real-time sync on ${host}:${port}`);
+    connect();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message !== lastControlError) log(`Could not read Trade Record Gateway setting: ${message}`);
+    lastControlError = message;
+    if (initial && !controlKnown) connect();
+  } finally {
+    controlPolling = false;
+  }
+}
 
 function executionPayload(contract, execution) {
   const execId = String(execution.execId || "").trim();
@@ -153,9 +224,10 @@ function attach(client) {
     dirty = true;
   });
   client.on(EventName.disconnected, () => {
+    if (client !== ib) return;
     connected = false;
     dirty = true;
-    log("Gateway disconnected; retrying automatically");
+    log(bridgeEnabled ? "Gateway disconnected; retrying automatically" : "Gateway disconnected; real-time sync is disabled");
     scheduleReconnect();
   });
   client.on(EventName.error, (...args) => {
@@ -167,7 +239,7 @@ function attach(client) {
 }
 
 function connect() {
-  if (connected || ib?.isConnected) return;
+  if (!bridgeEnabled || connected || ib) return;
   try {
     ib = new IBApi({ host, port, maxReqPerSec: 15 });
     attach(ib);
@@ -179,7 +251,7 @@ function connect() {
 }
 
 function scheduleReconnect() {
-  if (reconnectTimer) return;
+  if (!bridgeEnabled || reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     try { ib?.disconnect(); } catch { /* reconnect with a new client */ }
@@ -200,9 +272,7 @@ async function pushSnapshot(force = false) {
     accountValues: [...accountValues.values()],
   };
   try {
-    const headers = { "content-type": "application/json" };
-    if (syncSecret) headers.authorization = `Bearer ${syncSecret}`;
-    if (siteAuthorization) headers["OAI-Sites-Authorization"] = siteAuthorization;
+    const headers = { "content-type": "application/json", ...bridgeHeaders() };
     const response = await fetch(syncUrl, { method: "POST", headers, body: JSON.stringify(payload) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(String(result.error || `HTTP ${response.status}`));
@@ -219,6 +289,7 @@ async function pushSnapshot(force = false) {
 setInterval(() => { if (connected && ib?.isConnected) ib.reqExecutions(requestId++, {}); }, 15_000);
 setInterval(() => void pushSnapshot(false), 2_000);
 setInterval(() => void pushSnapshot(true), 20_000);
+setInterval(() => void refreshControl(false), 5_000);
 
 const shutdown = () => {
   try { ib?.disconnect(); } catch { /* process is exiting */ }
@@ -227,6 +298,8 @@ const shutdown = () => {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("IBKR_LIVE_PORT must be a valid TCP port");
-log(`Starting IB Gateway read-only bridge for ${host}:${port}`);
-connect();
+for (const [label, configuredPort] of [["IBKR_LIVE_LIVE_PORT", livePort], ["IBKR_LIVE_PAPER_PORT", paperPort]]) {
+  if (!Number.isInteger(configuredPort) || configuredPort < 1 || configuredPort > 65535) throw new Error(`${label} must be a valid TCP port`);
+}
+log(`Starting IB Gateway read-only bridge control for ${host}`);
+void refreshControl(true);

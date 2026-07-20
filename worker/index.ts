@@ -12,6 +12,7 @@ interface Env {
   SEC_USER_AGENT?: string;
   IBKR_FLEX_TOKEN?: string;
   TRADING_CREDENTIALS_ENCRYPTION_KEY?: string;
+  IBKR_LIVE_SYNC_SECRET?: string;
   IBKR_FLEX_QUERY_ID?: string;
   IBKR_PAPER_FLEX_TOKEN?: string;
   IBKR_PAPER_FLEX_QUERY_ID?: string;

@@ -24,6 +24,8 @@ export const tradingIntegrations = sqliteTable("trading_integrations", {
   ibkrPaperFlexToken: text("ibkr_paper_flex_token"),
   ibkrPaperFlexQueryId: text("ibkr_paper_flex_query_id"),
   ibkrFlexTimezone: text("ibkr_flex_timezone").notNull().default("America/New_York"),
+  gatewaySyncEnabled: integer("gateway_sync_enabled", { mode: "boolean" }).notNull().default(false),
+  gatewayAccountMode: text("gateway_account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
   tradeAiProvider: text("trade_ai_provider").notNull().default("OpenRouter"),
   tradeAiApiBase: text("trade_ai_api_base").notNull().default("https://openrouter.ai/api/v1"),
   tradeAiApiKey: text("trade_ai_api_key"),

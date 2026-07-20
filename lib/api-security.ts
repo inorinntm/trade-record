@@ -1,6 +1,7 @@
 export type ApiSecurityEnv = {
   APP_OWNER_EMAIL?: string;
   RESEARCH_SYNC_SECRET?: string;
+  IBKR_LIVE_SYNC_SECRET?: string;
 };
 
 export type ApiAccessDecision = {
@@ -31,6 +32,10 @@ export function authorizeApiRequest(request: Request, env: ApiSecurityEnv): ApiA
 
   const configuredSecret = env.RESEARCH_SYNC_SECRET?.trim();
   const suppliedSecret = bearerToken(request) || request.headers.get("x-research-sync-secret")?.trim() || null;
+  const gatewaySecret = env.IBKR_LIVE_SYNC_SECRET?.trim();
+  if (url.pathname === "/api/sync/ibkr/live" && gatewaySecret && suppliedSecret === gatewaySecret) {
+    return { allowed: true, identity: "ibkr-live-bridge", service: true };
+  }
   if (isServicePath(url.pathname) && configuredSecret && suppliedSecret === configuredSecret) {
     return { allowed: true, identity: "scheduled-service", service: true };
   }
@@ -68,6 +73,7 @@ export function apiAccessResponse(decision: ApiAccessDecision): Response | null 
 export function apiRateLimitPolicy(request: Request): { limit: number; windowMs: number; bucket: string } | null {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return null;
+  if (url.pathname === "/api/sync/ibkr/live") return { limit: 240, windowMs: 5 * 60_000, bucket: "gateway" };
   const mutation = !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());
   // Status reads for sync/AI routes are part of normal page hydration. Only
   // mutations can start expensive external work and belong in this bucket.

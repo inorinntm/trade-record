@@ -10,10 +10,16 @@ import Decimal from "decimal.js";
 export async function GET() {
   await ensureDatabase();
   const [live, paper] = await Promise.all([resolveIbkrCredentials("live"), resolveIbkrCredentials("paper")]);
-  const latestGateway = await getD1().prepare("SELECT account_mode,completed_at FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
-    .first<{ account_mode: AccountMode; completed_at: string | null }>();
+  const d1 = getD1();
+  const [latestGateway, gatewaySetting] = await Promise.all([
+    d1.prepare("SELECT account_mode,completed_at FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
+      .first<{ account_mode: AccountMode; completed_at: string | null }>(),
+    d1.prepare("SELECT gateway_sync_enabled,gateway_account_mode FROM trading_integrations WHERE id='default'")
+      .first<{ gateway_sync_enabled: number; gateway_account_mode: AccountMode }>(),
+  ]);
   const gatewayLastSeenAt = latestGateway?.completed_at || null;
-  const gatewayConnected = Boolean(gatewayLastSeenAt && Date.now() - new Date(gatewayLastSeenAt).getTime() < 45_000);
+  const gatewaySelectedMode = gatewaySetting?.gateway_account_mode === "paper" ? "paper" : "live";
+  const gatewayConnected = Boolean(gatewayLastSeenAt && latestGateway?.account_mode === gatewaySelectedMode && Date.now() - new Date(gatewayLastSeenAt).getTime() < 45_000);
   return Response.json({
     provider: "IBKR Flex Web Service",
     configured: Boolean(live.token && live.queryId),
@@ -30,6 +36,8 @@ export async function GET() {
     marketDataSource: env.MASSIVE_API_KEY ? "Massive delayed aggregates" : null,
     gatewayConnected,
     gatewayAccountMode: latestGateway?.account_mode || null,
+    gatewayEnabled: Boolean(gatewaySetting?.gateway_sync_enabled),
+    gatewaySelectedMode,
     gatewayLastSeenAt,
     gatewayReadOnly: true,
   });

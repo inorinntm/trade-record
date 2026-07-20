@@ -25,6 +25,11 @@ const payloadSchema = z.discriminatedUnion("section", [
     apiKey: optionalCredential,
     clearApiKey: z.boolean().optional(),
   }),
+  z.object({
+    section: z.literal("gateway"),
+    enabled: z.boolean(),
+    accountMode: z.enum(["live", "paper"]),
+  }),
 ]);
 
 export async function GET() {
@@ -73,6 +78,9 @@ export async function POST(request: Request) {
           input.clearPaper ? 1 : 0, paperQueryId, paperQueryId,
           input.timezone, now,
         ).run();
+    } else if (input.section === "gateway") {
+      await d1.prepare("UPDATE trading_integrations SET gateway_sync_enabled=?,gateway_account_mode=?,updated_at=? WHERE id='default'")
+        .bind(input.enabled ? 1 : 0, input.accountMode, now).run();
     } else {
       const apiKey = await forStorage(input.apiKey);
       await d1.prepare(`UPDATE trading_integrations SET

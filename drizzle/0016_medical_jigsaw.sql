@@ -1,0 +1,2 @@
+ALTER TABLE `trading_integrations` ADD `gateway_sync_enabled` integer DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE `trading_integrations` ADD `gateway_account_mode` text DEFAULT 'live' NOT NULL;

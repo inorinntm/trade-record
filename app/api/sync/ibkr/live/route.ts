@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import Decimal from "decimal.js";
+import { z } from "zod";
 import { ensureDatabase } from "../../../../../db/bootstrap";
 import { getD1 } from "../../../../../db";
 import { buildLiveAccountSnapshots, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../../../../../lib/ibkr-live";
@@ -19,22 +20,53 @@ function secretMatches(request: Request, configuredSecret: string | undefined) {
   return difference === 0;
 }
 
+const gatewayControlSchema = z.object({
+  enabled: z.boolean(),
+  accountMode: z.enum(["live", "paper"]),
+});
+
+async function gatewaySetting() {
+  return getD1().prepare("SELECT gateway_sync_enabled,gateway_account_mode FROM trading_integrations WHERE id='default'")
+    .first<{ gateway_sync_enabled: number; gateway_account_mode: "live" | "paper" }>();
+}
+
 export async function GET(request: Request) {
   await ensureDatabase();
   const d1 = getD1();
-  const latest = await d1.prepare("SELECT account_mode,completed_at,message FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
-    .first<{ account_mode: "live" | "paper"; completed_at: string | null; message: string }>();
+  const [latest, setting] = await Promise.all([
+    d1.prepare("SELECT account_mode,completed_at,message FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
+      .first<{ account_mode: "live" | "paper"; completed_at: string | null; message: string }>(),
+    gatewaySetting(),
+  ]);
   const lastSeenAt = latest?.completed_at || null;
-  const connected = Boolean(lastSeenAt && Date.now() - new Date(lastSeenAt).getTime() < 45_000);
+  const accountMode = setting?.gateway_account_mode === "paper" ? "paper" : "live";
+  const connected = Boolean(lastSeenAt && latest?.account_mode === accountMode && Date.now() - new Date(lastSeenAt).getTime() < 45_000);
   return Response.json({
     provider: "IB Gateway socket",
-    enabled: Boolean(env.IBKR_LIVE_SYNC_SECRET) || loopbackRequest(request),
+    available: Boolean(env.IBKR_LIVE_SYNC_SECRET) || loopbackRequest(request),
+    enabled: Boolean(setting?.gateway_sync_enabled),
     connected,
-    accountMode: latest?.account_mode || null,
+    accountMode,
+    connectedAccountMode: latest?.account_mode || null,
     lastSeenAt,
     message: latest?.message || null,
     readOnly: true,
   });
+}
+
+export async function PUT(request: Request) {
+  const configuredSecret = env.IBKR_LIVE_SYNC_SECRET?.trim();
+  if (!secretMatches(request, configuredSecret)) return Response.json({ error: "IBKR live bridge is not authorized" }, { status: 401 });
+  await ensureDatabase();
+  const input = gatewayControlSchema.parse(await request.json());
+  const d1 = getD1();
+  const now = new Date().toISOString();
+  await d1.prepare(`INSERT INTO trading_integrations (
+    id,ibkr_flex_timezone,gateway_sync_enabled,gateway_account_mode,trade_ai_provider,trade_ai_api_base,trade_ai_model,created_at,updated_at
+  ) VALUES ('default','America/New_York',?,?,'OpenRouter','https://openrouter.ai/api/v1','openai/gpt-5.6-luna-pro',?,?)
+  ON CONFLICT(id) DO UPDATE SET gateway_sync_enabled=excluded.gateway_sync_enabled,gateway_account_mode=excluded.gateway_account_mode,updated_at=excluded.updated_at`)
+    .bind(input.enabled ? 1 : 0, input.accountMode, now, now).run();
+  return Response.json({ ok: true, enabled: input.enabled, accountMode: input.accountMode });
 }
 
 export async function POST(request: Request) {
@@ -43,6 +75,10 @@ export async function POST(request: Request) {
   await ensureDatabase();
   const input = ibkrLiveSnapshotSchema.parse(await request.json());
   const d1 = getD1();
+  const gateway = await gatewaySetting();
+  const selectedMode = gateway?.gateway_account_mode === "paper" ? "paper" : "live";
+  if (!gateway?.gateway_sync_enabled) return Response.json({ error: "IB Gateway real-time sync is disabled in Settings" }, { status: 409 });
+  if (input.accountMode !== selectedMode) return Response.json({ error: `IB Gateway is configured for ${selectedMode.toUpperCase()} in Settings` }, { status: 409 });
   const now = new Date().toISOString();
   const provider = "ibkr-live";
   const accountMode = input.accountMode;

@@ -12,6 +12,8 @@ type IntegrationRow = {
   ibkr_paper_flex_token: string | null;
   ibkr_paper_flex_query_id: string | null;
   ibkr_flex_timezone: string | null;
+  gateway_sync_enabled: number | null;
+  gateway_account_mode: AccountMode | null;
   trade_ai_provider: string | null;
   trade_ai_api_base: string | null;
   trade_ai_api_key: string | null;
@@ -49,7 +51,7 @@ async function integrationRow() {
   return getD1().prepare(`SELECT
     ibkr_live_flex_token, ibkr_live_flex_query_id,
     ibkr_paper_flex_token, ibkr_paper_flex_query_id,
-    ibkr_flex_timezone, trade_ai_provider, trade_ai_api_base,
+    ibkr_flex_timezone, gateway_sync_enabled, gateway_account_mode, trade_ai_provider, trade_ai_api_base,
     trade_ai_api_key, trade_ai_model
     FROM trading_integrations WHERE id='default'`).first<IntegrationRow>();
 }
@@ -132,6 +134,10 @@ export async function sanitizedIntegrationSettings() {
   return {
     ibkr: {
       timezone: value(row?.ibkr_flex_timezone) || live.timezone,
+      gateway: {
+        enabled: Boolean(row?.gateway_sync_enabled),
+        accountMode: row?.gateway_account_mode === "paper" ? "paper" : "live",
+      },
       live: {
         configured: Boolean(live.token && live.queryId),
         tokenMasked: maskCredential(live.token),

@@ -26,9 +26,17 @@ describe("API security boundary", () => {
     expect(authorizeApiRequest(new Request("https://app.example/api/state", { method: "POST", headers }), { RESEARCH_SYNC_SECRET: "secret" }).allowed).toBe(false);
   });
 
+  it("scopes the Gateway bridge secret to its live-sync endpoint", () => {
+    const headers = { authorization: "Bearer gateway-secret" };
+    const env = { IBKR_LIVE_SYNC_SECRET: "gateway-secret" };
+    expect(authorizeApiRequest(new Request("https://app.example/api/sync/ibkr/live", { method: "POST", headers }), env).allowed).toBe(true);
+    expect(authorizeApiRequest(new Request("https://app.example/api/state", { method: "POST", headers }), env).allowed).toBe(false);
+  });
+
   it("places costly AI and synchronization work in a tighter bucket", () => {
     expect(apiRateLimitPolicy(new Request("https://app.example/api/research/monitor", { method: "POST" }))).toMatchObject({ bucket: "expensive", limit: 12 });
     expect(apiRateLimitPolicy(new Request("https://app.example/api/sync/ibkr"))).toMatchObject({ bucket: "read", limit: 600 });
+    expect(apiRateLimitPolicy(new Request("https://app.example/api/sync/ibkr/live", { method: "POST" }))).toMatchObject({ bucket: "gateway", limit: 240 });
     expect(apiRateLimitPolicy(new Request("https://app.example/api/state", { method: "POST" }))).toMatchObject({ bucket: "mutation", limit: 120 });
   });
 });

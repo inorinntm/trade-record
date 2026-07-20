@@ -935,6 +935,16 @@ html[data-theme="dark"] .app-shell{
 .app-shell .calendar-pnl-controls .period-switch button{min-width:42px}
 
 .app-shell .integration-settings-stack{display:grid;gap:12px}
+.app-shell .gateway-sync-setting{overflow:hidden;border:1px solid var(--line);border-radius:15px;background:var(--panel);box-shadow:0 12px 30px rgba(28,41,35,.055),0 2px 7px rgba(28,41,35,.025)}
+.app-shell .gateway-sync-setting.enabled{border-color:color-mix(in srgb,var(--accent) 34%,var(--line));background:linear-gradient(135deg,color-mix(in srgb,var(--accent-soft) 48%,var(--panel)),var(--panel) 56%)}
+.app-shell .gateway-sync-setting.connected{box-shadow:0 12px 32px rgba(22,129,95,.09),0 2px 7px rgba(28,41,35,.025)}
+.app-shell .gateway-sync-setting>header{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:66px;padding:12px 15px;border-bottom:1px solid var(--line)}
+.app-shell .gateway-toggle{display:flex;align-items:center;gap:7px;height:32px;padding:0 10px 0 6px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);color:var(--muted);font-size:10px;font-weight:800;cursor:pointer}
+.app-shell .gateway-toggle>span{position:relative;width:28px;height:18px;border-radius:999px;background:#bac5bf;transition:background .18s ease}.app-shell .gateway-toggle>span:after{position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.16);content:"";transition:transform .18s ease}
+.app-shell .gateway-toggle.active{border-color:color-mix(in srgb,var(--accent) 28%,var(--line));background:var(--accent-soft);color:var(--accent)}.app-shell .gateway-toggle.active>span{background:var(--accent)}.app-shell .gateway-toggle.active>span:after{transform:translateX(10px)}
+.app-shell .gateway-sync-body{display:grid;grid-template-columns:minmax(220px,.7fr) minmax(0,1.3fr);gap:0;padding:0 15px}.app-shell .gateway-sync-body>div{display:grid;align-content:center;gap:7px;min-height:88px;padding:13px 4px}.app-shell .gateway-sync-body>div+div{padding-left:18px;border-left:1px solid var(--line)}.app-shell .gateway-sync-body>div>span{color:var(--muted);font-size:10px;font-weight:750}.app-shell .gateway-sync-body .account-switch{width:max-content}.app-shell .gateway-sync-body>div>small{color:var(--muted);font:10px ui-monospace}
+.app-shell .gateway-connection-state{display:flex!important;align-items:center!important;justify-content:start}.app-shell .gateway-connection-state>div{display:grid;gap:3px}.app-shell .gateway-connection-state b{font-size:12px}.app-shell .gateway-connection-state small{color:var(--muted);font-size:10px}
+.app-shell .gateway-sync-setting>footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 15px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--panel-2) 72%,transparent)}.app-shell .gateway-sync-setting>footer>span{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:10px}
 .app-shell .integration-config-drawer{overflow:hidden;border:1px solid var(--line);border-radius:15px;background:var(--panel)}
 .app-shell .integration-config-drawer>summary{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:64px;padding:12px 15px;list-style:none;cursor:pointer;user-select:none}
 .app-shell .integration-config-drawer>summary::-webkit-details-marker{display:none}
@@ -960,6 +970,7 @@ html[data-theme="dark"] .app-shell{
   .app-shell .calendar-pnl-controls .period-switch button{flex:1}
   .app-shell .integration-config-drawer>summary{padding-inline:12px}
   .app-shell .integration-drawer-status .connection-badge{display:none}
+  .app-shell .gateway-sync-setting>header{align-items:flex-start;padding-inline:12px}.app-shell .gateway-sync-setting .integration-drawer-title small{white-space:normal}.app-shell .gateway-sync-body{grid-template-columns:1fr;padding-inline:12px}.app-shell .gateway-sync-body>div+div{padding-left:4px;border-top:1px solid var(--line);border-left:0}.app-shell .gateway-sync-setting>footer{align-items:stretch;flex-direction:column;padding-inline:12px}.app-shell .gateway-sync-setting>footer .primary-button{width:100%}
 }
 
 /* Research density: keep data and actions, remove explanatory copy. */

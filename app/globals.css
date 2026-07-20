@@ -530,10 +530,11 @@ html[data-theme="dark"] .research-shell{
 
 .research-main{min-width:0;margin-left:196px;padding:0 24px 34px;background:transparent;transition:margin-left .2s ease}
 .research-main.research-main-collapsed{margin-left:68px}
-.research-topbar{position:sticky;z-index:20;top:0;min-height:68px;margin-bottom:16px;border:0;background:rgba(247,248,247,.92);backdrop-filter:blur(18px)}
+.research-topbar{position:relative;z-index:2;min-height:68px;margin-bottom:16px;border:0;background:rgba(247,248,247,.92)}
 .research-topbar:after{content:"";position:absolute;right:0;bottom:0;left:0;height:1px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
 .research-title span{display:none}.research-title h1{margin:0;font-size:19px;font-weight:720;letter-spacing:-.035em}
 .research-top-actions{gap:8px}.research-freshness{margin:0;padding:0 12px 0 0;border-right:1px solid var(--line)}
+.research-top-refresh{flex:none;min-height:34px}
 .research-freshness b{font-size:12px}.research-freshness small{font-size:10px}
 .research-subscription-state{min-height:34px;padding:5px 9px;border-color:#cfe1d9;border-radius:10px;background:#edf6f1;color:#19765b}
 .research-subscription-state b{font-size:11px}.research-subscription-state small{font-size:9px}

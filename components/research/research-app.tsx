@@ -320,6 +320,8 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
         <button className="research-icon-button research-mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={19}/></button>
         <div className="research-title"><span>INSTITUTIONAL RESEARCH WORKFLOW</span><h1>{title}</h1></div>
         <div className="research-top-actions">
+          {view === "dashboard" && <button type="button" className="research-button research-button-secondary research-top-refresh" disabled={monitoring} onClick={() => void runBackgroundMonitor()}>{monitoring ? <RefreshCw className="research-spin" size={14}/> : <RefreshCw size={14}/>}刷新</button>}
+          {view === "market" && <button type="button" className="research-button research-button-primary research-top-refresh" disabled={syncing === "market"} onClick={() => void sync("market")}>{syncing === "market" ? <RefreshCw className="research-spin" size={14}/> : <Globe2 size={14}/>}刷新大盘</button>}
           <div className="research-freshness"><Radio size={14}/><span><b>{monitoring ? "正在检查新变化" : latestRun?.status === "FAILED" ? "Source issue" : data.companies.length ? "后台监控中" : "Awaiting setup"}</b><small>{monitoring ? "只更新信息区域，不重置页面" : relativeFreshness(freshestAt)}</small></span></div>
           {data.companies.length > 0 && <div className="research-subscription-state"><Radio size={15}/><span><b>信息已订阅</b><small>后台自动更新与过滤</small></span></div>}
         </div>
@@ -373,7 +375,6 @@ function ResearchDashboard({ data, setForm, mutate }: { data: ResearchPayload; s
 
   if (!data.companies.length) return <EmptyOnboarding setForm={setForm} mutate={mutate}/>;
   return <div className="research-page-stack">
-    <section className="research-hero"><div><h2>研究总览</h2></div><div className="research-hero-signal"><Radio size={22}/><span><b>{data.fetchRuns[0]?.status === "FAILED" ? "信息渠道需要处理" : "信息订阅已连接"}</b><small>{data.fetchRuns.length ? `${data.fetchRuns.length} 次后台更新记录` : "等待首次后台更新"}</small></span></div></section>
     <section className="research-metric-grid"><ResearchMetric label="订阅公司" value={data.companies.length} hint="持续监控官方披露与重要新闻" icon={<Building2/>}/><ResearchMetric label="未读变化" value={data.inboxItems.filter((item) => item.status === "UNREAD").length} hint="只统计研究基线之后的新增内容" icon={<BellRing/>}/><ResearchMetric label="必须处理" value={data.inboxItems.filter((item) => item.status === "UNREAD" && item.requiresAction).length} hint={`${criticalItems.length} 条 Critical`} icon={<ShieldAlert/>}/><ResearchMetric label="AI 已整理" value={aiPublished} hint="摘要与 Claims 直接可见" icon={<MessageSquareQuote/>}/></section>
     <section className="research-dashboard-grid">
       <ResearchPanel title="Research Inbox" subtitle={inboxItems.length ? `${inboxItems.length} 条未读变化 · 按重要性排序` : "系统只推送可能改变基本面判断的信息"} className="research-panel-wide">
@@ -511,12 +512,7 @@ function MarketView({
   const critical = marketDocuments.filter((document) => listValue(document.tags).includes("importance-critical")).length;
   const aiReady = new Set(data.aiProcessingRecords.filter((record) => record.documentId && record.taskType === "summarizeDocument" &&
     ["REVIEW_REQUIRED", "SUCCEEDED"].includes(record.status || "")).map((record) => record.documentId));
-  const lastUpdated = [...marketDocuments].sort((a, b) => String(b.importedAt || b.updatedAt || "").localeCompare(String(a.importedAt || a.updatedAt || "")))[0];
   return <div className="research-page-stack">
-    <section className="research-market-hero">
-      <div><h2>大盘信息</h2></div>
-      <div className="research-market-hero-actions"><span><Radio/>{syncing ? "正在刷新实时来源…" : `更新于 ${dateText(lastUpdated?.importedAt || lastUpdated?.updatedAt)}`}</span><button type="button" className="research-button research-button-primary" disabled={syncing} onClick={() => void sync("market")}>{syncing ? <RefreshCw className="research-spin"/> : <Globe2/>}刷新大盘信息</button></div>
-    </section>
     <MarketStatusCard data={data} onOpen={setSelectedDocumentId}/>
     <section className="research-metric-grid"><ResearchMetric label="未来已排期" value={future.length} hint="官方日期与推测窗口分开" icon={<CalendarDays/>}/><ResearchMetric label="最近 7 天" value={recent.length} hint="过期信息自动退出主时间轴" icon={<History/>}/><ResearchMetric label="关键宏观节点" value={critical} hint="CPI、就业、GDP 与 FOMC" icon={<CircleGauge/>}/><ResearchMetric label="AI 已预加载" value={aiReady.size} hint="点开新闻无需再等待整理" icon={<MessageSquareQuote/>}/></section>
     <div className="research-market-filters"><span>主题</span>{(["ALL", "INFLATION", "CENTRAL_BANK", "GROWTH", "LABOR", "CONSUMER", "HOUSING", "GEOPOLITICS"] as const).map((item) => <button type="button" key={item} className={category === item ? "active" : ""} onClick={() => setCategory(item)}>{item === "ALL" ? "全部" : item.replaceAll("_", " ")}</button>)}</div>

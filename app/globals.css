@@ -980,3 +980,25 @@ html[data-theme="dark"] .app-shell{
 .app-shell .research-panel>header{min-height:52px}
 .app-shell .research-empty{gap:9px}
 .app-shell .research-empty-page{gap:14px}
+
+/* Page identity lives in the slim topbar; content headers are action-only. */
+.research-page-head,
+.research-financials-page-head,
+.research-company-hero{
+  min-height:0;
+  margin:0;
+  padding:0;
+  align-items:center;
+  justify-content:flex-end;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  box-shadow:none;
+}
+.research-page-head>div:first-child:not(.research-page-head-actions),
+.research-financials-page-head>div:first-child,
+.research-company-hero>div:first-child{display:none}
+.research-page-head-actions,
+.research-financials-head-actions,
+.research-company-hero-actions{margin-left:auto}
+.research-company-hero .research-subscription-state{display:none}

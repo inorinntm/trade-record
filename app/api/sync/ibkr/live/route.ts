@@ -40,6 +40,13 @@ export async function GET(request: Request) {
   ]);
   const lastSeenAt = latest?.completed_at || null;
   const accountMode = setting?.gateway_account_mode === "paper" ? "paper" : "live";
+  const recognized = await d1.prepare(`SELECT t.ticker,
+    SUM(CASE WHEN e.side='BUY' THEN CAST(e.quantity AS REAL) ELSE -CAST(e.quantity AS REAL) END) AS quantity
+    FROM executions e JOIN trades t ON t.id=e.trade_id
+    WHERE t.account_mode=? AND e.account_mode=?
+    GROUP BY t.ticker
+    HAVING ABS(SUM(CASE WHEN e.side='BUY' THEN CAST(e.quantity AS REAL) ELSE -CAST(e.quantity AS REAL) END)) > 0.00000001
+    ORDER BY t.ticker`).bind(accountMode, accountMode).all<{ ticker: string; quantity: number }>();
   const connected = Boolean(lastSeenAt && latest?.account_mode === accountMode && Date.now() - new Date(lastSeenAt).getTime() < 45_000);
   return Response.json({
     provider: "IB Gateway socket",
@@ -50,6 +57,7 @@ export async function GET(request: Request) {
     connectedAccountMode: latest?.account_mode || null,
     lastSeenAt,
     message: latest?.message || null,
+    recognizedPositions: recognized.results.map((row) => ({ ticker: row.ticker, quantity: String(row.quantity) })),
     readOnly: true,
   });
 }

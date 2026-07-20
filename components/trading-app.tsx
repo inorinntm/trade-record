@@ -264,18 +264,25 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   };
   const sync = async () => {
     setSyncing(true);
-    if (ibkr.gatewayEnabled && ibkr.gatewaySelectedMode === accountMode) {
+    const gatewaySelected = Boolean(ibkr.gatewayEnabled && ibkr.gatewaySelectedMode === accountMode);
+    const flexConfigured = accountMode === "paper" ? Boolean(ibkr.paperConfigured) : Boolean(ibkr.liveConfigured ?? ibkr.configured);
+    let gatewayMessage = "";
+    let gatewayError: Error | null = null;
+    if (gatewaySelected) {
       try {
         const { ibkrStatus } = await loadIntegrations();
         await reload();
         const connected = ibkrStatus.gatewayConnected && ibkrStatus.gatewayAccountMode === accountMode;
-        setNotice({ type: connected ? "success" : "error", message: connected
-          ? copy(locale, "IB Gateway 实时数据已刷新", "IB Gateway real-time data refreshed")
-          : copy(locale, "实时同步已启用，但尚未收到本机 Gateway 心跳", "Real-time sync is enabled, but the local Gateway bridge has not checked in yet") });
+        if (connected) gatewayMessage = copy(locale, "IB Gateway 实时持仓已刷新", "IB Gateway real-time positions refreshed");
+        else gatewayError = new Error(copy(locale, "实时同步已启用，但尚未收到本机 Gateway 心跳", "Real-time sync is enabled, but the local Gateway bridge has not checked in yet"));
       } catch (error) {
-        setNotice({ type: "error", message: error instanceof Error ? error.message : copy(locale, "刷新失败", "Refresh failed") });
-      } finally { setSyncing(false); }
-      return;
+        gatewayError = error instanceof Error ? error : new Error(copy(locale, "Gateway 刷新失败", "Gateway refresh failed"));
+      }
+      if (!flexConfigured) {
+        setNotice({ type: gatewayError ? "error" : "success", message: gatewayError?.message || gatewayMessage });
+        setSyncing(false);
+        return;
+      }
     }
     let accountMessage = "";
     let accountError: Error | null = null;
@@ -296,13 +303,9 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
       }
     }
     await reload();
-    if (accountError) {
-      setNotice({ type: "error", message: `${accountError.message}${marketMessage ? `；${marketMessage}` : marketError ? `；行情：${marketError.message}` : ""}` });
-    } else if (marketError) {
-      setNotice({ type: "error", message: `${accountMessage}；行情：${marketError.message}` });
-    } else {
-      setNotice({ type: "success", message: [accountMessage, marketMessage].filter(Boolean).join("；") });
-    }
+    const messages = [gatewayMessage, accountMessage, marketMessage].filter(Boolean);
+    const errors = [gatewayError?.message, accountError?.message, marketError ? `${copy(locale, "行情", "Market data")}：${marketError.message}` : ""].filter(Boolean);
+    setNotice({ type: errors.length ? "error" : "success", message: [...messages, ...errors].join("；") });
     setSyncing(false);
   };
 
@@ -312,7 +315,8 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const visibleState = state ? filterState(state, accountMode) : null;
   const accountCurrency = visibleState ? detectAccountCurrency(visibleState) : state?.settings.baseCurrency || "USD";
   const gatewaySelected = Boolean(ibkr.gatewayEnabled && ibkr.gatewaySelectedMode === accountMode);
-  const configured = gatewaySelected || (accountMode === "paper" ? Boolean(ibkr.paperConfigured) : Boolean(ibkr.liveConfigured ?? ibkr.configured));
+  const flexConfigured = accountMode === "paper" ? Boolean(ibkr.paperConfigured) : Boolean(ibkr.liveConfigured ?? ibkr.configured);
+  const configured = gatewaySelected || flexConfigured;
   const activeNav = nav.find(([key]) => key === activeView);
   const title = activeView === "trade" ? copy(locale, "交易详情", "Trade details") : activeNav ? copy(locale, activeNav[1], activeNav[2]) : copy(locale, "总览", "Overview");
   return <LocaleContext.Provider value={locale}><div className="app-shell">
@@ -335,7 +339,7 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
             <button className={accountMode === "paper" ? "active" : ""} onClick={() => changeAccountMode("paper")}>PAPER</button>
           </div>
           <button className="locale-button" onClick={() => changeLocale(locale === "zh" ? "en" : "zh")} title={copy(locale, "切换至英文", "Switch to Chinese")}><Globe2 size={16}/>{locale === "zh" ? "EN" : "中"}</button>
-          <button className="primary-button" onClick={() => void sync()} disabled={syncing || !configured}>{syncing ? <RefreshCcw className="spin" size={17}/> : <RefreshCcw size={17}/>} {gatewaySelected ? copy(locale, "刷新实时数据", "Refresh live data") : `${copy(locale, "同步", "Sync")} ${accountMode === "paper" ? "PAPER" : "LIVE"}`}</button>
+          <button className="primary-button" onClick={() => void sync()} disabled={syncing || !configured}>{syncing ? <RefreshCcw className="spin" size={17}/> : <RefreshCcw size={17}/>} {gatewaySelected ? flexConfigured ? copy(locale, "同步实时 + 历史", "Sync live + history") : copy(locale, "刷新实时数据", "Refresh live data") : `${copy(locale, "同步", "Sync")} ${accountMode === "paper" ? "PAPER" : "LIVE"}`}</button>
         </div>
       </header>
       {notice && <div className={`notice ${notice.type}`}><span>{notice.message}</span><button onClick={() => setNotice(null)} aria-label="关闭提示"><X size={16}/></button></div>}
@@ -400,6 +404,7 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
   const currency = detectAccountCurrency(state);
   const accountHint = a.snapshot ? `${a.snapshot.provider === "ibkr-live" ? "IB Gateway" : "IBKR Flex"} · ${a.snapshot.reportDate.slice(0, 4)}-${a.snapshot.reportDate.slice(4, 6)}-${a.snapshot.reportDate.slice(6, 8)}` : state.trades.length ? copy(locale, "本地估算", "Local estimate") : copy(locale, `等待首次 ${accountMode === "paper" ? "PAPER" : "LIVE"} 同步`, `Waiting for the first ${accountMode.toUpperCase()} sync`);
   const gatewaySelected = Boolean(ibkr.gatewayEnabled && ibkr.gatewaySelectedMode === accountMode);
+  const flexConfigured = accountMode === "paper" ? Boolean(ibkr.paperConfigured) : Boolean(ibkr.liveConfigured);
   const recordedPositionValue = a.positions.reduce((sum, item) => sum.plus(item.marketValueHkd), new Decimal(0));
   const positionReconciliationDifference = a.invested.minus(recordedPositionValue);
   const positionReconciliationTolerance = Decimal.max(1, a.invested.abs().mul(0.005));
@@ -484,7 +489,7 @@ function Dashboard({ state, ibkr, ai, syncing, sync, mutate, accountMode }: { st
     <section className="dashboard-command-bar">
       <div className="dashboard-command-title"><span>{accountMode.toUpperCase()}</span><div><b>{copy(locale, "账户数据", "Account data")}</b><small>{accountHint}</small></div></div>
       <div className="connection-row"><Badge ok={ibkr.configured} text="IBKR"/><Badge ok={Boolean(ibkr.marketDataConfigured)} text="Massive"/><Badge ok={ai.configured} text="AI"/></div>
-      <div className="dashboard-command-actions"><Link className="secondary-button" href="/data">{copy(locale, "设置", "Settings")}</Link><button className="primary-button" onClick={() => void sync()} disabled={syncing || !ibkr.configured}>{syncing ? <RefreshCcw className="spin" size={16}/> : <RefreshCcw size={16}/>} {syncing ? copy(locale, "同步中", "Syncing") : gatewaySelected ? copy(locale, "刷新实时数据", "Refresh live data") : copy(locale, "立即同步", "Sync now")}</button></div>
+      <div className="dashboard-command-actions"><Link className="secondary-button" href="/data">{copy(locale, "设置", "Settings")}</Link><button className="primary-button" onClick={() => void sync()} disabled={syncing || !ibkr.configured}>{syncing ? <RefreshCcw className="spin" size={16}/> : <RefreshCcw size={16}/>} {syncing ? copy(locale, "同步中", "Syncing") : gatewaySelected ? flexConfigured ? copy(locale, "同步实时 + 历史", "Sync live + history") : copy(locale, "刷新实时数据", "Refresh live data") : copy(locale, "立即同步", "Sync now")}</button></div>
     </section>
     <AiRecorder configured={ai.configured} mutate={mutate} accountMode={accountMode} compact/>
     </div>
@@ -972,7 +977,7 @@ function DataSettings({ state, allState, ibkr, mutate, accountMode, locale, onLo
     {configuration?.security?.legacyPlaintextStored && <div className="notice inline error"><span>{copy(locale, "检测到旧版明文凭据。请先配置服务器密钥或平台 Secret，再重新保存并清除旧值。", "Legacy plaintext credentials detected. Configure the server encryption key or platform secrets, then save again and clear the old values.")}</span></div>}
     <section className="integration-settings-stack">
       <section className={`gateway-sync-setting ${gatewayForm.enabled ? "enabled" : "disabled"} ${gatewayConnectedForSelection ? "connected" : ""}`}>
-        <header><div className="integration-drawer-title"><span className="integration-icon"><Activity size={19}/></span><span><b>{copy(locale, "IB Gateway 实时同步", "IB Gateway real-time sync")}</b><small>{copy(locale, "本机只读桥接 · 成交、持仓价格与账户净值", "Local read-only bridge · fills, position prices and account NAV")}</small></span></div><button type="button" className={`gateway-toggle ${gatewayForm.enabled ? "active" : ""}`} role="switch" aria-checked={gatewayForm.enabled} onClick={() => setGatewayForm((current) => ({ ...current, enabled: !current.enabled }))}><span/>{gatewayForm.enabled ? copy(locale, "已启用", "Enabled") : copy(locale, "已关闭", "Disabled")}</button></header>
+        <header><div className="integration-drawer-title"><span className="integration-icon"><Activity size={19}/></span><span><b>{copy(locale, "IB Gateway 实时同步", "IB Gateway real-time sync")}</b><small>{copy(locale, "Gateway 识别当前持仓；Flex 补齐真实成交历史", "Gateway detects current positions; Flex completes execution history")}</small></span></div><button type="button" className={`gateway-toggle ${gatewayForm.enabled ? "active" : ""}`} role="switch" aria-checked={gatewayForm.enabled} onClick={() => setGatewayForm((current) => ({ ...current, enabled: !current.enabled }))}><span/>{gatewayForm.enabled ? copy(locale, "已启用", "Enabled") : copy(locale, "已关闭", "Disabled")}</button></header>
         <div className="gateway-sync-body"><div><span>{copy(locale, "同步账户", "Account")}</span><div className={`account-switch ${gatewayForm.accountMode}`} role="group" aria-label={copy(locale, "Gateway 同步账户", "Gateway account")}><button type="button" className={gatewayForm.accountMode === "live" ? "active" : ""} onClick={() => setGatewayForm((current) => ({ ...current, accountMode: "live" }))}>LIVE</button><button type="button" className={gatewayForm.accountMode === "paper" ? "active" : ""} onClick={() => setGatewayForm((current) => ({ ...current, accountMode: "paper" }))}>PAPER</button></div><small>{gatewayForm.accountMode === "live" ? "IB Gateway API · 4001" : "IB Gateway API · 4002"}</small></div><div className="gateway-connection-state"><span className={`connection-orb ${gatewayConnectedForSelection ? "ok" : gatewayForm.enabled ? "pending" : ""}`}/><div><b>{gatewayStatusText}</b><small>{gatewayConnectedForSelection ? `${copy(locale, "最近心跳", "Last heartbeat")} ${dateText(ibkr.gatewayLastSeenAt)}` : gatewayForm.enabled ? copy(locale, "保持 IB Gateway 与本机 Trade Record 桥接进程开启", "Keep IB Gateway and the local Trade Record bridge running") : copy(locale, "关闭后服务端拒绝新的实时快照", "The server rejects new real-time snapshots while off")}</small></div></div></div>
         <footer><span><ShieldCheck size={15}/>{copy(locale, "只读 API；不会下单、改单或撤单", "Read-only API; cannot place, modify or cancel orders")}</span><button type="button" className="primary-button" disabled={saving === "gateway"} onClick={() => void saveGateway()}>{saving === "gateway" ? <RefreshCcw className="spin" size={16}/> : <Save size={16}/>} {copy(locale, "保存实时同步", "Save real-time sync")}</button></footer>
       </section>

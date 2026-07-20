@@ -66,6 +66,22 @@ export const ibkrLiveSnapshotSchema = z.object({
 
 export type IbkrLiveSnapshot = z.infer<typeof ibkrLiveSnapshotSchema>;
 
+export function gatewayPositionOpeningBalance(position: IbkrLiveSnapshot["positions"][number]) {
+  if (!Number.isFinite(position.position) || position.position === 0) return null;
+  const price = position.averageCost !== undefined && Number.isFinite(position.averageCost) && position.averageCost > 0
+    ? position.averageCost
+    : position.marketPrice !== undefined && Number.isFinite(position.marketPrice) && position.marketPrice > 0
+      ? position.marketPrice
+      : null;
+  if (price === null) return null;
+  return {
+    direction: position.position < 0 ? "Short" as const : "Long" as const,
+    side: position.position < 0 ? "SELL" as const : "BUY" as const,
+    quantity: String(Math.abs(position.position)),
+    price: String(price),
+  };
+}
+
 const zoneAliases: Record<string, string> = {
   "US/EASTERN": "America/New_York",
   "EST": "America/New_York",

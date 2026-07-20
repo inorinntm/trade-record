@@ -3,7 +3,7 @@ import Decimal from "decimal.js";
 import { z } from "zod";
 import { ensureDatabase } from "../../../../../db/bootstrap";
 import { getD1 } from "../../../../../db";
-import { buildLiveAccountSnapshots, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../../../../../lib/ibkr-live";
+import { buildLiveAccountSnapshots, gatewayPositionOpeningBalance, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../../../../../lib/ibkr-live";
 import { scopedIbkrId } from "../../../../../lib/ibkr";
 
 function loopbackRequest(request: Request) {
@@ -109,6 +109,7 @@ export async function POST(request: Request) {
   const statements: D1PreparedStatement[] = [];
   const touchedTradeIds = new Set<string>();
   let imported = 0;
+  let recovered = 0;
   let updated = 0;
   let skipped = 0;
 
@@ -173,11 +174,48 @@ export async function POST(request: Request) {
 
   for (const position of input.positions) {
     const ticker = liveInstrumentKey(position);
-    if (position.marketPrice === undefined || !Number.isFinite(position.marketPrice) || position.marketPrice <= 0) continue;
     const fxRate = position.currency === baseCurrency ? "1" : fallbackFxRate;
-    statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
-      .bind(ticker, String(position.marketPrice), fxRate, "ibkr-gateway-live", input.capturedAt, now, now));
-    updated++;
+    const gatewayQuantity = new Decimal(position.position);
+    const openingBalance = gatewayPositionOpeningBalance(position);
+
+    // reqExecutions only exposes a limited recent window. A holding acquired
+    // before the bridge started can therefore exist in Gateway positions while
+    // having no local trade lifecycle. Create one clearly-labelled opening
+    // balance so the Positions view reflects the broker's current inventory.
+    if (openingBalance && !openByTicker.has(ticker)) {
+      const capturedAtUtc = new Date(input.capturedAt).toISOString();
+      const local = new Date(capturedAtUtc).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(" ", "T") + "+09:00";
+      const date = capturedAtUtc.slice(0, 10).replaceAll("-", "");
+      const safeTicker = ticker.replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80) || "POSITION";
+      const safeAccount = position.accountId.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "ACCOUNT";
+      const tradeId = `${accountMode === "paper" ? "PAPER" : "LIVE"}-${safeTicker}-${date}-SNAPSHOT-${crypto.randomUUID().slice(0, 8)}`;
+      const { direction, side, quantity, price } = openingBalance;
+      const name = position.name || (position.securityType === "STK" ? ticker : `${position.ticker} ${position.securityType}`);
+      let orderId = scopedIbkrId(accountMode, `GATEWAY-POSITION-${safeAccount}-${safeTicker}-ORDER`);
+      let executionId = scopedIbkrId(accountMode, `GATEWAY-POSITION-${safeAccount}-${safeTicker}-OPENING`);
+      if (existingOrders.has(orderId)) orderId = `${orderId}-${crypto.randomUUID().slice(0, 8)}`;
+      if (existingExecutions.has(executionId)) executionId = `${executionId}-${crypto.randomUUID().slice(0, 8)}`;
+
+      statements.push(d1.prepare(`INSERT INTO trades (id,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(tradeId, accountMode, ticker, name, accountMode === "paper" ? "Swing" : "Unclassified", direction, "open", "IB Gateway position snapshot", "", "", "", null, null, null, null, null, setting?.initial_cash_hkd || "0", "0", "0", fxRate, "", "", "Neutral", 3, `${accountMode.toUpperCase()} · Gateway 持仓快照补录；无逐笔成交历史`, 1, capturedAtUtc, null, now, now));
+      statements.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(orderId, accountMode, tradeId, side, "MKT", "DAY", null, null, "filled", capturedAtUtc, now, now));
+      statements.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,benchmark_price,benchmark_source,benchmark_at,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(executionId, accountMode, tradeId, orderId, ticker, capturedAtUtc, local, side, quantity, "MKT", "DAY", null, null, null, null, null, "ibkr-gateway-position-snapshot", capturedAtUtc, price, "0", "IB Gateway", fxRate, "Opening balance inferred from the current Gateway position; exact fills unavailable", now, now));
+      statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), tradeId, "lifecycle_open", "Gateway position snapshot backfill", `Recovered ${side} ${quantity} @ ${price}; exact execution history was unavailable`, capturedAtUtc, now, now));
+      existingOrders.set(orderId, tradeId);
+      existingExecutions.set(executionId, tradeId);
+      openByTicker.set(ticker, { id: tradeId, quantity: gatewayQuantity, openedAt: capturedAtUtc });
+      touchedTradeIds.add(tradeId);
+      recovered++;
+    }
+
+    if (position.marketPrice !== undefined && Number.isFinite(position.marketPrice) && position.marketPrice > 0) {
+      statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
+        .bind(ticker, String(position.marketPrice), fxRate, "ibkr-gateway-live", input.capturedAt, now, now));
+      updated++;
+    }
   }
 
   for (const snapshot of accountSnapshots) {
@@ -185,9 +223,9 @@ export async function POST(request: Request) {
       .bind(`${accountMode}-ibkr-live-current`, accountMode, provider, snapshot.currency, snapshot.netLiquidation, snapshot.cash, snapshot.stock, input.capturedAt.slice(0, 10).replaceAll("-", ""), input.capturedAt, now, now));
   }
 
-  const message = `${accountMode.toUpperCase()} Gateway 已连接 · 新增 ${imported} 笔成交 · 更新 ${updated} 个持仓价格`;
+  const message = `${accountMode.toUpperCase()} Gateway 已连接 · 新增 ${imported} 笔成交 · 快照补录 ${recovered} 个持仓 · 更新 ${updated} 个持仓价格`;
   statements.push(d1.prepare("INSERT INTO sync_runs (id,account_mode,provider,status,imported_executions,updated_prices,skipped_duplicates,message,started_at,completed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,status=excluded.status,imported_executions=excluded.imported_executions,updated_prices=excluded.updated_prices,skipped_duplicates=excluded.skipped_duplicates,message=excluded.message,started_at=excluded.started_at,completed_at=excluded.completed_at,updated_at=excluded.updated_at")
     .bind(`${accountMode}-ibkr-live-current`, accountMode, provider, "success", imported, updated, skipped, message, input.connectedAt, now, input.connectedAt, now));
   for (let index = 0; index < statements.length; index += 75) await d1.batch(statements.slice(index, index + 75));
-  return Response.json({ ok: true, accountMode, importedExecutions: imported, updatedPrices: updated, updatedExistingExecutions: skipped, touchedTrades: touchedTradeIds.size, accountSnapshots: accountSnapshots.length, message });
+  return Response.json({ ok: true, accountMode, importedExecutions: imported, recoveredPositions: recovered, updatedPrices: updated, updatedExistingExecutions: skipped, touchedTrades: touchedTradeIds.size, accountSnapshots: accountSnapshots.length, message });
 }

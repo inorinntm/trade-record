@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLiveAccountSnapshots, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../lib/ibkr-live";
+import { buildLiveAccountSnapshots, gatewayPositionOpeningBalance, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../lib/ibkr-live";
 
 describe("IBKR live bridge normalization", () => {
   it("parses Gateway execution timestamps in New York time", () => {
@@ -28,6 +28,24 @@ describe("IBKR live bridge normalization", () => {
 
   it("keeps option local symbols distinct", () => {
     expect(liveInstrumentKey({ ticker: "AAPL", localSymbol: "AAPL  260821C00200000", securityType: "OPT" })).toBe("AAPL 260821C00200000");
+  });
+
+  it("creates a clearly scoped opening balance for a position without recent executions", () => {
+    expect(gatewayPositionOpeningBalance({
+      accountId: "U123", ticker: "MSFT", name: "Microsoft", securityType: "STK", currency: "USD",
+      position: 2.5, averageCost: 410.25, marketPrice: 425,
+    })).toEqual({ direction: "Long", side: "BUY", quantity: "2.5", price: "410.25" });
+    expect(gatewayPositionOpeningBalance({
+      accountId: "U123", ticker: "TSLA", name: "Tesla", securityType: "STK", currency: "USD",
+      position: -3, marketPrice: 320,
+    })).toEqual({ direction: "Short", side: "SELL", quantity: "3", price: "320" });
+  });
+
+  it("does not synthesize an opening balance for a flat position", () => {
+    expect(gatewayPositionOpeningBalance({
+      accountId: "U123", ticker: "MSFT", name: "Microsoft", securityType: "STK", currency: "USD",
+      position: 0, averageCost: 410.25, marketPrice: 425,
+    })).toBeNull();
   });
 
   it("rejects incomplete execution payloads", () => {

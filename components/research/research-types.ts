@@ -399,6 +399,7 @@ export type ResearchPayload = {
   reviewTasks: ResearchReviewTask[];
   monitoringCheckpoints: ResearchMonitoringCheckpoint[];
   inboxItems: ResearchInboxItem[];
+  inboxSummary: { unread: number; critical: number; requiresAction: number };
   fetchRuns: ResearchFetchRun[];
   feedSubscriptions: ResearchFeedSubscription[];
   notes: ResearchNote[];
@@ -427,6 +428,7 @@ export const emptyResearchPayload: ResearchPayload = {
   reviewTasks: [],
   monitoringCheckpoints: [],
   inboxItems: [],
+  inboxSummary: { unread: 0, critical: 0, requiresAction: 0 },
   fetchRuns: [],
   feedSubscriptions: [],
   notes: [],

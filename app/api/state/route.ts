@@ -1,4 +1,4 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { ensureDatabase } from "../../../db/bootstrap";
 import { getD1, getDb, getFiles } from "../../../db";
@@ -7,6 +7,7 @@ import { aiOperationSchema } from "../../../lib/ai-record";
 import type { AccountMode } from "../../../lib/types";
 import { summarizeLifecycle } from "../../../lib/lifecycle";
 import { quickReviewSchema } from "../../../lib/review";
+import { parseTradingStateView, tradingStateSections, type TradingStateView } from "../../../lib/state-scope";
 
 const decimal = z.union([z.string(), z.number()]).transform(String).refine((value) => /^-?\d+(\.\d+)?$/.test(value), "必须是有效数字");
 const optionalDecimal = z.union([decimal, z.literal(""), z.null()]).optional().transform((value) => value === "" || value === undefined ? null : value);
@@ -60,39 +61,97 @@ async function refreshLifecycle(d1: D1Database, tradeId: string, now: string) {
     .bind(summary.direction, summary.status, summary.openedAt, summary.closedAt, now, tradeId).run();
 }
 
-async function readState() {
+type ReadStateOptions = { view?: TradingStateView; accountMode?: AccountMode; tradeId?: string | null };
+
+async function readState(options: ReadStateOptions = {}) {
   await ensureDatabase();
   const db = getDb();
-  const [settingRows, tradeRows, orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, attachmentRows, syncRows, snapshotRows, dailyPerformanceRows, barRows] = await Promise.all([
+  const view = options.view ?? "data";
+  const accountMode = options.accountMode ?? "live";
+  const sections = tradingStateSections(view);
+  const [settingRows, allTradeRows] = await Promise.all([
     db.select().from(settings).limit(1),
-    db.select().from(trades).orderBy(desc(trades.createdAt)),
-    db.select().from(orders).orderBy(desc(orders.createdAt)),
-    db.select().from(executions).orderBy(desc(executions.executedAtUtc)),
-    db.select().from(reviews).orderBy(desc(reviews.closeDate)),
-    db.select().from(journals).orderBy(desc(journals.date)),
-    db.select().from(priceMarks).orderBy(asc(priceMarks.ticker)),
-    db.select().from(tradeEvents).orderBy(desc(tradeEvents.occurredAt)),
-    db.select().from(attachments).orderBy(desc(attachments.createdAt)),
-    db.select().from(syncRuns).orderBy(desc(syncRuns.startedAt)).limit(20),
-    db.select().from(accountSnapshots).orderBy(desc(accountSnapshots.reportDate), desc(accountSnapshots.syncedAt)).limit(30),
-    db.select().from(dailyAccountPerformance).orderBy(desc(dailyAccountPerformance.reportDate), desc(dailyAccountPerformance.syncedAt)).limit(730),
-    // Each ticker stores up to 260 daily and 120 minute bars. A global 1,000
-    // row cap truncated alphabetically-later tickers (VT in particular), even
-    // though their latest price mark had already synchronized.
-    db.select().from(marketBars).orderBy(marketBars.ticker, marketBars.barTime),
+    view === "data"
+      ? db.select().from(trades).orderBy(desc(trades.createdAt))
+      : db.select().from(trades).where(eq(trades.accountMode, accountMode)).orderBy(desc(trades.createdAt)),
   ]);
+  const requestedTrade = view === "trade" && options.tradeId
+    ? allTradeRows.find((trade) => trade.id === options.tradeId)
+    : null;
+  const tradeRows = requestedTrade
+    ? allTradeRows.filter((trade) => trade.ticker === requestedTrade.ticker)
+    : allTradeRows;
+  const tradeIds = tradeRows.map((trade) => trade.id);
+  const activeTickers = [...new Set(tradeRows.filter((trade) => trade.status === "open").map((trade) => trade.ticker))];
+  const relevantTickers = view === "trade" && options.tradeId
+    ? [...new Set(tradeRows.filter((trade) => trade.id === options.tradeId || trade.status === "open").map((trade) => trade.ticker))]
+    : activeTickers;
+  const [orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, syncRows, snapshotRows, dailyPerformanceRows, barRows] = await Promise.all([
+    sections.has("orders") && view === "data"
+      ? db.select().from(orders).orderBy(desc(orders.createdAt))
+      : sections.has("orders")
+        ? db.select().from(orders).where(eq(orders.accountMode, accountMode)).orderBy(desc(orders.createdAt))
+        : Promise.resolve([]),
+    sections.has("executions") && view === "data"
+      ? db.select().from(executions).orderBy(desc(executions.executedAtUtc))
+      : sections.has("executions")
+        ? db.select().from(executions).where(eq(executions.accountMode, accountMode)).orderBy(desc(executions.executedAtUtc))
+        : Promise.resolve([]),
+    sections.has("reviews") && tradeIds.length ? db.select().from(reviews).where(inArray(reviews.tradeId, tradeIds)).orderBy(desc(reviews.closeDate)) : Promise.resolve([]),
+    sections.has("journals") ? db.select().from(journals).orderBy(desc(journals.date)) : Promise.resolve([]),
+    sections.has("priceMarks") && view === "data"
+      ? db.select().from(priceMarks).orderBy(asc(priceMarks.ticker))
+      : sections.has("priceMarks") && relevantTickers.length
+        ? db.select().from(priceMarks).where(inArray(priceMarks.ticker, relevantTickers)).orderBy(asc(priceMarks.ticker))
+        : Promise.resolve([]),
+    sections.has("events") && tradeIds.length ? db.select().from(tradeEvents).where(inArray(tradeEvents.tradeId, tradeIds)).orderBy(desc(tradeEvents.occurredAt)) : Promise.resolve([]),
+    sections.has("syncRuns") && view === "data"
+      ? db.select().from(syncRuns).orderBy(desc(syncRuns.startedAt)).limit(40)
+      : sections.has("syncRuns")
+        ? db.select().from(syncRuns).where(eq(syncRuns.accountMode, accountMode)).orderBy(desc(syncRuns.startedAt)).limit(20)
+        : Promise.resolve([]),
+    sections.has("accountSnapshots") && view === "data"
+      ? db.select().from(accountSnapshots).orderBy(desc(accountSnapshots.reportDate), desc(accountSnapshots.syncedAt)).limit(1460)
+      : sections.has("accountSnapshots")
+        ? db.select().from(accountSnapshots).where(eq(accountSnapshots.accountMode, accountMode)).orderBy(desc(accountSnapshots.reportDate), desc(accountSnapshots.syncedAt)).limit(730)
+        : Promise.resolve([]),
+    sections.has("dailyAccountPerformance") && view === "data"
+      ? db.select().from(dailyAccountPerformance).orderBy(desc(dailyAccountPerformance.reportDate), desc(dailyAccountPerformance.syncedAt)).limit(1460)
+      : sections.has("dailyAccountPerformance")
+        ? db.select().from(dailyAccountPerformance).where(eq(dailyAccountPerformance.accountMode, accountMode)).orderBy(desc(dailyAccountPerformance.reportDate), desc(dailyAccountPerformance.syncedAt)).limit(730)
+        : Promise.resolve([]),
+    sections.has("marketBars") && view === "data"
+      ? db.select().from(marketBars).orderBy(marketBars.ticker, marketBars.barTime)
+      : sections.has("marketBars") && relevantTickers.length
+        ? db.select().from(marketBars).where(inArray(marketBars.ticker, relevantTickers)).orderBy(marketBars.ticker, marketBars.barTime)
+        : Promise.resolve([]),
+  ]);
+  const reviewIds = reviewRows.map((review) => review.id);
+  const attachmentRows = sections.has("attachments")
+    ? (await db.select().from(attachments).orderBy(desc(attachments.createdAt))).filter((item) =>
+      (item.tradeId ? tradeIds.includes(item.tradeId) : false) || (item.reviewId ? reviewIds.includes(item.reviewId) : false))
+    : [];
   return { settings: settingRows[0], trades: tradeRows, orders: orderRows, executions: executionRows, reviews: reviewRows, journals: journalRows, priceMarks: priceRows, events: eventRows, attachments: attachmentRows, syncRuns: syncRows, accountSnapshots: snapshotRows, dailyAccountPerformance: dailyPerformanceRows, marketBars: barRows };
 }
 
-export async function GET() {
-  try { return Response.json(await readState()); } catch (error) { return errorResponse(error, 500); }
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const view = parseTradingStateView(url.searchParams.get("view"));
+  const accountMode: AccountMode = url.searchParams.get("accountMode") === "paper" ? "paper" : "live";
+  const tradeId = url.searchParams.get("tradeId");
+  try {
+    return Response.json(await readState({ view, accountMode, tradeId }), {
+      headers: { "Cache-Control": "private, max-age=10, stale-while-revalidate=30", Vary: "Cookie" },
+    });
+  } catch (error) { return errorResponse(error, 500); }
 }
 
 export async function POST(request: Request) {
   try {
     await ensureDatabase();
-    const body = await request.json() as { action?: string; data?: unknown; accountMode?: AccountMode };
+    const body = await request.json() as { action?: string; data?: unknown; accountMode?: AccountMode; view?: string; tradeId?: string };
     const accountMode: AccountMode = body.accountMode === "paper" ? "paper" : "live";
+    const responseState = () => readState({ view: parseTradingStateView(body.view), accountMode, tradeId: body.tradeId });
     const db = getDb();
     const d1 = getD1();
     const now = new Date().toISOString();
@@ -105,7 +164,7 @@ export async function POST(request: Request) {
       const id = `${prefix}${date}-${input.ticker}-${String((count?.count ?? 0) + 1).padStart(2, "0")}`;
       await db.insert(trades).values({ ...input, id, accountMode, status: "planned", currentStop: input.initialStop, thesisIntact: true, openedAt: null, closedAt: null, createdAt: now, updatedAt: now });
       await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: id, type: "plan_created", title: "建立交易计划", description: input.thesis, occurredAt: now, createdAt: now, updatedAt: now });
-      return Response.json({ ok: true, id, state: await readState() }, { status: 201 });
+      return Response.json({ ok: true, id, state: await responseState() }, { status: 201 });
     }
 
     if (body.action === "createExecution") {
@@ -123,20 +182,20 @@ export async function POST(request: Request) {
       batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), input.tradeId, "execution", `${input.side} ${input.quantity} @ ${input.fillPrice}`, `Order ${input.orderId} · ${input.exchange || "交易所未填"}`, input.executedAtUtc, now, now));
       await d1.batch(batch);
       await refreshLifecycle(d1, input.tradeId, now);
-      return Response.json({ ok: true, state: await readState() }, { status: 201 });
+      return Response.json({ ok: true, state: await responseState() }, { status: 201 });
     }
 
     if (body.action === "updatePrice") {
       const input = z.object({ ticker: z.string().min(1).transform((v) => v.toUpperCase()), price: decimal, fxRate: decimal }).parse(body.data);
       await db.insert(priceMarks).values({ ...input, source: "manual", markedAt: now, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: priceMarks.ticker, set: { price: input.price, fxRate: input.fxRate, source: "manual", markedAt: now, updatedAt: now } });
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "quickClassify") {
       const input = z.object({ tradeId: z.string().min(1), strategy: z.enum(["Unclassified", "Core", "Satellite", "Swing", "Moonshot"]) }).parse(body.data);
       await db.update(trades).set({ strategy: input.strategy, updatedAt: now }).where(eq(trades.id, input.tradeId));
       await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "classification", title: `分类为 ${input.strategy}`, description: "使用快速预设更新", occurredAt: now, createdAt: now, updatedAt: now });
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "mergeTrades") {
@@ -165,7 +224,7 @@ export async function POST(request: Request) {
       ];
       await d1.batch(statements);
       await refreshLifecycle(d1, input.targetTradeId, now);
-      return Response.json({ ok: true, targetTradeId: input.targetTradeId, state: await readState() });
+      return Response.json({ ok: true, targetTradeId: input.targetTradeId, state: await responseState() });
     }
 
     if (body.action === "splitTrade") {
@@ -210,7 +269,7 @@ export async function POST(request: Request) {
       await d1.batch(statements);
       await refreshLifecycle(d1, input.tradeId, now);
       await refreshLifecycle(d1, newTradeId, now);
-      return Response.json({ ok: true, newTradeId, state: await readState() });
+      return Response.json({ ok: true, newTradeId, state: await responseState() });
     }
 
     if (body.action === "applyAiOperations") {
@@ -241,13 +300,13 @@ export async function POST(request: Request) {
         }
       }
       await d1.batch(batch);
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "saveJournal") {
       const input = journalSchema.parse(body.data);
       await db.insert(journals).values({ id: crypto.randomUUID(), ...input, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: journals.date, set: { ...input, updatedAt: now } });
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "saveReview") {
@@ -258,7 +317,7 @@ export async function POST(request: Request) {
       else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
       if (markClosed) await db.update(trades).set({ status: "closed", closedAt: input.closeDate, updatedAt: now }).where(eq(trades.id, input.tradeId));
       await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: markClosed ? "完成平仓复盘" : "保存阶段复盘", description: `${input.exitReason} · 计划遵守 ${input.planAdherence}`, occurredAt: input.closeDate, createdAt: now, updatedAt: now });
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "saveQuickReview") {
@@ -298,7 +357,7 @@ export async function POST(request: Request) {
       if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, input.tradeId));
       else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
       await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: existing[0] ? "更新轻量复盘" : "完成轻量复盘", description: `${input.exitReason} · ${input.planAdherence} · 执行 ${input.quality}/5${input.ruleViolation ? " · 有违规" : ""}`, occurredAt: lifecycle.closedAt, createdAt: now, updatedAt: now });
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "deleteTrade" || body.action === "deleteExecution" || body.action === "deleteOrder") {
@@ -310,7 +369,7 @@ export async function POST(request: Request) {
       }
       if (body.action === "deleteExecution") await db.delete(executions).where(eq(executions.id, input.id));
       if (body.action === "deleteOrder") await db.delete(orders).where(eq(orders.id, input.id));
-      return Response.json({ ok: true, state: await readState() });
+      return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "importExecutions") {
@@ -334,7 +393,7 @@ export async function POST(request: Request) {
       }
       await d1.batch(batch);
       for (const tradeId of new Set(rows.map((row) => row.tradeId))) await refreshLifecycle(d1, tradeId, now);
-      return Response.json({ ok: true, imported: rows.length, state: await readState() }, { status: 201 });
+      return Response.json({ ok: true, imported: rows.length, state: await responseState() }, { status: 201 });
     }
 
     if (body.action === "restoreBackup") {
@@ -375,7 +434,7 @@ export async function POST(request: Request) {
         }
       }
       await d1.batch(batch);
-      return Response.json({ ok: true, restored: true, state: await readState() });
+      return Response.json({ ok: true, restored: true, state: await responseState() });
     }
 
     return Response.json({ error: "不支持的操作" }, { status: 400 });

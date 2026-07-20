@@ -3,6 +3,11 @@ import { refreshResearchInbox } from "./monitoring";
 import { runMarketResearchSync, runResearchSync, type ResearchSyncRunResult } from "./ingestion";
 import { createResearchAiProvider } from "./ai";
 import { refreshMarketStatusSummary } from "./ai/market-status";
+import { publishPendingAiResearch } from "./ai/service";
+import { ensureKnownCompanyFinancials } from "./company-financials";
+import { ensureExpectedResearchActivities } from "./expected-activities";
+import { ensureDetectedFutureActivities } from "./future-activity-detection";
+import { ensureMarketInformationFlow } from "./market-flow";
 
 export type ResearchMonitoringCycleOptions = {
   secUserAgent?: string;
@@ -47,18 +52,39 @@ async function executeResearchMonitoringCycle(options: ResearchMonitoringCycleOp
   );
   const providers = await Promise.all(jobs);
   const runs = providers.flatMap((provider) => provider.runs);
-  const now = (options.now?.() ?? new Date()).toISOString();
+  const asOf = options.now?.() ?? new Date();
+  const now = asOf.toISOString();
   const companyIds = [...new Set(runs.map((run) => run.companyId))];
+  const d1 = getD1();
   if (companyIds.length) {
-    const d1 = getD1();
     await d1.batch(companyIds.map((companyId) => d1.prepare(`UPDATE research_monitoring_checkpoints
       SET last_auto_sync_at=?,monitoring_status=CASE WHEN monitoring_status='PAUSED' THEN 'PAUSED' ELSE 'ACTIVE' END,updated_at=?
       WHERE company_id=?`).bind(now, now, companyId)));
   }
-  await refreshResearchInbox(getD1(), new Date(now));
+  const maintenanceErrors: string[] = [];
+  const maintenanceJobs: Array<[string, () => Promise<unknown>]> = [
+    ["COMPANY_FINANCIALS", () => ensureKnownCompanyFinancials(asOf)],
+    ["MARKET_CALENDAR", () => ensureMarketInformationFlow(asOf)],
+    ["FUTURE_ACTIVITIES", () => ensureDetectedFutureActivities(asOf)],
+    ["EXPECTED_ACTIVITIES", () => ensureExpectedResearchActivities(asOf)],
+  ];
+  for (const [name, run] of maintenanceJobs) {
+    try {
+      await run();
+    } catch (error) {
+      maintenanceErrors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const aiPublishing = await publishPendingAiResearch(d1).catch((error: unknown) => {
+    maintenanceErrors.push(`AI_PUBLISH: ${error instanceof Error ? error.message : String(error)}`);
+    return { tasksChanged: 0, factsAutoConfirmed: 0 };
+  });
+  await refreshResearchInbox(d1, asOf).catch((error: unknown) => {
+    maintenanceErrors.push(`INBOX: ${error instanceof Error ? error.message : String(error)}`);
+  });
   const provider = createResearchAiProvider({ apiKey: options.researchAiApiKey, model: options.researchAiModel });
   const marketSummary = await refreshMarketStatusSummary(provider, {
-    now: new Date(now),
+    now: asOf,
     minRefreshMinutes: options.marketSummaryMinRefreshMinutes,
   }).catch((error: unknown) => ({
     summary: null,
@@ -66,10 +92,12 @@ async function executeResearchMonitoringCycle(options: ResearchMonitoringCycleOp
     reason: error instanceof Error ? error.message : "MARKET_SUMMARY_FAILED",
   }));
   return {
-    ok: providers.every((provider) => provider.ok),
+    ok: providers.every((provider) => provider.ok) && maintenanceErrors.length === 0,
     importedCount: runs.reduce((sum, run) => sum + run.importedCount, 0),
     failedCount: runs.reduce((sum, run) => sum + run.failedCount, 0),
     providers,
+    maintenanceErrors,
+    aiPublishing,
     marketSummaryUpdated: marketSummary.updated,
     marketSummaryReason: marketSummary.reason,
     completedAt: now,

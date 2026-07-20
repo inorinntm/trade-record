@@ -92,6 +92,7 @@ import {
 } from "./research-types";
 
 type Notice = { tone: "success" | "error"; message: string } | null;
+const researchPayloadCache = new Map<string, { payload: ResearchPayload; updatedAt: number }>();
 
 const researchNav = [
   ["dashboard", "变化总览", BookOpenCheck, "/research"],
@@ -117,6 +118,7 @@ function normalizePayload(input: unknown): ResearchPayload {
     scenarioEvidence: array(value.scenarioEvidence), catalysts: array(value.catalysts), risks: array(value.risks),
     reviewTasks: array(value.reviewTasks), fetchRuns: array(value.fetchRuns), dashboard: value.dashboard ?? null, dailyBrief: value.dailyBrief ?? null,
     monitoringCheckpoints: array(value.monitoringCheckpoints), inboxItems: array(value.inboxItems),
+    inboxSummary: value.inboxSummary ?? { unread: 0, critical: 0, requiresAction: 0 },
     feedSubscriptions: array(value.feedSubscriptions), notes: array(value.notes), auditLogs: array(value.auditLogs),
     aiProcessingRecords: array(value.aiProcessingRecords),
     marketSummary: value.marketSummary ?? null,
@@ -185,7 +187,7 @@ function cleanLivePayload(payload: ResearchPayload): { data: ResearchPayload; hi
     risks: payload.risks.filter((item) => companyIds.has(item.companyId)),
     reviewTasks: payload.reviewTasks.filter((item) => !item.companyId || companyIds.has(item.companyId) || item.companyId === marketCompanyId),
     monitoringCheckpoints: payload.monitoringCheckpoints.filter((item) => companyIds.has(item.companyId)),
-    inboxItems: payload.inboxItems.filter((item) => companyIds.has(item.companyId)),
+    inboxItems: payload.inboxItems.filter((item) => companyIds.has(item.companyId) || item.companyId === marketCompanyId),
     fetchRuns: payload.fetchRuns.filter((item) => !item.companyId || companyIds.has(item.companyId) || item.companyId === marketCompanyId),
     feedSubscriptions: payload.feedSubscriptions.filter((item) => companyIds.has(item.companyId) || item.companyId === marketCompanyId),
     notes: payload.notes.filter((item) => !item.companyId || companyIds.has(item.companyId) || item.companyId === marketCompanyId),
@@ -195,8 +197,10 @@ function cleanLivePayload(payload: ResearchPayload): { data: ResearchPayload; hi
 }
 
 export function ResearchApp({ view, companyId }: { view: ResearchView; companyId?: string }) {
-  const [rawData, setRawData] = useState<ResearchPayload>(emptyResearchPayload);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = `${view}:${companyId ?? ""}`;
+  const cachedPayload = researchPayloadCache.get(cacheKey)?.payload;
+  const [rawData, setRawData] = useState<ResearchPayload>(() => cachedPayload ?? emptyResearchPayload);
+  const [loading, setLoading] = useState(() => !cachedPayload);
   const [syncing, setSyncing] = useState<"sec" | "ir" | "media" | "market" | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const [mobileNav, setMobileNav] = useState(false);
@@ -206,24 +210,30 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   const monitorRunning = useRef(false);
   const monitorSnapshot = useRef("");
 
-  const load = useCallback(async ({ blocking = false }: { blocking?: boolean } = {}) => {
-    if (blocking) setLoading(true);
+  const load = useCallback(async ({ blocking = false, fresh = true }: { blocking?: boolean; fresh?: boolean } = {}) => {
+    const cached = researchPayloadCache.get(cacheKey)?.payload;
+    if (cached) setRawData(cached);
+    if (blocking && !cached) setLoading(true);
     try {
-      const response = await fetch("/api/research", { cache: "no-store" });
+      const params = new URLSearchParams({ view });
+      if (companyId) params.set("companyId", companyId);
+      const response = await fetch(`/api/research?${params.toString()}`, fresh ? { cache: "no-cache" } : undefined);
       const result = await response.json() as unknown;
       if (!response.ok) throw new Error(typeof result === "object" && result && "error" in result ? String((result as { error: unknown }).error) : "研究数据读取失败");
-      setRawData(normalizePayload(result));
+      const payload = normalizePayload(result);
+      researchPayloadCache.set(cacheKey, { payload, updatedAt: Date.now() });
+      setRawData(payload);
     } catch (error) {
       setNotice({ tone: "error", message: error instanceof Error ? error.message : "研究数据读取失败" });
     } finally {
-      if (blocking) setLoading(false);
+      if (blocking && !cached) setLoading(false);
     }
-  }, []);
+  }, [cacheKey, companyId, view]);
 
   useEffect(() => {
     // Initial API hydration runs once; subsequent refreshes are user actions.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load({ blocking: true });
+    void load({ blocking: true, fresh: false });
   }, [load]);
   const runBackgroundMonitor = useCallback(async () => {
     if (monitorRunning.current || document.visibilityState === "hidden") return;
@@ -311,7 +321,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
     <aside className={`research-sidebar ${sidebarCollapsed ? "research-sidebar-compact" : ""} ${mobileNav ? "research-sidebar-open" : ""}`}>
       <div className="research-brand"><Link className="research-brand-mark" href="/" title="切换到 Trade Record" aria-label="切换到 Trade Record"><ArrowLeft size={18}/></Link><Link className="research-brand-copy" href="/research"><b>Research Flow</b><small>研究信息流</small></Link></div>
       <button className="research-sidebar-collapse" onClick={toggleSidebar} aria-label={sidebarCollapsed ? "展开导航" : "收起导航"} title={sidebarCollapsed ? "展开导航" : "收起导航"}>{sidebarCollapsed ? <PanelLeftOpen size={15}/> : <PanelLeftClose size={15}/>}</button>
-      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "inbox" ? data.inboxItems.filter((item) => item.status === "UNREAD").length : 0; return <Link key={key} href={href} title={sidebarCollapsed ? label : undefined} className={view === key || ((view === "company" || view === "financials") && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
+      <nav className="research-nav">{researchNav.map(([key, label, Icon, href]) => { const badgeCount = key === "inbox" ? data.inboxSummary.unread : 0; return <Link key={key} href={href} title={sidebarCollapsed ? label : undefined} className={view === key || ((view === "company" || view === "financials") && key === "companies") ? "research-nav-active" : ""} onClick={() => setMobileNav(false)}><Icon size={17}/><span>{label}</span>{badgeCount > 0 && <em>{badgeCount > 99 ? "99+" : badgeCount}</em>}</Link>; })}</nav>
       <div className="research-sidebar-status"><span className={`research-live-dot ${latestRun?.status === "FAILED" ? "research-live-dot-error" : ""}`}/><div><b>Live source pipeline</b><small>{relativeFreshness(freshestAt)}</small></div></div>
     </aside>
     {mobileNav && <button className="research-nav-backdrop" onClick={() => setMobileNav(false)} aria-label="关闭导航"/>}

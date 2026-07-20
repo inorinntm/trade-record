@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { ensureResearchDatabase } from "../../../../db/research-bootstrap";
 import { getD1 } from "../../../../db";
-import { refreshResearchInbox } from "../../../../lib/research/monitoring";
 import { runResearchMonitoringCycle } from "../../../../lib/research/monitoring-cycle";
 import { canSynchronizeResearch } from "../../../../lib/research/sync-auth";
 
@@ -11,7 +10,6 @@ function runtimeVariables(): Record<string, string | undefined> {
 
 async function snapshot() {
   const d1 = getD1();
-  await refreshResearchInbox(d1);
   const [counts, latest] = await Promise.all([
     d1.prepare(`SELECT COUNT(*) AS unreadCount,
       SUM(CASE WHEN severity='CRITICAL' THEN 1 ELSE 0 END) AS criticalCount,
@@ -31,7 +29,9 @@ async function snapshot() {
 export async function GET() {
   try {
     await ensureResearchDatabase();
-    return Response.json(await snapshot());
+    return Response.json(await snapshot(), {
+      headers: { "Cache-Control": "private, max-age=15, stale-while-revalidate=45", Vary: "Cookie" },
+    });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Monitoring status failed." }, { status: 500 });
   }

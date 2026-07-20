@@ -1,4 +1,4 @@
-import { desc, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { env } from "cloudflare:workers";
 import { ZodError } from "zod";
 import { ensureResearchDatabase } from "../../../db/research-bootstrap";
@@ -17,7 +17,6 @@ import {
   researchNotes,
   researchMonitoringCheckpoints,
   researchInboxItems,
-  researchReviewTasks,
   researchRisks,
   researchScenarioEvidence,
   researchScenarios,
@@ -42,55 +41,28 @@ import {
   normalizeStoredClaimOutput,
   summarizeDocumentOutputSchema,
 } from "../../../lib/research/ai/schemas";
-import { publishPendingAiResearch } from "../../../lib/research/ai/service";
 import { readLatestMarketStatus } from "../../../lib/research/ai/market-status";
 import { isFormalResearchClaim } from "../../../lib/research/claim-policy";
-import { curateCurrentResearchDocuments } from "../../../lib/research/document-curation";
-import { selectActionableReviewTasks } from "../../../lib/research/review-queue";
-import { ensureExpectedResearchActivities } from "../../../lib/research/expected-activities";
-import { ensureMarketInformationFlow, MARKET_HUB_COMPANY_ID } from "../../../lib/research/market-flow";
-import { ensureKnownCompanyFinancials } from "../../../lib/research/company-financials";
-import { ensureDetectedFutureActivities } from "../../../lib/research/future-activity-detection";
+import { MARKET_HUB_COMPANY_ID } from "../../../lib/research/market-flow";
 import {
   companyMediaDiscoveryFeed,
   resolveCompanySubscriptionProfile,
 } from "../../../lib/research/company-subscription";
 import { runResearchSync } from "../../../lib/research/ingestion";
-import { refreshResearchInbox } from "../../../lib/research/monitoring";
+import { parseResearchReadView, researchClaimLimit, researchDocumentLimit, researchReadSections, type ResearchReadView } from "../../../lib/research/read-scope";
 import {
   acceptedAiClaimBindValues,
   acceptedAiClaimInsertSql,
 } from "../../../lib/research/review-acceptance";
 
 const finalTaskStatuses = new Set(["CONFIRMED", "EDITED", "REJECTED", "COMPLETED", "CANCELLED"]);
-let referenceDataFreshUntil = 0;
-let referenceDataRefresh: Promise<void> | null = null;
 
 function nowIso() { return new Date().toISOString(); }
 function id() { return crypto.randomUUID(); }
 function nullable(value: string | null | undefined) { return value?.trim() ? value.trim() : null; }
 function iso(value: string | null | undefined) { return value ? new Date(value).toISOString() : null; }
 function json(value: unknown) { return JSON.stringify(value); }
-function parsedJson(value: string | null | undefined): unknown {
-  if (!value) return null;
-  try { return JSON.parse(value) as unknown; } catch { return value; }
-}
 function runtimeVariables(): Record<string, string | undefined> { return env as unknown as Record<string, string | undefined>; }
-
-async function ensureResearchReferenceData() {
-  if (Date.now() < referenceDataFreshUntil) return;
-  referenceDataRefresh ??= (async () => {
-    await Promise.all([ensureKnownCompanyFinancials(), ensureMarketInformationFlow()]);
-    await ensureDetectedFutureActivities();
-    await ensureExpectedResearchActivities();
-  })();
-  try {
-    await referenceDataRefresh;
-    referenceDataFreshUntil = Date.now() + 5 * 60_000;
-  } finally {
-    referenceDataRefresh = null;
-  }
-}
 
 function auditStatement(
   d1: D1Database,
@@ -136,16 +108,26 @@ function apiError(error: unknown) {
   return Response.json({ ok: false, error: message }, { status: conflict ? 409 : missing ? 404 : 400 });
 }
 
-async function readResearchState() {
+type ResearchReadOptions = { view: ResearchReadView; companyId?: string | null };
+
+async function readResearchState(options: ResearchReadOptions) {
   const db = getDb();
+  const sections = researchReadSections(options.view);
+  const scopedCompanyId = options.view === "market" ? MARKET_HUB_COMPANY_ID : options.companyId?.trim() || null;
+  const documentWhere = scopedCompanyId
+    ? and(isNull(researchDocuments.deletedAt), eq(researchDocuments.companyId, scopedCompanyId))
+    : isNull(researchDocuments.deletedAt);
+  const claimWhere = scopedCompanyId
+    ? and(isNull(researchClaims.deletedAt), eq(researchClaims.companyId, scopedCompanyId))
+    : isNull(researchClaims.deletedAt);
   const { rawText: omittedRawText, ...documentListColumns } = getTableColumns(researchDocuments);
   void omittedRawText;
-  const [companies, sources, feedSubscriptions, fetchRuns, rawDocuments, documentEngagements, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, rawReviewTasks, monitoringCheckpoints, inboxItems, notes, auditLogs, aiProcessingRecords] = await Promise.all([
+  const [companies, sources, rawFeedSubscriptions, fetchRuns, rawDocuments, rawDocumentEngagements, claims, rawClaimSources, rawClaimRelations, rawScenarios, rawScenarioEvidence, catalysts, risks, rawMonitoringCheckpoints, inboxItems, inboxCountRows, rawNotes, rawAuditLogs, rawAiProcessingRecords] = await Promise.all([
     db.select().from(researchCompanies).where(isNull(researchCompanies.archivedAt)).orderBy(desc(researchCompanies.updatedAt)),
     db.select().from(researchSources).where(isNull(researchSources.deletedAt)).orderBy(researchSources.credibilityLevel, researchSources.name),
-    db.select().from(researchFeedSubscriptions).where(isNull(researchFeedSubscriptions.deletedAt)).orderBy(desc(researchFeedSubscriptions.updatedAt)),
-    db.select().from(researchFetchRuns).orderBy(desc(researchFetchRuns.startedAt)).limit(100),
-    db.select({
+    sections.has("feeds") ? db.select().from(researchFeedSubscriptions).where(isNull(researchFeedSubscriptions.deletedAt)).orderBy(desc(researchFeedSubscriptions.updatedAt)) : Promise.resolve([]),
+    db.select().from(researchFetchRuns).orderBy(desc(researchFetchRuns.startedAt)).limit(options.view === "sources" || options.view === "dashboard" ? 30 : 1),
+    sections.has("documents") ? db.select({
       ...documentListColumns,
       // Full text is loaded by the document detail endpoint. The list only needs a
       // short financial excerpt for the earnings overview, avoiding a multi-MB
@@ -159,23 +141,39 @@ async function readResearchState() {
         else null
       end`,
       rawTextLength: sql<number>`length(${researchDocuments.rawText})`,
-    }).from(researchDocuments).where(isNull(researchDocuments.deletedAt)).orderBy(desc(researchDocuments.importedAt)).limit(500),
-    db.select().from(researchDocumentEngagements).orderBy(desc(researchDocumentEngagements.updatedAt)),
-    db.select().from(researchClaims).where(isNull(researchClaims.deletedAt)).orderBy(desc(researchClaims.updatedAt)).limit(1_000),
-    db.select().from(researchClaimSources).where(isNull(researchClaimSources.deletedAt)).orderBy(researchClaimSources.discoveredAt),
-    db.select().from(researchClaimRelations).where(isNull(researchClaimRelations.deletedAt)).orderBy(desc(researchClaimRelations.updatedAt)),
-    db.select().from(researchScenarios).where(isNull(researchScenarios.deletedAt)).orderBy(researchScenarios.companyId, researchScenarios.scenarioType),
-    db.select().from(researchScenarioEvidence).where(isNull(researchScenarioEvidence.deletedAt)).orderBy(desc(researchScenarioEvidence.updatedAt)),
-    db.select().from(researchCatalysts).where(isNull(researchCatalysts.deletedAt)).orderBy(researchCatalysts.expectedDate),
-    db.select().from(researchRisks).where(isNull(researchRisks.deletedAt)).orderBy(desc(researchRisks.updatedAt)),
-    db.select().from(researchReviewTasks).where(isNull(researchReviewTasks.deletedAt)).orderBy(desc(researchReviewTasks.priorityScore), researchReviewTasks.createdAt),
-    db.select().from(researchMonitoringCheckpoints).orderBy(desc(researchMonitoringCheckpoints.updatedAt)),
-    db.select().from(researchInboxItems).orderBy(
-      sql`case ${researchInboxItems.severity} when 'CRITICAL' then 4 when 'HIGH' then 3 when 'MEDIUM' then 2 else 1 end desc`,
-      desc(researchInboxItems.eventAt),
-    ).limit(300),
-    db.select().from(researchNotes).where(isNull(researchNotes.deletedAt)).orderBy(desc(researchNotes.createdAt)),
+    }).from(researchDocuments).where(documentWhere).orderBy(desc(researchDocuments.importedAt)).limit(researchDocumentLimit(options.view)) : Promise.resolve([]),
+    sections.has("engagements") ? db.select().from(researchDocumentEngagements).orderBy(desc(researchDocumentEngagements.updatedAt)) : Promise.resolve([]),
+    sections.has("claims") ? db.select().from(researchClaims).where(claimWhere).orderBy(desc(researchClaims.updatedAt)).limit(researchClaimLimit(options.view)) : Promise.resolve([]),
+    sections.has("claimSources") ? db.select().from(researchClaimSources).where(isNull(researchClaimSources.deletedAt)).orderBy(researchClaimSources.discoveredAt) : Promise.resolve([]),
+    sections.has("claimRelations") ? db.select().from(researchClaimRelations).where(isNull(researchClaimRelations.deletedAt)).orderBy(desc(researchClaimRelations.updatedAt)) : Promise.resolve([]),
+    sections.has("scenarios") ? db.select().from(researchScenarios).where(scopedCompanyId
+      ? and(isNull(researchScenarios.deletedAt), eq(researchScenarios.companyId, scopedCompanyId))
+      : isNull(researchScenarios.deletedAt)).orderBy(researchScenarios.companyId, researchScenarios.scenarioType) : Promise.resolve([]),
+    sections.has("scenarioEvidence") ? db.select().from(researchScenarioEvidence).where(isNull(researchScenarioEvidence.deletedAt)).orderBy(desc(researchScenarioEvidence.updatedAt)) : Promise.resolve([]),
+    sections.has("catalysts") ? db.select().from(researchCatalysts).where(scopedCompanyId
+      ? and(isNull(researchCatalysts.deletedAt), eq(researchCatalysts.companyId, scopedCompanyId))
+      : isNull(researchCatalysts.deletedAt)).orderBy(researchCatalysts.expectedDate) : Promise.resolve([]),
+    sections.has("risks") ? db.select().from(researchRisks).where(scopedCompanyId
+      ? and(isNull(researchRisks.deletedAt), eq(researchRisks.companyId, scopedCompanyId))
+      : isNull(researchRisks.deletedAt)).orderBy(desc(researchRisks.updatedAt)) : Promise.resolve([]),
+    sections.has("checkpoints") ? db.select().from(researchMonitoringCheckpoints).where(scopedCompanyId
+      ? eq(researchMonitoringCheckpoints.companyId, scopedCompanyId)
+      : sql`1=1`).orderBy(desc(researchMonitoringCheckpoints.updatedAt)) : Promise.resolve([]),
+    options.view === "inbox" || options.view === "dashboard"
+      ? db.select().from(researchInboxItems).orderBy(
+        sql`case ${researchInboxItems.severity} when 'CRITICAL' then 4 when 'HIGH' then 3 when 'MEDIUM' then 2 else 1 end desc`,
+        desc(researchInboxItems.eventAt),
+      ).limit(300)
+      : Promise.resolve([]),
     db.select({
+      unread: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' then 1 else 0 end)`,
+      critical: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and ${researchInboxItems.severity} = 'CRITICAL' then 1 else 0 end)`,
+      requiresAction: sql<number>`sum(case when ${researchInboxItems.status} = 'UNREAD' and ${researchInboxItems.requiresAction} = 1 then 1 else 0 end)`,
+    }).from(researchInboxItems),
+    sections.has("notes") ? db.select().from(researchNotes).where(scopedCompanyId
+      ? and(isNull(researchNotes.deletedAt), eq(researchNotes.companyId, scopedCompanyId))
+      : isNull(researchNotes.deletedAt)).orderBy(desc(researchNotes.createdAt)) : Promise.resolve([]),
+    sections.has("auditLogs") ? db.select({
       id: researchAuditLogs.id,
       entityType: researchAuditLogs.entityType,
       entityId: researchAuditLogs.entityId,
@@ -185,8 +183,8 @@ async function readResearchState() {
       actorType: researchAuditLogs.actorType,
       actorLabel: researchAuditLogs.actorLabel,
       createdAt: researchAuditLogs.createdAt,
-    }).from(researchAuditLogs).orderBy(desc(researchAuditLogs.createdAt)).limit(300),
-    db.select({
+    }).from(researchAuditLogs).orderBy(desc(researchAuditLogs.createdAt)).limit(300) : Promise.resolve([]),
+    sections.has("aiRecords") ? db.select({
       id: researchAiProcessingRecords.id,
       documentId: researchAiProcessingRecords.documentId,
       taskType: researchAiProcessingRecords.taskType,
@@ -204,31 +202,35 @@ async function readResearchState() {
       errorMessage: researchAiProcessingRecords.errorMessage,
       generatedAt: researchAiProcessingRecords.generatedAt,
       createdAt: researchAiProcessingRecords.createdAt,
-    }).from(researchAiProcessingRecords).orderBy(desc(researchAiProcessingRecords.createdAt)).limit(200),
+    }).from(researchAiProcessingRecords).orderBy(desc(researchAiProcessingRecords.createdAt)).limit(200) : Promise.resolve([]),
   ]);
 
   const documents = rawDocuments;
+  const documentIds = new Set(documents.map((document) => document.id));
+  const claimIds = new Set(claims.map((claim) => claim.id));
+  const scenarios = rawScenarios;
+  const scenarioIds = new Set(scenarios.map((scenario) => scenario.id));
+  const feedSubscriptions = scopedCompanyId ? rawFeedSubscriptions.filter((item) => item.companyId === scopedCompanyId) : rawFeedSubscriptions;
+  const documentEngagements = rawDocumentEngagements.filter((item) => documentIds.has(item.documentId));
+  const claimSources = rawClaimSources.filter((item) => claimIds.has(item.claimId) && documentIds.has(item.documentId));
+  const claimRelations = rawClaimRelations.filter((item) => claimIds.has(item.sourceClaimId) && claimIds.has(item.targetClaimId));
+  const scenarioEvidence = rawScenarioEvidence.filter((item) => scenarioIds.has(item.scenarioId) && claimIds.has(item.claimId));
+  const monitoringCheckpoints = rawMonitoringCheckpoints;
+  const notes = rawNotes;
+  const auditLogs = rawAuditLogs;
+  const aiProcessingRecords = rawAiProcessingRecords.filter((item) => !item.documentId || documentIds.has(item.documentId));
+  const inboxSummary = {
+    unread: Number(inboxCountRows[0]?.unread ?? 0),
+    critical: Number(inboxCountRows[0]?.critical ?? 0),
+    requiresAction: Number(inboxCountRows[0]?.requiresAction ?? 0),
+  };
   // Translation bodies can be very large and are fetched with the activity detail
   // only when the user opens a document.
   const documentTranslations: never[] = [];
   const visibleCompanies = companies.filter((company) => company.id !== MARKET_HUB_COMPANY_ID);
-  const sourceById = new Map(sources.map((source) => [source.id, source]));
-  const favoriteDocumentIds = new Set(documentEngagements.filter((item) => item.isFavorite).map((item) => item.documentId));
-  const currentDocumentIds = new Set(curateCurrentResearchDocuments(rawDocuments.map((document) => ({
-    ...document,
-    sourceLevel: document.sourceLevelSnapshot ?? sourceById.get(document.sourceId)?.credibilityLevel ?? "C",
-    isFavorite: favoriteDocumentIds.has(document.id),
-  }))).map((item) => item.document.id));
-  const actionableReviewTaskRows = selectActionableReviewTasks(rawReviewTasks, currentDocumentIds);
-  const reviewTasks = actionableReviewTaskRows.map((task) => {
-    const { suggestion, evidenceSnapshot, sourceLevelSnapshot, ...listTask } = task;
-    return {
-      ...listTask,
-      aiSuggestion: parsedJson(suggestion),
-      evidence: evidenceSnapshot,
-      sourceLevel: sourceLevelSnapshot,
-    };
-  });
+  // The standalone review queue was retired. AI material is published as
+  // research content and can be deleted in context instead of blocking reads.
+  const reviewTasks: never[] = [];
   const companyById = new Map(companies.map((company) => [company.id, company]));
   const formalClaims = claims.filter(isFormalResearchClaim);
   const end = new Date();
@@ -272,10 +274,10 @@ async function readResearchState() {
     generatedAt: end.toISOString(), windowStart: windowStart.toISOString(),
     metrics: {
       companies: visibleCompanies.length, documents: rawDocuments.length, claims: formalClaims.length,
-      pendingReviews: actionableReviewTaskRows.length,
-      unreadResearchChanges: inboxItems.filter((item) => item.status === "UNREAD").length,
-      criticalResearchChanges: inboxItems.filter((item) => item.status === "UNREAD" && item.severity === "CRITICAL").length,
-      researchActionsRequired: inboxItems.filter((item) => item.status === "UNREAD" && item.requiresAction).length,
+      pendingReviews: 0,
+      unreadResearchChanges: inboxSummary.unread,
+      criticalResearchChanges: inboxSummary.critical,
+      researchActionsRequired: inboxSummary.requiresAction,
       upcomingCatalysts: catalysts.filter((item) => item.status === "UPCOMING" && item.expectedDate && new Date(item.expectedDate) <= upcomingLimit).length,
       failedFetchRuns: fetchRuns.filter((run) => ["FAILED", "RATE_LIMITED"].includes(run.status)).length,
     },
@@ -295,17 +297,47 @@ async function readResearchState() {
     })),
   };
 
-  const marketSummary = await readLatestMarketStatus();
-  return { companies: visibleCompanies, sources, feedSubscriptions, fetchRuns, documents, documentEngagements, documentTranslations, claims, claimSources, claimRelations, scenarios, scenarioEvidence, catalysts, risks, reviewTasks, monitoringCheckpoints, inboxItems, notes, auditLogs, aiProcessingRecords, dashboard, dailyBrief: dailyBriefPayload, marketSummary };
+  const marketSummary = sections.has("marketSummary") ? await readLatestMarketStatus() : null;
+  return {
+    companies: visibleCompanies,
+    sources,
+    feedSubscriptions,
+    fetchRuns,
+    documents,
+    documentEngagements,
+    documentTranslations,
+    claims,
+    claimSources,
+    claimRelations,
+    scenarios,
+    scenarioEvidence,
+    catalysts,
+    risks,
+    reviewTasks,
+    monitoringCheckpoints,
+    inboxItems,
+    inboxSummary,
+    notes,
+    auditLogs,
+    aiProcessingRecords,
+    dashboard: options.view === "dashboard" ? dashboard : null,
+    dailyBrief: options.view === "dashboard" ? dailyBriefPayload : null,
+    marketSummary,
+  };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await ensureResearchDatabase();
-    await ensureResearchReferenceData();
-    await publishPendingAiResearch(getD1());
-    await refreshResearchInbox(getD1());
-    return Response.json(await readResearchState());
+    const url = new URL(request.url);
+    const view = parseResearchReadView(url.searchParams.get("view"));
+    const companyId = url.searchParams.get("companyId");
+    return Response.json(await readResearchState({ view, companyId }), {
+      headers: {
+        "Cache-Control": "private, max-age=15, stale-while-revalidate=45",
+        Vary: "Cookie",
+      },
+    });
   } catch (error) {
     return apiError(error);
   }
@@ -719,7 +751,6 @@ export async function POST(request: Request) {
           .bind(`research-cik-${companyId}`, companyId, "CIK", profile.cik, now, now));
       }
       await d1.batch(subscriptionStatements);
-      referenceDataFreshUntil = 0;
       const [secSync, irSync, mediaSync] = await Promise.allSettled([
         runResearchSync({ provider: "SEC", companyId }, { secUserAgent, maxDocuments: 6 }),
         runResearchSync({ provider: "IR", companyId }, { secUserAgent, irUserAgent: secUserAgent, maxDocuments: 12 }),
@@ -765,7 +796,6 @@ export async function POST(request: Request) {
           VALUES (?,?,NULL,NULL,NULL,'ACTIVE',?,?)`).bind(companyId, now, now, now),
         auditStatement(d1, "Company", companyId, "CREATED", null, { ...company, currentThesis: nullable(input.currentThesis) }),
       ]);
-      referenceDataFreshUntil = 0;
       return ok({ id: companyId, ticker: input.ticker, companyName: input.companyName }, 201);
     }
 

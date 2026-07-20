@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, FormEvent, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, FormEvent, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import Decimal from "decimal.js";
 import {
@@ -152,6 +152,8 @@ async function api(path: string, options?: RequestInit) {
   return result;
 }
 
+const tradingStateCache = new Map<string, { state: AppState; updatedAt: number }>();
+
 function filterState(state: AppState, accountMode: AccountMode): AppState {
   const trades = state.trades.filter((trade) => trade.accountMode === accountMode);
   const tradeIds = new Set(trades.map((trade) => trade.id));
@@ -175,8 +177,9 @@ function filterState(state: AppState, accountMode: AccountMode): AppState {
 
 export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) {
   const activeView: View = view === "plans" ? "dashboard" : view;
-  const [state, setState] = useState<AppState | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCacheKey = `${activeView}:live:${tradeId || ""}`;
+  const [state, setState] = useState<AppState | null>(() => tradingStateCache.get(initialCacheKey)?.state ?? null);
+  const [loading, setLoading] = useState(() => !tradingStateCache.has(initialCacheKey));
   const [notice, setNotice] = useState<Notice>(null);
   const [locale, setLocale] = useState<Locale>("zh");
   const [mobileNav, setMobileNav] = useState(false);
@@ -186,12 +189,23 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const [ibkr, setIbkr] = useState<IntegrationStatus>({ configured: false });
   const [ai, setAi] = useState<IntegrationStatus>({ configured: false });
 
-  const reload = async ({ blocking = false }: { blocking?: boolean } = {}) => {
-    if (blocking) setLoading(true);
-    try { setState(await api("/api/state") as unknown as AppState); }
+  const reload = useCallback(async ({ blocking = false, fresh = true }: { blocking?: boolean; fresh?: boolean } = {}) => {
+    const cacheKey = `${activeView}:${accountMode}:${tradeId || ""}`;
+    const cached = tradingStateCache.get(cacheKey);
+    if (cached) {
+      setState(cached.state);
+      if (blocking) setLoading(false);
+    } else if (blocking) setLoading(true);
+    try {
+      const params = new URLSearchParams({ view: activeView, accountMode });
+      if (tradeId) params.set("tradeId", tradeId);
+      const nextState = await api(`/api/state?${params.toString()}`, fresh ? { cache: "no-cache" } : undefined) as unknown as AppState;
+      tradingStateCache.set(cacheKey, { state: nextState, updatedAt: Date.now() });
+      setState(nextState);
+    }
     catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "读取失败" }); }
     finally { if (blocking) setLoading(false); }
-  };
+  }, [accountMode, activeView, tradeId]);
   const loadIntegrations = async () => {
     const [ibkrStatus, aiStatus] = await Promise.all([api("/api/sync/ibkr"), api("/api/ai/record")]);
     setIbkr(ibkrStatus as unknown as IntegrationStatus);
@@ -200,15 +214,15 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   useEffect(() => {
     // Initial data hydration is intentionally started once on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void reload({ blocking: true }); void loadIntegrations();
-  }, []);
+    void reload({ blocking: true, fresh: false }); void loadIntegrations();
+  }, [reload]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       void loadIntegrations();
       if (ibkr.gatewayConnected && ibkr.gatewayAccountMode === accountMode) void reload();
     }, 5_000);
     return () => window.clearInterval(timer);
-  }, [accountMode, ibkr.gatewayAccountMode, ibkr.gatewayConnected]);
+  }, [accountMode, ibkr.gatewayAccountMode, ibkr.gatewayConnected, reload]);
   useEffect(() => {
     const savedMode = localStorage.getItem("trade-record-account-mode");
     // Browser-only preferences are restored after hydration so the server and
@@ -235,8 +249,12 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
 
   const mutate = async (action: string, data: unknown, message: string) => {
     try {
-      const result = await api("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data, accountMode }) });
-      if (result.state) setState(result.state as unknown as AppState);
+      const result = await api("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data, accountMode, view: activeView, tradeId }) });
+      if (result.state) {
+        const nextState = result.state as unknown as AppState;
+        tradingStateCache.set(`${activeView}:${accountMode}:${tradeId || ""}`, { state: nextState, updatedAt: Date.now() });
+        setState(nextState);
+      }
       setNotice({ type: "success", message });
       return result;
     } catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "操作失败" }); throw error; }

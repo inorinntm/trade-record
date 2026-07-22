@@ -51,4 +51,16 @@ describe("IBKR live bridge normalization", () => {
   it("rejects incomplete execution payloads", () => {
     expect(() => ibkrLiveSnapshotSchema.parse({ accountMode: "paper", connectedAt: new Date().toISOString(), capturedAt: new Date().toISOString(), executions: [{ execId: "x" }], positions: [], accountValues: [] })).toThrow();
   });
+
+  it("retains explicit Gateway quote provenance", () => {
+    const capturedAt = new Date().toISOString();
+    const result = ibkrLiveSnapshotSchema.parse({
+      accountMode: "live", connectedAt: capturedAt, capturedAt, executions: [], accountValues: [],
+      positions: [{
+        accountId: "U123", ticker: "NVDA", name: "NVIDIA", securityType: "STK", currency: "USD",
+        position: 1, marketPrice: 175.25, priceSource: "ibkr-gateway-realtime-last", marketDataType: 1, marketPriceAt: capturedAt,
+      }],
+    });
+    expect(result.positions[0]).toMatchObject({ priceSource: "ibkr-gateway-realtime-last", marketDataType: 1, marketPriceAt: capturedAt });
+  });
 });

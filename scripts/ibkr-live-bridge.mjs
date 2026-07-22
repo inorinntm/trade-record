@@ -39,10 +39,14 @@ const executions = new Map();
 const commissions = new Map();
 const positions = new Map();
 const accountValues = new Map();
+const quotes = new Map();
+const marketDataRequests = new Map();
+const marketDataRequestIds = new Map();
 let ib = null;
 let connected = false;
 let connectedAt = new Date().toISOString();
 let requestId = 8100;
+let marketDataRequestId = 25_000;
 let dirty = true;
 let sending = false;
 let reconnectTimer = null;
@@ -64,6 +68,9 @@ function resetSnapshotState() {
   commissions.clear();
   positions.clear();
   accountValues.clear();
+  quotes.clear();
+  marketDataRequests.clear();
+  marketDataRequestIds.clear();
   connectedAt = new Date().toISOString();
   dirty = true;
 }
@@ -155,6 +162,61 @@ function positionPayload(contract, position, averageCost, current = {}) {
   };
 }
 
+function marketDataMode(value) {
+  if (value === 1) return "realtime";
+  if (value === 2) return "frozen";
+  if (value === 3) return "delayed";
+  if (value === 4) return "delayed-frozen";
+  return "unknown";
+}
+
+function applyBestQuote(key) {
+  const quote = quotes.get(key);
+  const current = positions.get(key);
+  if (!quote || !current) return;
+  const midpoint = Number.isFinite(quote.bid) && Number.isFinite(quote.ask) && quote.bid > 0 && quote.ask >= quote.bid
+    ? (quote.bid + quote.ask) / 2
+    : undefined;
+  const candidates = [
+    [quote.last, "last"], [midpoint, "midpoint"], [quote.mark, "mark"],
+    [quote.bid, "bid"], [quote.ask, "ask"], [quote.close, "close"],
+  ];
+  const selected = candidates.find(([value]) => Number.isFinite(value) && value > 0);
+  if (!selected) return;
+  const [marketPrice, kind] = selected;
+  positions.set(key, {
+    ...current,
+    marketPrice,
+    priceSource: `ibkr-gateway-${marketDataMode(quote.marketDataType)}-${kind}`,
+    marketDataType: quote.marketDataType,
+    marketPriceAt: new Date().toISOString(),
+  });
+  dirty = true;
+}
+
+function requestPositionMarketData(client, contract, position) {
+  const key = instrumentKey(contract);
+  const existingRequestId = marketDataRequestIds.get(key);
+  if (!Number.isFinite(Number(position)) || Number(position) === 0) {
+    if (existingRequestId !== undefined) {
+      try { client.cancelMktData(existingRequestId); } catch { /* subscription already ended */ }
+      marketDataRequestIds.delete(key);
+      marketDataRequests.delete(existingRequestId);
+      quotes.delete(key);
+    }
+    return;
+  }
+  if (existingRequestId !== undefined) return;
+  const reqId = marketDataRequestId++;
+  marketDataRequestIds.set(key, reqId);
+  marketDataRequests.set(reqId, key);
+  quotes.set(key, { marketDataType: 3 });
+  // Delayed mode is the safe fallback. IB automatically returns type 1 when
+  // the account has a real-time entitlement for this contract.
+  client.reqMarketDataType(3);
+  client.reqMktData(reqId, contract, "221", false, false);
+}
+
 function requestReadOnlyData() {
   if (!ib?.isConnected) return;
   ib.reqPositions();
@@ -198,6 +260,7 @@ function attach(client) {
     const payload = positionPayload(contract, position, averageCost, positions.get(key));
     if (!payload) return;
     positions.set(key, { ...payload, accountId: String(accountId) });
+    requestPositionMarketData(client, contract, position);
     dirty = true;
   });
   client.on(EventName.positionEnd, () => { dirty = true; });
@@ -205,15 +268,43 @@ function attach(client) {
     const key = instrumentKey(contract);
     const payload = positionPayload(contract, position, averageCost, positions.get(key));
     if (!payload) return;
+    const portfolioPrice = Number.isFinite(Number(marketPrice)) && Number(marketPrice) > 0 ? Number(marketPrice) : undefined;
+    const quoted = typeof payload.priceSource === "string" && payload.priceSource.startsWith("ibkr-gateway-") && !payload.priceSource.includes("portfolio");
     positions.set(key, {
       ...payload,
       accountId: String(accountId || payload.accountId),
-      marketPrice: Number.isFinite(Number(marketPrice)) ? Number(marketPrice) : undefined,
+      marketPrice: quoted ? payload.marketPrice : portfolioPrice,
+      priceSource: quoted ? payload.priceSource : portfolioPrice ? "ibkr-gateway-portfolio" : payload.priceSource,
+      marketPriceAt: quoted ? payload.marketPriceAt : portfolioPrice ? new Date().toISOString() : payload.marketPriceAt,
       marketValue: Number.isFinite(Number(marketValue)) ? Number(marketValue) : undefined,
       unrealizedPnl: Number.isFinite(Number(unrealizedPnl)) ? Number(unrealizedPnl) : undefined,
       realizedPnl: Number.isFinite(Number(realizedPnl)) ? Number(realizedPnl) : undefined,
     });
+    requestPositionMarketData(client, contract, position);
     dirty = true;
+  });
+  client.on(EventName.marketDataType, (reqId, marketDataType) => {
+    const key = marketDataRequests.get(Number(reqId));
+    if (!key) return;
+    const quote = quotes.get(key) || {};
+    quotes.set(key, { ...quote, marketDataType: Number(marketDataType) });
+    applyBestQuote(key);
+  });
+  client.on(EventName.tickPrice, (reqId, field, value) => {
+    const key = marketDataRequests.get(Number(reqId));
+    const price = Number(value);
+    if (!key || !Number.isFinite(price) || price <= 0) return;
+    const quote = { ...(quotes.get(key) || { marketDataType: 3 }) };
+    const tickType = Number(field);
+    if (tickType === 1 || tickType === 66) quote.bid = price;
+    else if (tickType === 2 || tickType === 67) quote.ask = price;
+    else if (tickType === 4 || tickType === 68) quote.last = price;
+    else if (tickType === 9 || tickType === 75) quote.close = price;
+    else if (tickType === 37) quote.mark = price;
+    else return;
+    if (tickType >= 66 && tickType <= 76 && quote.marketDataType === 1) quote.marketDataType = 3;
+    quotes.set(key, quote);
+    applyBestQuote(key);
   });
   client.on(EventName.updateAccountValue, (tag, value, currency, accountId) => {
     accountValues.set(`${accountId}:${tag}:${currency}`, { accountId: String(accountId), tag: String(tag), value: String(value), currency: String(currency || "") });

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -93,6 +93,21 @@ import {
 
 type Notice = { tone: "success" | "error"; message: string } | null;
 type ResearchLocale = "zh" | "en";
+type ResearchRoute = { view: ResearchView; companyId?: string };
+
+function researchRouteFromPath(pathname: string): ResearchRoute | null {
+  const normalizedPath = pathname.length > 1 ? pathname.replace(/\/$/, "") : pathname;
+  const routes: Record<string, ResearchView> = {
+    "/research": "dashboard", "/research/inbox": "inbox", "/research/market": "market",
+    "/research/companies": "companies", "/research/documents": "documents", "/research/claims": "claims",
+    "/research/sources": "sources", "/research/search": "search",
+  };
+  if (routes[normalizedPath]) return { view: routes[normalizedPath] };
+  const financialsMatch = normalizedPath.match(/^\/research\/companies\/([^/]+)\/financials$/);
+  if (financialsMatch) return { view: "financials", companyId: decodeURIComponent(financialsMatch[1]) };
+  const companyMatch = normalizedPath.match(/^\/research\/companies\/([^/]+)$/);
+  return companyMatch ? { view: "company", companyId: decodeURIComponent(companyMatch[1]) } : null;
+}
 const ResearchLocaleContext = createContext<ResearchLocale>("zh");
 const useResearchLocale = () => useContext(ResearchLocaleContext);
 const rcopy = (locale: ResearchLocale, zh: string, en: string) => locale === "en" ? en : zh;
@@ -200,7 +215,10 @@ function cleanLivePayload(payload: ResearchPayload): { data: ResearchPayload; hi
   }};
 }
 
-export function ResearchApp({ view, companyId }: { view: ResearchView; companyId?: string }) {
+export function ResearchApp({ view: initialView, companyId: initialCompanyId }: { view: ResearchView; companyId?: string }) {
+  const [route, setRoute] = useState<ResearchRoute>(() => ({ view: initialView, companyId: initialCompanyId }));
+  const view = route.view;
+  const companyId = route.companyId;
   const cacheKey = `${view}:${companyId ?? ""}`;
   const cachedPayload = researchPayloadCache.get(cacheKey)?.payload;
   const [rawData, setRawData] = useState<ResearchPayload>(() => cachedPayload ?? emptyResearchPayload);
@@ -259,6 +277,31 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
   }, []);
   useEffect(() => { document.documentElement.lang = locale === "en" ? "en" : "zh-CN"; }, [locale]);
 
+  useEffect(() => {
+    const restoreRoute = () => {
+      const next = researchRouteFromPath(window.location.pathname);
+      if (next) setRoute(next);
+    };
+    window.addEventListener("popstate", restoreRoute);
+    return () => window.removeEventListener("popstate", restoreRoute);
+  }, []);
+
+  const handleInternalNavigation = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = (event.target as HTMLElement).closest<HTMLAnchorElement>("a[href]");
+    if (!link || link.target && link.target !== "_self" || link.hasAttribute("download")) return;
+    const destination = new URL(link.href, window.location.href);
+    if (destination.origin !== window.location.origin) return;
+    const next = researchRouteFromPath(destination.pathname);
+    if (!next) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.history.pushState({}, "", `${destination.pathname}${destination.search}${destination.hash}`);
+    setRoute(next);
+    setMobileNav(false);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, []);
+
   const { data, hiddenDemo } = useMemo(() => cleanLivePayload(rawData), [rawData]);
   const latestRun = useMemo(() => [...data.fetchRuns].sort((a, b) => String(b.completedAt || b.startedAt || "").localeCompare(String(a.completedAt || a.startedAt || "")))[0], [data.fetchRuns]);
   const latestDocument = useMemo(() => [...data.documents].sort((a, b) => String(b.importedAt || b.createdAt || "").localeCompare(String(a.importedAt || a.createdAt || "")))[0], [data.documents]);
@@ -309,7 +352,7 @@ export function ResearchApp({ view, companyId }: { view: ResearchView; companyId
 
   const changeLocale = (next: ResearchLocale) => { setLocale(next); localStorage.setItem("trade-record-locale", next); };
 
-  return <ResearchLocaleContext.Provider value={locale}><div className="research-shell">
+  return <ResearchLocaleContext.Provider value={locale}><div className="research-shell" onClickCapture={handleInternalNavigation}>
     <aside className={`research-sidebar ${sidebarCollapsed ? "research-sidebar-compact" : ""} ${mobileNav ? "research-sidebar-open" : ""}`}>
       <div className="research-brand"><Link className="research-brand-mark" href="/" title={rcopy(locale, "切换到 Trade Record", "Open Trade Record")} aria-label={rcopy(locale, "切换到 Trade Record", "Open Trade Record")}><ArrowLeft size={18}/></Link><Link className="research-brand-copy" href="/research"><b>Research Flow</b><small>{rcopy(locale, "研究信息流", "Research intelligence")}</small></Link></div>
       <button className="research-sidebar-collapse" onClick={toggleSidebar} aria-label={rcopy(locale, sidebarCollapsed ? "展开导航" : "收起导航", sidebarCollapsed ? "Expand navigation" : "Collapse navigation")} title={rcopy(locale, sidebarCollapsed ? "展开导航" : "收起导航", sidebarCollapsed ? "Expand navigation" : "Collapse navigation")}>{sidebarCollapsed ? <PanelLeftOpen size={15}/> : <PanelLeftClose size={15}/>}</button>

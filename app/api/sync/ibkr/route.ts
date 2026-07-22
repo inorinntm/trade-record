@@ -40,7 +40,7 @@ export async function GET() {
     gatewaySelectedMode,
     gatewayLastSeenAt,
     gatewayReadOnly: true,
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {

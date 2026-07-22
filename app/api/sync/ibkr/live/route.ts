@@ -41,12 +41,14 @@ export async function GET(request: Request) {
   const lastSeenAt = latest?.completed_at || null;
   const accountMode = setting?.gateway_account_mode === "paper" ? "paper" : "live";
   const recognized = await d1.prepare(`SELECT t.ticker,
-    SUM(CASE WHEN e.side='BUY' THEN CAST(e.quantity AS REAL) ELSE -CAST(e.quantity AS REAL) END) AS quantity
+    SUM(CASE WHEN e.side='BUY' THEN CAST(e.quantity AS REAL) ELSE -CAST(e.quantity AS REAL) END) AS quantity,
+    p.price,p.source,p.marked_at AS markedAt
     FROM executions e JOIN trades t ON t.id=e.trade_id
+    LEFT JOIN price_marks p ON p.ticker=t.ticker
     WHERE t.account_mode=? AND e.account_mode=?
-    GROUP BY t.ticker
+    GROUP BY t.ticker,p.price,p.source,p.marked_at
     HAVING ABS(SUM(CASE WHEN e.side='BUY' THEN CAST(e.quantity AS REAL) ELSE -CAST(e.quantity AS REAL) END)) > 0.00000001
-    ORDER BY t.ticker`).bind(accountMode, accountMode).all<{ ticker: string; quantity: number }>();
+    ORDER BY t.ticker`).bind(accountMode, accountMode).all<{ ticker: string; quantity: number; price: string | null; source: string | null; markedAt: string | null }>();
   const connected = Boolean(lastSeenAt && latest?.account_mode === accountMode && Date.now() - new Date(lastSeenAt).getTime() < 45_000);
   return Response.json({
     provider: "IB Gateway socket",
@@ -57,9 +59,9 @@ export async function GET(request: Request) {
     connectedAccountMode: latest?.account_mode || null,
     lastSeenAt,
     message: latest?.message || null,
-    recognizedPositions: recognized.results.map((row) => ({ ticker: row.ticker, quantity: String(row.quantity) })),
+    recognizedPositions: recognized.results.map((row) => ({ ticker: row.ticker, quantity: String(row.quantity), price: row.price, priceSource: row.source, priceAt: row.markedAt })),
     readOnly: true,
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PUT(request: Request) {
@@ -220,8 +222,10 @@ export async function POST(request: Request) {
     }
 
     if (position.marketPrice !== undefined && Number.isFinite(position.marketPrice) && position.marketPrice > 0) {
+      const priceSource = position.priceSource || "ibkr-gateway-portfolio";
+      const priceTimestamp = position.marketPriceAt || input.capturedAt;
       statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
-        .bind(ticker, String(position.marketPrice), fxRate, "ibkr-gateway-live", input.capturedAt, now, now));
+        .bind(ticker, String(position.marketPrice), fxRate, priceSource, priceTimestamp, now, now));
       updated++;
     }
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, FormEvent, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, FormEvent, useCallback, useContext, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import Link from "next/link";
 import Decimal from "decimal.js";
 import {
@@ -33,6 +33,18 @@ type IntegrationConfiguration = {
   security?: { encryptedStorageAvailable: boolean; legacyPlaintextStored: boolean };
 };
 type Locale = "zh" | "en";
+type TradingRoute = { view: Exclude<View, "plans">; tradeId?: string };
+
+function tradingRouteFromPath(pathname: string): TradingRoute | null {
+  const normalizedPath = pathname.length > 1 ? pathname.replace(/\/$/, "") : pathname;
+  const routes: Record<string, TradingRoute["view"]> = {
+    "/": "dashboard", "/performance": "performance", "/calendar": "calendar", "/plans": "dashboard",
+    "/reviews": "reviews", "/executions": "executions", "/positions": "positions", "/journal": "journal", "/data": "data",
+  };
+  if (routes[normalizedPath]) return { view: routes[normalizedPath] };
+  const tradeMatch = normalizedPath.match(/^\/trades\/([^/]+)$/);
+  return tradeMatch ? { view: "trade", tradeId: decodeURIComponent(tradeMatch[1]) } : null;
+}
 
 const LocaleContext = createContext<Locale>("zh");
 const useLocale = () => useContext(LocaleContext);
@@ -64,6 +76,20 @@ const d = (value: Decimal.Value | null | undefined) => new Decimal(value ?? 0);
 const money = (value: Decimal.Value | null | undefined, currency = "HKD", digits = 2) => value === null || value === undefined ? "—" : `${currency} ${d(value).toDecimalPlaces(digits).toNumber().toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 const number = (value: Decimal.Value | null | undefined, digits = 4) => value === null || value === undefined ? "—" : d(value).toDecimalPlaces(digits).toString();
 const dateText = (value: string | null | undefined) => value ? new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tokyo" }).format(new Date(value)) : "—";
+function priceMarkLabel(mark: AppState["priceMarks"][number] | undefined, locale: Locale, gatewayConnected = true) {
+  if (!mark) return copy(locale, "价格未同步", "Price not synced");
+  const source = mark.source.toLowerCase();
+  if (source.includes("ibkr-gateway-realtime")) return gatewayConnected
+    ? copy(locale, "Gateway 实时价格", "Gateway real-time price")
+    : copy(locale, "最后实时价格（Gateway 已断开）", "Last real-time price (Gateway disconnected)");
+  if (source.includes("ibkr-gateway-delayed-frozen")) return copy(locale, "Gateway 延迟冻结价格", "Gateway delayed-frozen price");
+  if (source.includes("ibkr-gateway-delayed")) return copy(locale, "Gateway 延迟价格", "Gateway delayed price");
+  if (source.includes("ibkr-gateway-frozen")) return copy(locale, "Gateway 冻结价格", "Gateway frozen price");
+  if (source.includes("ibkr-gateway")) return copy(locale, "IBKR 账户估值价", "IBKR account valuation price");
+  if (source.includes("massive")) return copy(locale, "Massive 最新收盘", "Massive latest close");
+  if (source.includes("manual")) return copy(locale, "手工价格", "Manual price");
+  return copy(locale, "同步价格", "Synced price");
+}
 const holdingDuration = (openedAt: string | null | undefined, closedAt?: string | null) => {
   if (!openedAt) return "—";
   const milliseconds = Math.max(0, new Date(closedAt || Date.now()).getTime() - new Date(openedAt).getTime());
@@ -178,8 +204,10 @@ function filterState(state: AppState, accountMode: AccountMode): AppState {
 }
 
 export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) {
-  const activeView: View = view === "plans" ? "dashboard" : view;
-  const initialCacheKey = `${activeView}:live:${tradeId || ""}`;
+  const [route, setRoute] = useState<TradingRoute>(() => ({ view: view === "plans" ? "dashboard" : view, tradeId }));
+  const activeView = route.view;
+  const activeTradeId = route.tradeId;
+  const initialCacheKey = `${activeView}:live:${activeTradeId || ""}`;
   const [state, setState] = useState<AppState | null>(() => tradingStateCache.get(initialCacheKey)?.state ?? null);
   const [loading, setLoading] = useState(() => !tradingStateCache.has(initialCacheKey));
   const [notice, setNotice] = useState<Notice>(null);
@@ -192,7 +220,7 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const [ai, setAi] = useState<IntegrationStatus>({ configured: false });
 
   const reload = useCallback(async ({ blocking = false, fresh = true }: { blocking?: boolean; fresh?: boolean } = {}) => {
-    const cacheKey = `${activeView}:${accountMode}:${tradeId || ""}`;
+    const cacheKey = `${activeView}:${accountMode}:${activeTradeId || ""}`;
     const cached = tradingStateCache.get(cacheKey);
     if (cached) {
       setState(cached.state);
@@ -200,14 +228,14 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
     } else if (blocking) setLoading(true);
     try {
       const params = new URLSearchParams({ view: activeView, accountMode });
-      if (tradeId) params.set("tradeId", tradeId);
+      if (activeTradeId) params.set("tradeId", activeTradeId);
       const nextState = await api(`/api/state?${params.toString()}`, fresh ? { cache: "no-cache" } : undefined) as unknown as AppState;
       tradingStateCache.set(cacheKey, { state: nextState, updatedAt: Date.now() });
       setState(nextState);
     }
     catch (error) { setNotice({ type: "error", message: error instanceof Error ? error.message : "读取失败" }); }
     finally { if (blocking) setLoading(false); }
-  }, [accountMode, activeView, tradeId]);
+  }, [accountMode, activeView, activeTradeId]);
   const loadIntegrations = async () => {
     const [ibkrStatus, aiStatus] = await Promise.all([api("/api/sync/ibkr"), api("/api/ai/record")]);
     setIbkr(ibkrStatus as unknown as IntegrationStatus);
@@ -250,12 +278,37 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
     document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
   }, [locale]);
 
+  useEffect(() => {
+    const restoreRoute = () => {
+      const next = tradingRouteFromPath(window.location.pathname);
+      if (next) setRoute(next);
+    };
+    window.addEventListener("popstate", restoreRoute);
+    return () => window.removeEventListener("popstate", restoreRoute);
+  }, []);
+
+  const handleInternalNavigation = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = (event.target as HTMLElement).closest<HTMLAnchorElement>("a[href]");
+    if (!link || link.target && link.target !== "_self" || link.hasAttribute("download")) return;
+    const destination = new URL(link.href, window.location.href);
+    if (destination.origin !== window.location.origin) return;
+    const next = tradingRouteFromPath(destination.pathname);
+    if (!next) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.history.pushState({}, "", `${destination.pathname}${destination.search}${destination.hash}`);
+    setRoute(next);
+    setMobileNav(false);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, []);
+
   const mutate = async (action: string, data: unknown, message: string) => {
     try {
-      const result = await api("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data, accountMode, view: activeView, tradeId }) });
+      const result = await api("/api/state", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, data, accountMode, view: activeView, tradeId: activeTradeId }) });
       if (result.state) {
         const nextState = result.state as unknown as AppState;
-        tradingStateCache.set(`${activeView}:${accountMode}:${tradeId || ""}`, { state: nextState, updatedAt: Date.now() });
+        tradingStateCache.set(`${activeView}:${accountMode}:${activeTradeId || ""}`, { state: nextState, updatedAt: Date.now() });
         setState(nextState);
       }
       setNotice({ type: "success", message });
@@ -316,7 +369,7 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
   const configured = gatewaySelected || flexConfigured;
   const activeNav = nav.find(([key]) => key === activeView);
   const title = activeView === "trade" ? copy(locale, "交易详情", "Trade details") : activeNav ? copy(locale, activeNav[1], activeNav[2]) : copy(locale, "总览", "Overview");
-  return <LocaleContext.Provider value={locale}><div className="app-shell">
+  return <LocaleContext.Provider value={locale}><div className="app-shell" onClickCapture={handleInternalNavigation}>
     <aside className={`sidebar ${sidebarCollapsed ? "compact" : ""} ${mobileNav ? "open" : ""}`}>
       <div className="brand"><Link className="brand-mark brand-research-switch" href="/research" title={copy(locale, "切换到研究信息流", "Open Research Feed")} aria-label={copy(locale, "切换到研究信息流", "Open Research Feed")}><LibraryBig size={19}/></Link><Link className="brand-copy" href="/"><strong>Trade Record</strong><small>{copy(locale, "交易日志", "Trading journal")}</small></Link></div>
       <button className="sidebar-collapse desktop-only" onClick={toggleSidebar} aria-label={copy(locale, sidebarCollapsed ? "展开导航" : "收起导航", sidebarCollapsed ? "Expand navigation" : "Collapse navigation")} title={copy(locale, sidebarCollapsed ? "展开导航" : "收起导航", sidebarCollapsed ? "Expand navigation" : "Collapse navigation")}>{sidebarCollapsed ? <PanelLeftOpen size={16}/> : <PanelLeftClose size={16}/>}</button>
@@ -346,14 +399,14 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
         {activeView === "calendar" && <TradingCalendar state={visibleState} accountMode={accountMode}/>} 
         {activeView === "reviews" && <ReviewCenter state={visibleState} ai={ai} mutate={mutate} accountMode={accountMode}/>} 
         {activeView === "executions" && <Transactions state={visibleState} syncing={syncing} sync={sync} mutate={mutate}/>} 
-        {activeView === "positions" && <Positions state={visibleState} mutate={mutate}/>} 
+        {activeView === "positions" && <Positions state={visibleState} mutate={mutate} ibkr={ibkr} accountMode={accountMode}/>}
         {activeView === "journal" && <RecordCenter state={visibleState} accountMode={accountMode}/>}
         {activeView === "data" && <DataSettings
           state={visibleState} allState={state!} ibkr={{ ...ibkr, configured }} ai={ai} mutate={mutate}
           accountMode={accountMode} locale={locale} onLocaleChange={changeLocale}
           onIntegrationsChanged={async () => { await loadIntegrations(); }}/>
         }
-        {activeView === "trade" && <TradeDetail state={visibleState} tradeId={tradeId || ""} mutate={mutate}/>} 
+        {activeView === "trade" && <TradeDetail state={visibleState} tradeId={activeTradeId || ""} mutate={mutate}/>}
       </>}
     </main>
     <TradeAiChat configured={ai.configured} mutate={mutate} accountMode={accountMode}/>
@@ -493,7 +546,7 @@ function Dashboard({ state, ibkr, ai, syncing, sync, accountMode }: { state: App
   return <div className="page-stack workspace-page dashboard-page">
     <section className="dashboard-command-bar">
       <div className="dashboard-command-title"><span>{accountMode.toUpperCase()}</span><div><b>{copy(locale, "账户数据", "Account data")}</b><small>{accountHint}</small></div></div>
-      <div className="connection-row"><Badge ok={ibkr.configured} text="IBKR"/><Badge ok={Boolean(ibkr.marketDataConfigured)} text="Massive"/><Badge ok={ai.configured} text="AI"/></div>
+      <div className="connection-row"><Badge ok={gatewaySelected ? Boolean(ibkr.gatewayConnected && ibkr.gatewayAccountMode === accountMode) : ibkr.configured} text={gatewaySelected ? "Gateway" : "IBKR"}/><Badge ok={Boolean(ibkr.marketDataConfigured)} text="Massive"/><Badge ok={ai.configured} text="AI"/></div>
       <div className="dashboard-command-actions"><Link className="secondary-button" href="/data">{copy(locale, "设置", "Settings")}</Link><button className="primary-button" onClick={() => void sync()} disabled={syncing || !ibkr.configured}>{syncing ? <RefreshCcw className="spin" size={16}/> : <RefreshCcw size={16}/>} {syncing ? copy(locale, "同步中", "Syncing") : gatewaySelected ? flexConfigured ? copy(locale, "同步实时 + 历史", "Sync live + history") : copy(locale, "刷新实时数据", "Refresh live data") : copy(locale, "立即同步", "Sync now")}</button></div>
     </section>
     <div className="section-heading dashboard-heading"><div><h2>{copy(locale, "账户概览", "Portfolio overview")}</h2></div><div className="dashboard-range-controls"><div className="dashboard-range-switch" role="group" aria-label={copy(locale, "总览图表时间范围", "Dashboard range")}>{dashboardChartPeriods.map((item) => <button type="button" key={item.value} className={chartPeriod === item.value ? "active" : ""} onClick={() => setChartPeriod(item.value)}>{locale === "en" ? item.value : item.label}</button>)}</div></div></div>
@@ -509,7 +562,7 @@ function Dashboard({ state, ibkr, ai, syncing, sync, accountMode }: { state: App
       </Panel>
     </section>
     <section className="dashboard-visual-grid dashboard-secondary-row">
-      <MarketPriceChart state={state} period={chartPeriod} asOf={chartAsOf}/>
+      <MarketPriceChart state={state} period={chartPeriod} asOf={chartAsOf} gatewayConnected={Boolean(ibkr.gatewayConnected && ibkr.gatewayAccountMode === accountMode)}/>
       <Panel title={copy(locale, ibkrPerformance ? "盈亏构成" : "交易记录指标", ibkrPerformance ? "P&L composition" : "Trade-record metrics")} subtitle={ibkrPerformance ? `IBKR · ${accountPerformancePeriod}` : copy(locale, "指标口径不同，不应相加", "Different bases; do not add together")} className="pnl-driver-panel">
         <ResponsiveContainer width="100%" height={202}><BarChart data={pnlDrivers} layout="vertical" margin={{ top: 6, right: 18, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" horizontal={false}/><XAxis type="number" domain={pnlDriverDomain} tickFormatter={(value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}/><YAxis dataKey="name" type="category" width={62}/><ReferenceLine x={0} stroke="#73867b"/><Tooltip formatter={(value) => [money(String(value), currency), currency]}/><Bar dataKey="value" radius={[0,5,5,0]} barSize={22}>{pnlDrivers.map((row) => <Cell key={row.name} fill={row.value >= 0 ? "#2f9f76" : "#df6672"}/>) }<LabelList dataKey="value" content={<HorizontalBarValueLabel/>}/></Bar></BarChart></ResponsiveContainer>
         <div className="execution-quality-strip">{ibkrPerformance ? <><span><b>{money(ibkrPerformance.totalPnl, currency)}</b> {copy(locale, "总盈亏", "Net P&L")}</span><span><b>{money(accountCommissions, currency)}</b> {copy(locale, "佣金", "Commission")}</span><span><b>{ibkrPerformance.reportDays}</b> {copy(locale, "报告日", "days")}</span></> : <><span><b>{state.executions.length}</b> {copy(locale, "笔成交", "fills")}</span><span><b>{a.slippageCoverage}</b> VWAP</span><span><b>{a.adverseFillCount}</b> {copy(locale, "笔滑点", "slipped")}</span><span><b>{money(a.cumulativeImprovementHkd, currency)}</b> {copy(locale, "价格改善", "improvement")}</span></>}</div>
@@ -700,7 +753,7 @@ function candleTooltip(ticker: string, locale: Locale, payload: CandlestickDatum
   ];
 }
 
-function MarketPriceChart({ state, period, asOf }: { state: AppState; period: DashboardChartPeriod; asOf: Date }) {
+function MarketPriceChart({ state, period, asOf, gatewayConnected }: { state: AppState; period: DashboardChartPeriod; asOf: Date; gatewayConnected: boolean }) {
   const locale = useLocale();
   const tickers = useMemo(() => [...new Set(analytics(state).positions.filter((item) => !d(item.quantity).isZero()).map((item) => item.trade.ticker))].sort(), [state]);
   const [requestedTicker, setRequestedTicker] = useState(tickers[0] || "");
@@ -710,7 +763,9 @@ function MarketPriceChart({ state, period, asOf }: { state: AppState; period: Da
   const chartBars = bars.map((bar) => ({ ...bar, plotOpen: bar.open, plotHigh: bar.high, plotLow: bar.low, plotClose: bar.close, range: [bar.low, bar.high] as [number, number] }));
   const first = bars[0];
   const latest = bars.at(-1);
-  const change = first && latest ? d(latest.close).minus(first.open) : new Decimal(0);
+  const mark = state.priceMarks.find((item) => item.ticker === ticker);
+  const displayedPrice = mark ? d(mark.price) : latest ? d(latest.close) : null;
+  const change = first && displayedPrice ? displayedPrice.minus(first.open) : new Decimal(0);
   const changePercent = first && !d(first.open).isZero() ? change.div(first.open).mul(100) : new Decimal(0);
   const formatAxis = (value: string) => marketPeriodText(value);
   const periodLabel = locale === "en" ? period : dashboardChartPeriods.find((item) => item.value === period)?.label || period;
@@ -718,11 +773,11 @@ function MarketPriceChart({ state, period, asOf }: { state: AppState; period: Da
     <div className="market-chart-toolbar">
       <div className="ticker-tabs">{tickers.map((item) => <button key={item} className={item === ticker ? "active" : ""} onClick={() => setRequestedTicker(item)}>{item}</button>)}</div>
       <div className="chart-interval-switch" role="group" aria-label={copy(locale, "持仓行情周期", "Price interval")}><button className={interval === "1D" ? "active" : ""} onClick={() => setInterval("1D")}>1D</button><button className={interval === "1W" ? "active" : ""} onClick={() => setInterval("1W")}>1W</button></div>
-      {latest && <div className="market-last"><span>{copy(locale, "最新收盘", "Latest close")}</span><b>{money(latest.close, "USD", 4)}</b><small className={change.gte(0) ? "profit" : "loss"}>{change.gte(0) ? "+" : ""}{number(change, 4)} · {changePercent.gte(0) ? "+" : ""}{number(changePercent, 2)}%</small></div>}
+      {displayedPrice && <div className="market-last"><span>{priceMarkLabel(mark, locale, gatewayConnected)}</span><b>{money(displayedPrice, "USD", 4)}</b><small className={change.gte(0) ? "profit" : "loss"}>{change.gte(0) ? "+" : ""}{number(change, 4)} · {changePercent.gte(0) ? "+" : ""}{number(changePercent, 2)}%</small></div>}
     </div>
     {chartBars.length ? <>
       <ResponsiveContainer width="100%" height={285}><BarChart data={chartBars} margin={{ top: 12, right: 8, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="period" minTickGap={48} tickFormatter={formatAxis}/><YAxis domain={["auto", "auto"]} width={64} tickFormatter={(value) => Number(value).toFixed(2)}/><Tooltip labelFormatter={(value) => marketPeriodText(String(value), true)} formatter={(_value, _name, item) => candleTooltip(ticker, locale, item.payload as CandlestickDatum | undefined)}/><Bar dataKey="range" shape={<CandlestickShape/>} isAnimationActive={false}/></BarChart></ResponsiveContainer>
-      <div className="market-freshness"><span className="status-dot"/>{latest?.period}<small>{dateText(latest?.fetchedAt)}</small></div>
+      <div className="market-freshness"><span className="status-dot"/>{copy(locale, "历史 K 线", "Historical candles")} · {latest?.period}<small>{mark ? `${priceMarkLabel(mark, locale, gatewayConnected)} · ${dateText(mark.markedAt)}` : `${copy(locale, "K 线更新", "Candles updated")} · ${dateText(latest?.fetchedAt)}`}</small></div>
     </> : <div className="market-empty"><Activity/><b>{ticker ? copy(locale, `等待 ${ticker} 行情同步`, `Waiting for ${ticker} market data`) : copy(locale, "当前没有持仓", "No current positions")}</b></div>}
   </Panel>;
 }
@@ -826,7 +881,7 @@ function ManualFill({ state, mutate }: { state: AppState; mutate: Mutate }) {
   return <form className="quick-form" onSubmit={submit}><label>Trade<select value={form.tradeId} onChange={(event) => set("tradeId", event.target.value)}>{state.trades.map((trade) => <option key={trade.id} value={trade.id}>{trade.ticker} · {trade.id}</option>)}</select></label><label>{copy(locale, "方向", "Side")}<select value={form.side} onChange={(event) => set("side", event.target.value)}><option>BUY</option><option>SELL</option></select></label><label>Execution ID<input required value={form.id} onChange={(event) => set("id", event.target.value)}/></label><label>Order ID<input required value={form.orderId} onChange={(event) => set("orderId", event.target.value)}/></label><label>UTC<input required type="datetime-local" value={form.executedAtUtc} onChange={(event) => set("executedAtUtc", event.target.value)}/></label><label>{copy(locale, "数量", "Quantity")}<input required type="number" step="any" value={form.quantity} onChange={(event) => set("quantity", event.target.value)}/></label><label>{copy(locale, "成交价", "Fill price")} USD<input required type="number" step="any" value={form.fillPrice} onChange={(event) => set("fillPrice", event.target.value)}/></label><label>{copy(locale, "佣金", "Commission")} USD<input required type="number" step="any" value={form.commission} onChange={(event) => set("commission", event.target.value)}/></label><button className="primary-button">{copy(locale, "保存", "Save")}</button></form>;
 }
 
-function PositionPriceChart({ ticker, bars, averageCost, currentPrice, interval }: { ticker: string; bars: AppState["marketBars"]; averageCost: Decimal.Value; currentPrice?: Decimal.Value | null; interval: MarketChartInterval }) {
+function PositionPriceChart({ ticker, bars, averageCost, currentPrice, currentLabel, interval }: { ticker: string; bars: AppState["marketBars"]; averageCost: Decimal.Value; currentPrice?: Decimal.Value | null; currentLabel?: string; interval: MarketChartInterval }) {
   const locale = useLocale();
   const cost = Number(averageCost);
   const series = buildMarketChartSeries(bars, interval).map((point) => ({ ...point, time: point.period }));
@@ -876,10 +931,11 @@ function PositionPriceChart({ ticker, bars, averageCost, currentPrice, interval 
   const currentPosition = chartCurrent === null ? 0.5 : useCompressedAxis ? chartCurrent : (chartCurrent - domain[0]) / Math.max(domain[1] - domain[0], 0.001);
   const formatTime = (value: string) => marketPeriodText(value);
   if (!series.length) return <div className="position-price-empty"><ChartNoAxesCombined/><span>{copy(locale, `等待 ${ticker} 行情`, `Waiting for ${ticker} prices`)}</span></div>;
-  return <div className="position-price-chart"><div className="position-price-labels"><small className={useCompressedAxis ? "compressed" : ""}>{useCompressedAxis ? copy(locale, "分段 Y 轴", "Compressed Y axis") : `${interval} · OHLC`}</small><span className="entry"><i/>{copy(locale, "平均买入", "Average cost")} <b>{money(cost, "USD", 4)}</b></span>{current !== null && <span className="current"><i/>{copy(locale, syncedCurrent === null ? "最新收盘" : "当前价格", syncedCurrent === null ? "Latest close" : "Current")} <b>{money(current, "USD", 4)}</b></span>}</div><ResponsiveContainer width="100%" height={188}><BarChart data={chartSeries} margin={{ top: 14, right: 8, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="time" minTickGap={58} tickFormatter={formatTime}/><YAxis domain={domain} ticks={useCompressedAxis ? axisTickPairs.map((item) => item.position) : undefined} width={56} tickFormatter={formatAxisTick}/><Tooltip labelFormatter={(value) => String(value)} formatter={(_value, _name, item) => candleTooltip(ticker, locale, item.payload as CandlestickDatum | undefined)}/>{breakMarker !== null && <ReferenceLine y={breakMarker} stroke="#748194" strokeDasharray="2 4" strokeWidth={1} label={{ value: "∿", position: "insideLeft", fill: "#748194", fontSize: 8 }}/>}<ReferenceLine y={chartCost} stroke="#d18b32" strokeDasharray="5 4" strokeWidth={1.4} label={{ value: `${copy(locale, "买入", "Cost")} ${cost.toFixed(4)}`, position: costBelowMarket ? "insideTopLeft" : "insideBottomLeft", fill: "#d18b32", fontSize: 9 }}/>{chartCurrent !== null && current !== null && <ReferenceLine y={chartCurrent} stroke="#16815f" strokeDasharray="2 3" strokeWidth={1.4} label={{ value: `${copy(locale, syncedCurrent === null ? "收盘" : "现价", syncedCurrent === null ? "Close" : "Now")} ${current.toFixed(4)}`, position: currentPosition > 0.8 ? "insideBottomRight" : "insideTopRight", fill: "#16815f", fontSize: 9 }}/>}<Bar dataKey="range" shape={<CandlestickShape/>} isAnimationActive={false}/></BarChart></ResponsiveContainer></div>;
+  const displayedLabel = currentLabel || copy(locale, syncedCurrent === null ? "最新收盘" : "同步价格", syncedCurrent === null ? "Latest close" : "Synced price");
+  return <div className="position-price-chart"><div className="position-price-labels"><small className={useCompressedAxis ? "compressed" : ""}>{useCompressedAxis ? copy(locale, "分段 Y 轴", "Compressed Y axis") : `${interval} · OHLC`}</small><span className="entry"><i/>{copy(locale, "平均买入", "Average cost")} <b>{money(cost, "USD", 4)}</b></span>{current !== null && <span className="current"><i/>{displayedLabel} <b>{money(current, "USD", 4)}</b></span>}</div><ResponsiveContainer width="100%" height={188}><BarChart data={chartSeries} margin={{ top: 14, right: 8, left: 0, bottom: 0 }}><CartesianGrid strokeDasharray="3 3" vertical={false}/><XAxis dataKey="time" minTickGap={58} tickFormatter={formatTime}/><YAxis domain={domain} ticks={useCompressedAxis ? axisTickPairs.map((item) => item.position) : undefined} width={56} tickFormatter={formatAxisTick}/><Tooltip labelFormatter={(value) => String(value)} formatter={(_value, _name, item) => candleTooltip(ticker, locale, item.payload as CandlestickDatum | undefined)}/>{breakMarker !== null && <ReferenceLine y={breakMarker} stroke="#748194" strokeDasharray="2 4" strokeWidth={1} label={{ value: "∿", position: "insideLeft", fill: "#748194", fontSize: 8 }}/>}<ReferenceLine y={chartCost} stroke="#d18b32" strokeDasharray="5 4" strokeWidth={1.4} label={{ value: `${copy(locale, "买入", "Cost")} ${cost.toFixed(4)}`, position: costBelowMarket ? "insideTopLeft" : "insideBottomLeft", fill: "#d18b32", fontSize: 9 }}/>{chartCurrent !== null && current !== null && <ReferenceLine y={chartCurrent} stroke="#16815f" strokeDasharray="2 3" strokeWidth={1.4} label={{ value: `${displayedLabel} ${current.toFixed(4)}`, position: currentPosition > 0.8 ? "insideBottomRight" : "insideTopRight", fill: "#16815f", fontSize: 9 }}/>}<Bar dataKey="range" shape={<CandlestickShape/>} isAnimationActive={false}/></BarChart></ResponsiveContainer></div>;
 }
 
-function Positions({ state, mutate }: { state: AppState; mutate: Mutate }) {
+function Positions({ state, mutate, ibkr, accountMode }: { state: AppState; mutate: Mutate; ibkr: IntegrationStatus; accountMode: AccountMode }) {
   const locale = useLocale();
   const a = analytics(state);
   const currency = detectAccountCurrency(state);
@@ -894,12 +950,26 @@ function Positions({ state, mutate }: { state: AppState; mutate: Mutate }) {
   const totalRealized = allRows.reduce((sum, item) => sum.plus(item.realizedHkd), new Decimal(0));
   const totalUnrealized = allRows.reduce((sum, item) => sum.plus(item.unrealizedHkd), new Decimal(0));
   const totalPnl = totalRealized.plus(totalUnrealized);
+  const gatewayConnected = Boolean(ibkr.gatewayConnected && ibkr.gatewayAccountMode === accountMode);
+  const gatewaySelected = Boolean(ibkr.gatewayEnabled && ibkr.gatewaySelectedMode === accountMode);
   return <div className="page-stack workspace-page positions-page">
     <section className="page-action-bar"><span>{allRows.length} {copy(locale, "个持仓", "open positions")}</span><strong className={totalPnl.gte(0) ? "profit" : "loss"}>{copy(locale, "总盈亏", "Total P&L")} · {money(totalPnl, currency)}</strong></section>
+    {gatewaySelected && !gatewayConnected && <div className="notice error"><span>{copy(locale, "IB Gateway 当前未连接；页面会保留最后一次价格，但不会把它标成实时价。请确认 Gateway 已登录并启用 Socket API。", "IB Gateway is disconnected. The last price is retained but is not labelled real time. Confirm Gateway is logged in and Socket API is enabled.")}</span></div>}
     <section className="metric-grid position-summary-metrics"><Metric label={copy(locale, "总市值", "Market value")} value={money(grossValue, currency)} hint={copy(locale, "当前净持仓", "Current net positions")}/><Metric label={copy(locale, "总成本", "Cost basis")} value={money(totalCost, currency)} hint={copy(locale, "按当前持仓成本", "Current position cost")}/><Metric label={copy(locale, "已实现盈亏", "Realized P&L")} value={money(totalRealized, currency)} hint={copy(locale, "含当前交易生命周期", "Current trade lifecycles")} tone={totalRealized.gte(0) ? "positive" : "negative"}/><Metric label={copy(locale, "未实现盈亏", "Unrealized P&L")} value={money(totalUnrealized, currency)} hint={copy(locale, "按最新持仓价", "At latest position prices")} tone={totalUnrealized.gte(0) ? "positive" : "negative"}/><Metric label={copy(locale, "总盈亏", "Total P&L")} value={money(totalPnl, currency)} hint={copy(locale, "已实现 + 未实现", "Realized + unrealized")} tone={totalPnl.gte(0) ? "positive" : "negative"}/></section>
     {allRows.length ? <Panel title={copy(locale, "持仓占比", "Position allocation")} subtitle={currency} className="position-allocation-panel"><div className="position-allocation-visual"><div className="position-allocation-donut"><ResponsiveContainer width="100%" height={214}><PieChart><Pie data={allocation} dataKey="value" nameKey="ticker" innerRadius={66} outerRadius={94} paddingAngle={3} stroke="none" isAnimationActive={false}>{allocation.map((item) => <Cell key={item.ticker} fill={item.color}/>)}</Pie><Tooltip formatter={(value) => [money(String(value), currency), copy(locale, "持仓市值", "Market value")]}/></PieChart></ResponsiveContainer><div><b>{money(grossValue, currency)}</b><span>{copy(locale, "总市值", "Gross value")}</span></div></div><div className="position-allocation-legend">{allocation.map((item) => <div key={item.ticker}><span style={{ background: item.color }}/><b>{item.ticker}</b><strong>{grossValue.isZero() ? "—" : `${d(item.value).div(grossValue).mul(100).toDecimalPlaces(1)}%`}</strong><small>{money(item.value, currency)}</small></div>)}</div></div></Panel> : null}
     <div className="section-heading positions-heading"><div><h2>{copy(locale, "逐项持仓", "Positions")}</h2></div><div className="positions-heading-actions"><div className="chart-interval-switch" role="group" aria-label={copy(locale, "持仓行情周期", "Price interval")}><button className={chartInterval === "1D" ? "active" : ""} onClick={() => setChartInterval("1D")}>1D</button><button className={chartInterval === "1W" ? "active" : ""} onClick={() => setChartInterval("1W")}>1W</button></div><div className="search slim"><Search size={16}/><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={copy(locale, "搜索 Ticker", "Search ticker")}/></div></div></div>
-    {rows.length ? <div className="position-list">{rows.map((item) => { const returnPercent = item.costBasisHkd.isZero() ? null : item.totalPnlHkd.div(item.costBasisHkd).mul(100); return <article key={item.trade.id} className="position-row"><section className="position-row-data"><header><div><Link href={`/trades/${item.trade.id}`}>{item.trade.ticker}</Link><small>{item.trade.name}</small></div><div><b className={item.totalPnlHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.totalPnlHkd, currency) : "—"}</b><span className={`status ${item.trade.status}`}>{copy(locale, item.trade.status === "open" ? "持仓中" : item.trade.status, item.trade.status === "open" ? "Open" : item.trade.status)}</span></div></header><dl className="position-facts"><div><dt>{copy(locale, "数量", "Quantity")}</dt><dd>{number(item.quantity)}</dd></div><div><dt>{copy(locale, "持仓市值", "Market value")}</dt><dd>{money(item.marketValueHkd, currency)}</dd></div><div><dt>{copy(locale, "持仓成本", "Cost basis")}</dt><dd>{money(item.costBasisHkd, currency)}</dd></div><div><dt>{copy(locale, "平均买入", "Average cost")}</dt><dd>{money(item.averageCost, "USD", 4)}</dd></div><div><dt>{copy(locale, "当前价格", "Current price")}</dt><dd>{item.mark ? money(item.mark.price, "USD", 4) : copy(locale, "未同步", "Not synced")}</dd></div><div><dt>{copy(locale, "已实现盈亏", "Realized P&L")}</dt><dd className={item.realizedHkd.gte(0) ? "profit" : "loss"}>{money(item.realizedHkd, currency)}</dd></div><div><dt>{copy(locale, "未实现盈亏", "Unrealized P&L")}</dt><dd className={item.unrealizedHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.unrealizedHkd, currency) : "—"}</dd></div><div><dt>{copy(locale, "总盈亏", "Total P&L")}</dt><dd className={item.totalPnlHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.totalPnlHkd, currency) : "—"}</dd></div><div><dt>{copy(locale, "收益率", "Return")}</dt><dd className={returnPercent?.gte(0) ? "profit" : "loss"}>{returnPercent === null || !item.mark ? "—" : `${returnPercent.gte(0) ? "+" : ""}${number(returnPercent, 2)}%`}</dd></div></dl><StrategyPicker trade={item.trade} mutate={mutate}/><footer>{item.mark?.source || copy(locale, "未记录", "No source")} · {dateText(item.mark?.markedAt)}</footer></section><section className="position-row-chart"><header><div><b>{item.trade.ticker}</b><small>Massive · {chartInterval} · USD · OHLC</small></div><span className={item.mark && d(item.mark.price).gte(item.averageCost) ? "profit" : "loss"}>{item.mark ? `${d(item.mark.price).minus(item.averageCost).gte(0) ? "+" : ""}${number(d(item.mark.price).minus(item.averageCost), 4)}` : "—"}</span></header><PositionPriceChart ticker={item.trade.ticker} bars={state.marketBars.filter((bar) => bar.ticker === item.trade.ticker)} averageCost={item.averageCost} currentPrice={item.mark?.price} interval={chartInterval}/></section></article>; })}</div> : <div className="empty-state panel"><WalletCards size={30}/><b>{copy(locale, allRows.length ? "没有匹配的持仓" : "还没有持仓", allRows.length ? "No matching positions" : "No positions yet")}</b></div>}
+    {rows.length ? <div className="position-list">{rows.map((item) => {
+      const returnPercent = item.costBasisHkd.isZero() ? null : item.totalPnlHkd.div(item.costBasisHkd).mul(100);
+      const markLabel = priceMarkLabel(item.mark, locale, gatewayConnected);
+      return <article key={item.trade.id} className="position-row">
+        <section className="position-row-data">
+          <header><div><Link href={`/trades/${item.trade.id}`}>{item.trade.ticker}</Link><small>{item.trade.name}</small></div><div><b className={item.totalPnlHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.totalPnlHkd, currency) : "—"}</b><span className={`status ${item.trade.status}`}>{copy(locale, item.trade.status === "open" ? "持仓中" : item.trade.status, item.trade.status === "open" ? "Open" : item.trade.status)}</span></div></header>
+          <dl className="position-facts"><div><dt>{copy(locale, "数量", "Quantity")}</dt><dd>{number(item.quantity)}</dd></div><div><dt>{copy(locale, "持仓市值", "Market value")}</dt><dd>{money(item.marketValueHkd, currency)}</dd></div><div><dt>{copy(locale, "持仓成本", "Cost basis")}</dt><dd>{money(item.costBasisHkd, currency)}</dd></div><div><dt>{copy(locale, "平均买入", "Average cost")}</dt><dd>{money(item.averageCost, "USD", 4)}</dd></div><div><dt>{markLabel}</dt><dd>{item.mark ? money(item.mark.price, "USD", 4) : copy(locale, "未同步", "Not synced")}</dd></div><div><dt>{copy(locale, "已实现盈亏", "Realized P&L")}</dt><dd className={item.realizedHkd.gte(0) ? "profit" : "loss"}>{money(item.realizedHkd, currency)}</dd></div><div><dt>{copy(locale, "未实现盈亏", "Unrealized P&L")}</dt><dd className={item.unrealizedHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.unrealizedHkd, currency) : "—"}</dd></div><div><dt>{copy(locale, "总盈亏", "Total P&L")}</dt><dd className={item.totalPnlHkd.gte(0) ? "profit" : "loss"}>{item.mark ? money(item.totalPnlHkd, currency) : "—"}</dd></div><div><dt>{copy(locale, "收益率", "Return")}</dt><dd className={returnPercent?.gte(0) ? "profit" : "loss"}>{returnPercent === null || !item.mark ? "—" : `${returnPercent.gte(0) ? "+" : ""}${number(returnPercent, 2)}%`}</dd></div></dl>
+          <StrategyPicker trade={item.trade} mutate={mutate}/><footer>{markLabel} · {dateText(item.mark?.markedAt)}</footer>
+        </section>
+        <section className="position-row-chart"><header><div><b>{item.trade.ticker}</b><small>{copy(locale, "历史 K 线", "Historical candles")} · Massive · {chartInterval} · USD</small></div><span className={item.mark && d(item.mark.price).gte(item.averageCost) ? "profit" : "loss"}>{item.mark ? `${d(item.mark.price).minus(item.averageCost).gte(0) ? "+" : ""}${number(d(item.mark.price).minus(item.averageCost), 4)}` : "—"}</span></header><PositionPriceChart ticker={item.trade.ticker} bars={state.marketBars.filter((bar) => bar.ticker === item.trade.ticker)} averageCost={item.averageCost} currentPrice={item.mark?.price} currentLabel={markLabel} interval={chartInterval}/></section>
+      </article>;
+    })}</div> : <div className="empty-state panel"><WalletCards size={30}/><b>{copy(locale, allRows.length ? "没有匹配的持仓" : "还没有持仓", allRows.length ? "No matching positions" : "No positions yet")}</b></div>}
   </div>;
 }
 
@@ -1103,7 +1173,7 @@ function TradeDetail({ state, tradeId, mutate }: { state: AppState; tradeId: str
   const position = calculatePosition(fills, mark?.price);
   const totalPnlHkd = d(position.realized).plus(position.unrealized || 0).mul(mark?.fxRate || trade.fxRate);
   const events = [...state.events.filter((event) => event.tradeId === trade.id && event.type !== "execution"), ...fills.map((fill) => ({ id: fill.id, tradeId: fill.tradeId, type: "execution", title: `${fill.side} ${fill.quantity} @ ${fill.fillPrice}`, description: `${fill.exchange} · Commission ${fill.commission} USD`, occurredAt: fill.executedAtUtc, createdAt: fill.createdAt, updatedAt: fill.updatedAt }))].sort((a,b) => b.occurredAt.localeCompare(a.occurredAt));
-  return <div className="page-stack workspace-page trade-detail-page"><section className="trade-head"><div><span className="strategy-pill" style={{ borderColor: colors[trade.strategy] }}>{strategyName(trade.strategy, locale)}</span><h2>{trade.ticker} <small>{trade.name}</small></h2><p>{trade.id}</p></div><span className={`status ${lifecycle.status}`}>{copy(locale, lifecycle.status === "open" ? "持仓中" : "已完成", lifecycle.status === "open" ? "Open" : "Closed")}</span></section>{lifecycle.crossedZero && <div className="lifecycle-alert"><Scissors size={19}/><span><b>{copy(locale, "检测到反手成交", "Reversal execution detected")}</b></span></div>}<section className="metric-grid workspace-stat-strip trade-detail-stats"><Metric label={copy(locale, "当前数量", "Quantity")} value={number(position.quantity)} hint={`${fills.length} Fills`}/><Metric label={copy(locale, "平均成本", "Average cost")} value={money(position.averageCost, "USD", 5)} hint={copy(locale, "含佣金", "Including fees")}/><Metric label={copy(locale, "当前价格", "Current price")} value={mark ? money(mark.price, "USD", 4) : copy(locale, "未同步", "Not synced")} hint={mark ? `${mark.source} · ${dateText(mark.markedAt)}` : "IBKR"}/><Metric label={copy(locale, "交易盈亏", "Trade P&L")} value={money(totalPnlHkd, accountCurrency)} hint={copy(locale, lifecycle.status === "open" ? "已实现 + 未实现" : "已实现", lifecycle.status === "open" ? "Realized + unrealized" : "Realized")} tone={totalPnlHkd.gte(0) ? "positive" : "negative"}/><Metric label={copy(locale, "持仓时长", "Holding time")} value={holdingDuration(lifecycle.openedAt, lifecycle.closedAt)} hint={lifecycle.status === "open" ? dateText(lifecycle.openedAt) : `${dateText(lifecycle.openedAt)} → ${dateText(lifecycle.closedAt)}`}/><Metric label={copy(locale, "方向", "Side")} value={lifecycle.direction} hint={copy(locale, lifecycle.status === "open" ? "仓位未归零" : "仓位已归零", lifecycle.status === "open" ? "Position open" : "Position closed")}/></section><section className="trade-management-grid"><Panel title={copy(locale, "交易管理", "Trade management")}><LifecycleManager state={state} trade={trade} fills={fills} mutate={mutate}/></Panel><Panel title={copy(locale, "快速分类", "Strategy")}><div className="trade-classification-rail"><div><span>{copy(locale, "当前策略", "Current")}</span><b style={{ color: colors[trade.strategy] }}>{strategyName(trade.strategy, locale)}</b></div><StrategyPicker trade={trade} mutate={mutate}/></div></Panel></section><Panel title={copy(locale, "时间线", "Timeline")} subtitle={`${events.length}`}><div className="event-timeline">{events.map((event) => <article key={`${event.type}-${event.id}`}><span className={`event-dot ${event.type}`}/><time>{dateText(event.occurredAt)}</time><h4>{event.title}</h4><p>{event.description}</p></article>)}</div></Panel></div>;
+  return <div className="page-stack workspace-page trade-detail-page"><section className="trade-head"><div><span className="strategy-pill" style={{ borderColor: colors[trade.strategy] }}>{strategyName(trade.strategy, locale)}</span><h2>{trade.ticker} <small>{trade.name}</small></h2><p>{trade.id}</p></div><span className={`status ${lifecycle.status}`}>{copy(locale, lifecycle.status === "open" ? "持仓中" : "已完成", lifecycle.status === "open" ? "Open" : "Closed")}</span></section>{lifecycle.crossedZero && <div className="lifecycle-alert"><Scissors size={19}/><span><b>{copy(locale, "检测到反手成交", "Reversal execution detected")}</b></span></div>}<section className="metric-grid workspace-stat-strip trade-detail-stats"><Metric label={copy(locale, "当前数量", "Quantity")} value={number(position.quantity)} hint={`${fills.length} Fills`}/><Metric label={copy(locale, "平均成本", "Average cost")} value={money(position.averageCost, "USD", 5)} hint={copy(locale, "含佣金", "Including fees")}/><Metric label={priceMarkLabel(mark, locale)} value={mark ? money(mark.price, "USD", 4) : copy(locale, "未同步", "Not synced")} hint={mark ? dateText(mark.markedAt) : "IBKR"}/><Metric label={copy(locale, "交易盈亏", "Trade P&L")} value={money(totalPnlHkd, accountCurrency)} hint={copy(locale, lifecycle.status === "open" ? "已实现 + 未实现" : "已实现", lifecycle.status === "open" ? "Realized + unrealized" : "Realized")} tone={totalPnlHkd.gte(0) ? "positive" : "negative"}/><Metric label={copy(locale, "持仓时长", "Holding time")} value={holdingDuration(lifecycle.openedAt, lifecycle.closedAt)} hint={lifecycle.status === "open" ? dateText(lifecycle.openedAt) : `${dateText(lifecycle.openedAt)} → ${dateText(lifecycle.closedAt)}`}/><Metric label={copy(locale, "方向", "Side")} value={lifecycle.direction} hint={copy(locale, lifecycle.status === "open" ? "仓位未归零" : "仓位已归零", lifecycle.status === "open" ? "Position open" : "Position closed")}/></section><section className="trade-management-grid"><Panel title={copy(locale, "交易管理", "Trade management")}><LifecycleManager state={state} trade={trade} fills={fills} mutate={mutate}/></Panel><Panel title={copy(locale, "快速分类", "Strategy")}><div className="trade-classification-rail"><div><span>{copy(locale, "当前策略", "Current")}</span><b style={{ color: colors[trade.strategy] }}>{strategyName(trade.strategy, locale)}</b></div><StrategyPicker trade={trade} mutate={mutate}/></div></Panel></section><Panel title={copy(locale, "时间线", "Timeline")} subtitle={`${events.length}`}><div className="event-timeline">{events.map((event) => <article key={`${event.type}-${event.id}`}><span className={`event-dot ${event.type}`}/><time>{dateText(event.occurredAt)}</time><h4>{event.title}</h4><p>{event.description}</p></article>)}</div></Panel></div>;
 }
 
 function LifecycleManager({ state, trade, fills, mutate }: { state: AppState; trade: Trade; fills: AppState["executions"]; mutate: Mutate }) {

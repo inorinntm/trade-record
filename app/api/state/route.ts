@@ -151,7 +151,7 @@ export async function GET(request: Request) {
   const tradeId = url.searchParams.get("tradeId");
   try {
     return Response.json(await readState({ view, accountMode, tradeId }), {
-      headers: { "Cache-Control": "private, max-age=10, stale-while-revalidate=30", Vary: "Cookie" },
+      headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
     });
   } catch (error) { return errorResponse(error, 500); }
 }

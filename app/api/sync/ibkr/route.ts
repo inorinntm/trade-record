@@ -163,7 +163,7 @@ export async function POST(request: Request) {
     }
 
     for (const price of parsed.prices) {
-      statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at")
+      statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
         .bind(price.ticker, price.price, price.fxRate, price.source, price.markedAt, now, now));
     }
     for (const summary of parsed.accountSummaries) {
@@ -213,7 +213,7 @@ export async function POST(request: Request) {
           }
           storedBars += chartBars.length;
           const latest = chartBars.at(-1);
-          if (latest) statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at")
+          if (latest) statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
             .bind(ticker, String(latest.c), fxByTicker.get(ticker) || tickerTrades[0]?.fxRate || setting?.default_fx_rate || "1", `massive-1m-${chartData.status.toLowerCase()}`, new Date(latest.t).toISOString(), now, now));
         } catch (error) {
           marketErrors.push(`${ticker}: ${error instanceof Error ? error.message : "行情读取失败"}`);

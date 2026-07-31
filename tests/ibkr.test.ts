@@ -3,17 +3,17 @@ import { fetchFlexReport, IbkrFlexError, parseFlexDate, parseFlexReport, scopedI
 
 const report = `<?xml version="1.0"?>
 <FlexQueryResponse queryName="Trade Record">
-  <FlexStatements count="1"><FlexStatement accountId="U1234567" fromDate="20260710" toDate="20260711">
-    <AccountInformation accountId="U1234567" currency="HKD" />
+  <FlexStatements count="1"><FlexStatement accountId="DU9999999" fromDate="20260115" toDate="20260116">
+    <AccountInformation accountId="DU9999999" currency="USD" />
     <Trades>
-      <Trade accountId="U1234567" currency="USD" fxRateToBase="7.8" assetCategory="STK" symbol="NVDA" description="NVIDIA" dateTime="20260710;133233" exchange="NASDAQ" quantity="0.2945" tradePrice="203.64" ibCommission="-0.599721" buySell="BUY" ibOrderID="2024840995" ibExecID="0001" openCloseIndicator="O" />
-      <Trade accountId="U1234567" currency="USD" fxRateToBase="7.8" assetCategory="STK" symbol="NVDA" description="NVIDIA" dateTime="20260710;133233" exchange="NASDAQ" quantity="0.0001" tradePrice="203.67" ibCommission="-0.000204" buySell="BUY" ibOrderID="2024840995" ibExecID="0002" openCloseIndicator="O" />
-      <Trade accountId="U1234567" currency="HKD" fxRateToBase="1" assetCategory="CASH" symbol="USD.HKD" description="USD.HKD" dateTime="20260710;133234" quantity="100" tradePrice="7.84" buySell="BUY" ibExecID="FX01" notes="AFx;P" />
-      <Trade accountId="U1234567" currency="HKD" fxRateToBase="1" assetCategory="CASH" symbol="USD.HKD" description="USD.HKD" dateTime="20260710;133235" quantity="0.004" tradePrice="7.84" buySell="BUY" ibExecID="FX02" notes="" />
+      <Trade accountId="DU9999999" currency="USD" fxRateToBase="1" assetCategory="STK" symbol="DEMO" description="Demonstration Equity" dateTime="20260115;093000" exchange="NYSE" quantity="2" tradePrice="50" ibCommission="-0.2" buySell="BUY" ibOrderID="TEST-1001" ibExecID="DEMO-EXEC-1" openCloseIndicator="O" />
+      <Trade accountId="DU9999999" currency="USD" fxRateToBase="1" assetCategory="STK" symbol="DEMO" description="Demonstration Equity" dateTime="20260115;093001" exchange="NYSE" quantity="1" tradePrice="50.25" ibCommission="-0.1" buySell="BUY" ibOrderID="TEST-1001" ibExecID="DEMO-EXEC-2" openCloseIndicator="O" />
+      <Trade accountId="DU9999999" currency="USD" fxRateToBase="1" assetCategory="CASH" symbol="EUR.USD" description="EUR.USD" dateTime="20260115;093002" quantity="100" tradePrice="1.1" buySell="BUY" ibExecID="DEMO-FX-1" notes="AFx;P" />
+      <Trade accountId="DU9999999" currency="USD" fxRateToBase="1" assetCategory="CASH" symbol="EUR.USD" description="EUR.USD" dateTime="20260115;093003" quantity="0.01" tradePrice="1.1" buySell="BUY" ibExecID="DEMO-FX-2" notes="" />
     </Trades>
-    <OpenPositions><OpenPosition accountId="U1234567" currency="USD" fxRateToBase="7.8" symbol="NVDA" position="0.2946" markPrice="204.12" reportDate="20260711" /></OpenPositions>
-    <EquitySummaryByReportDateInBase accountId="U1234567" currency="HKD" reportDate="20260711" cash="2350.89" stock="7655.00" total="10005.89" />
-    <ChangeInNAV accountId="U1234567" currency="HKD" fromDate="20260711" toDate="20260711" startingValue="10000" endingValue="11055.89" depositsWithdrawals="1050" mtm="20.27" realized="5" changeInUnrealized="15.27" commissions="-14.38" dividends="0" interest="0" fxTranslation="0" twr="0.0589" />
+    <OpenPositions><OpenPosition accountId="DU9999999" currency="USD" fxRateToBase="1" symbol="DEMO" position="3" markPrice="51" reportDate="20260116" /></OpenPositions>
+    <EquitySummaryByReportDateInBase accountId="DU9999999" currency="USD" reportDate="20260116" cash="45000" stock="5250" total="50250" />
+    <ChangeInNAV accountId="DU9999999" currency="USD" fromDate="20260116" toDate="20260116" startingValue="50000" endingValue="50250" depositsWithdrawals="200" mtm="60" realized="20" changeInUnrealized="40" commissions="-10" dividends="0" interest="0" fxTranslation="0" twr="0.001" />
   </FlexStatement></FlexStatements>
 </FlexQueryResponse>`;
 
@@ -29,13 +29,13 @@ describe("IBKR Flex parser", () => {
   it("extracts executions, commissions and marked prices", () => {
     const parsed = parseFlexReport(report, "UTC");
     expect(parsed.trades).toHaveLength(2);
-    expect(parsed.trades[0]).toMatchObject({ executionId: "0001", orderId: "2024840995", ticker: "NVDA", quantity: "0.2945", commission: "0.599721", fxRate: "7.8" });
-    expect(parsed.trades[0].tradeId).toBe("IBKR-U1234567-NVDA-20260710");
-    expect(parsed.prices[0]).toMatchObject({ ticker: "NVDA", price: "204.12", source: "ibkr-flex-mark" });
+    expect(parsed.trades[0]).toMatchObject({ executionId: "DEMO-EXEC-1", orderId: "TEST-1001", ticker: "DEMO", quantity: "2", commission: "0.2", fxRate: "1" });
+    expect(parsed.trades[0].tradeId).toBe("IBKR-U9999999-DEMO-20260115");
+    expect(parsed.prices[0]).toMatchObject({ ticker: "DEMO", price: "51", source: "ibkr-flex-mark" });
     expect(parsed.ignoredAutoFx).toBe(2);
-    expect(parsed.accountSummary).toEqual({ currency: "HKD", netLiquidation: "10005.89", cash: "2350.89", stock: "7655.00", reportDate: "20260711" });
+    expect(parsed.accountSummary).toEqual({ currency: "USD", netLiquidation: "50250", cash: "45000", stock: "5250", reportDate: "20260116" });
     expect(parsed.accountSummaries).toHaveLength(1);
-    expect(parsed.dailyPerformance[0]).toMatchObject({ currency: "HKD", reportDate: "20260711", startingNav: "10000", endingNav: "11055.89", externalFlows: "1050", dailyPnl: "5.89", mtm: "20.27", commissions: "-14.38" });
+    expect(parsed.dailyPerformance[0]).toMatchObject({ currency: "USD", reportDate: "20260116", startingNav: "50000", endingNav: "50250", externalFlows: "200", dailyPnl: "50", mtm: "60", commissions: "-10" });
   });
 
   it("removes deposits and transfers from daily account pnl", () => {

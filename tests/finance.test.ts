@@ -5,12 +5,12 @@ import { calculatePlan, calculatePosition, calculateRMultiple, calculateSlippage
 describe("精确财务计算", () => {
   it("多笔买入使用含佣金移动加权平均成本", () => {
     const result = calculatePosition([
-      { side: "BUY", quantity: "5", fillPrice: "157.21", commission: "1.000015" },
-      { side: "BUY", quantity: "0.65", fillPrice: "157.31", commission: "0.000002" },
+      { side: "BUY", quantity: "4", fillPrice: "100", commission: "0.4" },
+      { side: "BUY", quantity: "1", fillPrice: "102", commission: "0.1" },
     ]);
-    expect(result.quantity).toBe("5.65");
-    expect(new Decimal(result.averageCost).toDecimalPlaces(6).toString()).toBe("157.398499");
-    expect(effectivePrice({ side: "BUY", quantity: "5", fillPrice: "157.21", commission: "1.000015" })).toBe("157.410003");
+    expect(result.quantity).toBe("5");
+    expect(new Decimal(result.averageCost).toDecimalPlaces(6).toString()).toBe("100.5");
+    expect(effectivePrice({ side: "BUY", quantity: "4", fillPrice: "100", commission: "0.4" })).toBe("100.1");
   });
 
   it("多笔卖出和部分平仓按移动加权成本分配", () => {
@@ -60,16 +60,16 @@ describe("精确财务计算", () => {
   });
 });
 
-describe("种子数据核对", () => {
+describe("合成成交样本", () => {
   const fills = [
-    ["VT", "5", "1.000015"], ["VT", "0.65", "0.000002"],
-    ["NVDA", "0.2945", "0.599721"], ["NVDA", "0.0001", "0.000204"],
-    ["POET", "2", "0.174406"], ["POET", "0.85", "0.069771"],
+    ["AAA", "4", "0.4"], ["AAA", "1", "0.1"],
+    ["BBB", "2.5", "0.25"], ["BBB", "1.5", "0.15"],
+    ["CCC", "3", "0.3"], ["CCC", "2", "0.2"],
   ];
-  it.each([["VT", "5.65"], ["NVDA", "0.2946"], ["POET", "2.85"]])("%s 数量为 %s", (ticker, expected) => {
+  it.each([["AAA", "5"], ["BBB", "4"], ["CCC", "5"]])("%s 数量为 %s", (ticker, expected) => {
     expect(sumDecimal(fills.filter((fill) => fill[0] === ticker).map((fill) => fill[1]))).toBe(expected);
   });
-  it("总佣金精确等于 1.844119 USD", () => {
-    expect(sumDecimal(fills.map((fill) => fill[2]))).toBe("1.844119");
+  it("精确汇总所有测试佣金", () => {
+    expect(sumDecimal(fills.map((fill) => fill[2]))).toBe("1.4");
   });
 });

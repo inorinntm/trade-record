@@ -21,8 +21,6 @@ const schemaStatements = [
   `CREATE INDEX IF NOT EXISTS daily_performance_mode_date_idx ON daily_account_performance(account_mode, report_date)`,
 ];
 
-const now = "2026-07-10T13:40:00.000Z";
-
 export async function ensureDatabase() {
   const d1 = getD1();
   await d1.batch(schemaStatements.map((sql) => d1.prepare(sql)));
@@ -54,39 +52,14 @@ export async function ensureDatabase() {
   const count = await d1.prepare("SELECT COUNT(*) AS count FROM settings").first<{ count: number }>();
   if ((count?.count ?? 0) > 0) return;
 
-  const statements = [
-    d1.prepare("INSERT INTO settings (id, base_currency, timezone, initial_cash_hkd, default_fx_rate, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind("default", "HKD", "Asia/Tokyo", "10000", "7.8", now, now),
-    ...[
-      ["20260710-VT-01", "VT", "Vanguard Total World Stock ETF", "Core", "157.40", "长期全球股票核心配置"],
-      ["20260710-NVDA-01", "NVDA", "NVIDIA", "Satellite", "202", "卫星仓；观察 AI 算力长期增长"],
-      ["20260710-POET-01", "POET", "POET Technologies", "Moonshot", "8.70", "高风险小额观察仓"],
-    ].map(([id, ticker, name, strategy, plannedEntry, thesis]) =>
-      d1.prepare(`INSERT INTO trades (id,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(id, ticker, name, strategy, "Long", "open", "初始实盘记录", thesis, "", strategy === "Core" ? "5年以上" : "待验证", plannedEntry, null, null, null, null, "10000", "1", strategy === "Core" ? "7000" : strategy === "Satellite" ? "2000" : "500", "7.8", "", "", "平静", 3, "由种子数据导入", 1, "2026-07-10T13:30:00.000Z", null, now, now)
-    ),
-    ...[
-      ["2024841020", "20260710-VT-01", "157.40", "157.40"],
-      ["2024840995", "20260710-NVDA-01", "202", "204"],
-      ["2024841036", "20260710-POET-01", "8.70", "8.70"],
-    ].map(([id, tradeId, planned, finalLimit]) =>
-      d1.prepare("INSERT INTO orders (id,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(id, tradeId, "BUY", "LMT", "DAY", planned, finalLimit, "filled", "2026-07-10T13:29:55.000Z", now, now)
-    ),
-  ];
-
-  const fills = [
-    ["VT-20260710-133000-01", "20260710-VT-01", "2024841020", "VT", "2026-07-10T13:30:00.000Z", "2026-07-10T22:30:00+09:00", "5", "157.40", "157.40", "157.21", "1.000015", "ARCA"],
-    ["VT-20260710-133005-02", "20260710-VT-01", "2024841020", "VT", "2026-07-10T13:30:05.000Z", "2026-07-10T22:30:05+09:00", "0.65", "157.40", "157.40", "157.31", "0.000002", "ARCA"],
-    ["NVDA-20260710-133233-01", "20260710-NVDA-01", "2024840995", "NVDA", "2026-07-10T13:32:33.000Z", "2026-07-10T22:32:33+09:00", "0.2945", "202", "204", "203.64", "0.599721", "NASDAQ"],
-    ["NVDA-20260710-133233-02", "20260710-NVDA-01", "2024840995", "NVDA", "2026-07-10T13:32:33.001Z", "2026-07-10T22:32:33+09:00", "0.0001", "202", "204", "203.67", "0.000204", "NASDAQ"],
-    ["POET-20260710-133000-01", "20260710-POET-01", "2024841036", "POET", "2026-07-10T13:30:00.000Z", "2026-07-10T22:30:00+09:00", "2", "8.70", "8.70", "8.57", "0.174406", "NASDAQ.SCM"],
-    ["POET-20260710-133000-02", "20260710-POET-01", "2024841036", "POET", "2026-07-10T13:30:00.001Z", "2026-07-10T22:30:00+09:00", "0.85", "8.70", "8.70", "8.561", "0.069771", "NASDAQ.SCM"],
-  ];
-  statements.push(...fills.map((f) => d1.prepare(`INSERT INTO executions (id,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(f[0], f[1], f[2], f[3], f[4], f[5], "BUY", f[6], "LMT", "DAY", f[7], f[8], null, null, f[9], f[10], f[11], "7.8", "Bid/Ask 未记录，因此不计算 Slippage", now, now)));
-  statements.push(
-    ...[["VT", "157.31"], ["NVDA", "203.67"], ["POET", "8.561"]].map(([ticker, price]) => d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?)").bind(ticker, price, "7.8", "manual", "2026-07-10T13:40:00.000Z", now, now)),
-    d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind("evt-nvda-limit-20260710", "20260710-NVDA-01", "order_modified", "Limit 由 202 调整为 204", "开盘跳至 203 上方后修改限价；保留用于分析追价行为。", "2026-07-10T13:31:30.000Z", now, now),
-    ...["20260710-VT-01", "20260710-NVDA-01", "20260710-POET-01"].map((tradeId) => d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(`evt-plan-${tradeId}`, tradeId, "plan_created", "建立初始交易计划", "由首批真实成交资料建立。", "2026-07-10T13:20:00.000Z", now, now))
-  );
-  await d1.batch(statements);
+  const now = new Date().toISOString();
+  await d1.batch([
+    d1.prepare("INSERT INTO settings (id, base_currency, timezone, initial_cash_hkd, default_fx_rate, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind("default", "HKD", "Asia/Tokyo", "0", "7.8", now, now),
+    d1.prepare(`INSERT INTO trading_integrations (
+      id, ibkr_flex_timezone, trade_ai_provider, trade_ai_api_base,
+      trade_ai_model, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind("default", "America/New_York", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-5.6-luna-pro", now, now),
+  ]);
 }

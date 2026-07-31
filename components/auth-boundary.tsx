@@ -1,26 +1,94 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowRight, LogOut, ShieldCheck } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { ArrowRight, BarChart3, BookOpen, BrainCircuit, Building2, FileText, Languages, LogOut, Search, ShieldCheck } from "lucide-react";
 
 type AuthState = {
   authenticated: boolean;
   googleConfigured: boolean;
   user?: { email: string; displayName: string; picture: string | null };
   capabilities?: { owner: boolean; researchWrite: boolean; gateway: boolean };
-  canLogout?: boolean;
 };
 
-function authErrorMessage(code: string | null) {
+type Locale = "en" | "zh";
+
+const copy = {
+  en: {
+    status: "Live workspace",
+    kicker: "A decision system for active investors",
+    title: <>Trading Journal<br /><span>&amp; Equity Research</span></>,
+    lede: "Connect plans, executions, positions and company research in one traceable workspace built for better decisions.",
+    signIn: "Continue with Google",
+    privacy: "Private workspace for every account",
+    config: "The public preview is ready. Google sign-in will be available after OAuth configuration.",
+    footer: "Portfolio project · Personal financial data is never part of the public workspace.",
+    switchLabel: "切换到中文",
+    switchText: "中文",
+    journal: ["JOURNAL", "Capture trades with context"],
+    analyze: ["ANALYZE", "Evaluate results and performance"],
+    research: ["RESEARCH", "Organize ideas and insights"],
+    reflect: ["REFLECT", "Learn and refine your process"],
+    market: "Market structure",
+    positions: "Positions",
+    thesis: "THESIS",
+    company: "COMPANY OVERVIEW",
+    risks: "RISKS & FACTORS",
+  },
+  zh: {
+    status: "实时工作台",
+    kicker: "为主动投资者构建的决策系统",
+    title: <>交易日志<br /><span>与股票研究</span></>,
+    lede: "把计划、成交、持仓和公司研究连接在同一个可追溯的工作台中，持续改善投资判断。",
+    signIn: "使用 Google 登录",
+    privacy: "每个账号都有独立工作区",
+    config: "公开预览已经就绪，完成 OAuth 配置后即可使用 Google 登录。",
+    footer: "作品展示项目 · 个人财务数据不会进入公共工作区。",
+    switchLabel: "Switch to English",
+    switchText: "English",
+    journal: ["日志", "记录交易与当时的决策背景"],
+    analyze: ["分析", "评估结果、归因与绩效"],
+    research: ["研究", "整理观点、证据与洞察"],
+    reflect: ["复盘", "学习并持续优化流程"],
+    market: "市场结构",
+    positions: "持仓",
+    thesis: "投资逻辑",
+    company: "公司概览",
+    risks: "风险与因子",
+  },
+} as const;
+
+const candles = [
+  { height: 48, body: 17, base: 31, up: true }, { height: 72, body: 29, base: 24, up: true },
+  { height: 56, body: 20, base: 45, up: false }, { height: 82, body: 34, base: 51, up: false },
+  { height: 66, body: 24, base: 72, up: true }, { height: 91, body: 39, base: 82, up: true },
+  { height: 75, body: 26, base: 101, up: true }, { height: 64, body: 22, base: 112, up: false },
+  { height: 98, body: 42, base: 84, up: false }, { height: 68, body: 23, base: 70, up: false },
+  { height: 74, body: 28, base: 56, up: true }, { height: 105, body: 45, base: 44, up: true },
+  { height: 88, body: 32, base: 33, up: true }, { height: 73, body: 25, base: 41, up: false },
+  { height: 92, body: 38, base: 50, up: true }, { height: 70, body: 25, base: 61, up: true },
+];
+
+function authErrorMessage(code: string | null, locale: Locale) {
   if (!code) return null;
-  if (code === "google_not_configured") return "Google 登录尚未完成服务端配置。";
-  if (code === "invalid_state") return "登录请求已过期，请重新尝试。";
-  if (code === "google_denied") return "Google 登录已取消。";
-  return "Google 登录失败，请重新尝试。";
+  const messages = locale === "en"
+    ? {
+      google_not_configured: "Google sign-in has not been configured yet.",
+      invalid_state: "This sign-in request expired. Please try again.",
+      google_denied: "Google sign-in was cancelled.",
+      fallback: "Google sign-in failed. Please try again.",
+    }
+    : {
+      google_not_configured: "Google 登录尚未完成服务端配置。",
+      invalid_state: "登录请求已过期，请重新尝试。",
+      google_denied: "Google 登录已取消。",
+      fallback: "Google 登录失败，请重新尝试。",
+    };
+  return messages[code as keyof typeof messages] ?? messages.fallback;
 }
 
 export function AuthBoundary({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState | null>(null);
+  const [locale, setLocale] = useState<Locale>("en");
 
   useEffect(() => {
     let active = true;
@@ -47,21 +115,28 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
   }
 
   if (!state.authenticated) {
+    const t = copy[locale];
     const error = typeof window === "undefined"
       ? null
-      : authErrorMessage(new URLSearchParams(window.location.search).get("auth_error"));
+      : authErrorMessage(new URLSearchParams(window.location.search).get("auth_error"), locale);
+    const switchLocale = () => {
+      const next = locale === "en" ? "zh" : "en";
+      setLocale(next);
+      document.documentElement.lang = next === "en" ? "en" : "zh-CN";
+    };
 
     return (
       <main className="public-gate">
         <nav className="public-gate-nav">
-          <span className="public-gate-brand">Trade Record</span>
-          <span className="public-gate-status"><i /> Public preview</span>
+          <span className="public-gate-brand"><i>TR</i> Trade Record</span>
+          <span className="public-gate-status"><i /> {t.status}</span>
         </nav>
+
         <section className="public-gate-hero">
           <div className="public-gate-copy">
-            <p className="public-gate-kicker">A decision system for active investors</p>
-            <h1>把交易、持仓与研究<br />变成可复盘的决策记录。</h1>
-            <p className="public-gate-lede">连接交易记录、实时执行与公司信息流，在同一个工作台里追踪计划、偏差和投资判断。</p>
+            <p className="public-gate-kicker">{t.kicker}</p>
+            <h1>{t.title}</h1>
+            <p className="public-gate-lede">{t.lede}</p>
             <div className="public-gate-actions">
               <a
                 className={`google-signin${state.googleConfigured ? "" : " disabled"}`}
@@ -69,24 +144,63 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
                 aria-disabled={!state.googleConfigured}
               >
                 <span className="google-g">G</span>
-                <span>使用 Google 登录</span>
+                <span>{t.signIn}</span>
                 <ArrowRight size={17} />
               </a>
-              <span className="public-gate-privacy"><ShieldCheck size={15} /> 每个账号的数据独立保存</span>
+              <span className="public-gate-privacy"><ShieldCheck size={15} /> {t.privacy}</span>
             </div>
             {error ? <p className="auth-error">{error}</p> : null}
-            {!state.googleConfigured ? <p className="auth-config-note">公开预览已经就绪，Google OAuth 配置完成后即可登录。</p> : null}
-            <div className="public-gate-proof" aria-label="Product capabilities">
-              <span>Trading journal</span>
-              <span>Position intelligence</span>
-              <span>Equity research</span>
+            {!state.googleConfigured ? <p className="auth-config-note">{t.config}</p> : null}
+
+            <div className="public-feature-grid">
+              <article><BookOpen /><div><strong>{t.journal[0]}</strong><span>{t.journal[1]}</span></div></article>
+              <article><BarChart3 /><div><strong>{t.analyze[0]}</strong><span>{t.analyze[1]}</span></div></article>
+              <article><FileText /><div><strong>{t.research[0]}</strong><span>{t.research[1]}</span></div></article>
+              <article><BrainCircuit /><div><strong>{t.reflect[0]}</strong><span>{t.reflect[1]}</span></div></article>
             </div>
           </div>
-          <div className="public-gate-art" role="img" aria-label="Trade Record trading journal and equity research workspace preview">
-            <span>Plan → Execute → Review</span>
+
+          <div className="public-workspace" aria-label="Trade Record product preview">
+            <section className="workspace-chart-card">
+              <header><div><span>{t.market}</span><strong>NVDA · 1D</strong></div><em><i /> LIVE</em></header>
+              <div className="workspace-chart">
+                <div className="chart-y-axis"><span>142</span><span>136</span><span>130</span><span>124</span></div>
+                <div className="chart-candles">
+                  {candles.map((candle, index) => (
+                    <i
+                      className={`chart-candle ${candle.up ? "up" : "down"}`}
+                      key={`${candle.height}-${index}`}
+                      style={{ "--candle-height": `${candle.height}px`, "--body-height": `${candle.body}px`, "--base": `${candle.base}px` } as CSSProperties}
+                    ><b /></i>
+                  ))}
+                </div>
+              </div>
+              <footer><div><span>Portfolio NAV</span><strong>$284,920</strong></div><div><span>Interval change</span><strong className="positive">+4.82%</strong></div><div><span>Risk used</span><strong>38.6%</strong></div></footer>
+            </section>
+
+            <section className="workspace-positions-card">
+              <header><strong>{t.positions}</strong><span>4 ACTIVE</span></header>
+              <div className="position-row position-head"><span>TICKER</span><span>SIZE</span><span>AVG</span><span>P&amp;L</span></div>
+              <div className="position-row"><strong>NVDA</strong><span>120</span><span>128.40</span><em>+8.7%</em></div>
+              <div className="position-row"><strong>MSFT</strong><span>42</span><span>506.18</span><em>+2.1%</em></div>
+              <div className="position-row"><strong>GOOGL</strong><span>85</span><span>196.72</span><em className="negative">−1.4%</em></div>
+            </section>
+
+            <aside className="workspace-research-stack">
+              <article className="research-paper thesis-paper"><Search /><div><strong>{t.thesis}</strong><span>AI infrastructure demand remains supply constrained.</span></div><i /></article>
+              <article className="research-paper company-paper"><Building2 /><div><strong>{t.company}</strong><span>Quality · Growth · Capital allocation</span></div><b><i /><i /><i /></b></article>
+              <article className="research-paper risk-paper"><ShieldCheck /><div><strong>{t.risks}</strong><span>Valuation · Cycle · Competition</span></div><b><i /><i /><i /></b></article>
+            </aside>
+
+            <div className="workspace-notebook"><i /><i /><span /></div>
+            <div className="workspace-pen" />
           </div>
         </section>
-        <footer className="public-gate-footer">Portfolio project · Personal financial data is never part of the public workspace.</footer>
+
+        <footer className="public-gate-footer">{t.footer}</footer>
+        <button className="public-language-toggle" type="button" onClick={switchLocale} aria-label={t.switchLabel} title={t.switchLabel}>
+          <Languages size={16} /><span>{t.switchText}</span>
+        </button>
       </main>
     );
   }
@@ -102,8 +216,8 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
         </span>
         <button
           type="button"
-          title="退出登录"
-          aria-label="退出登录"
+          title="Log out"
+          aria-label="Log out"
           onClick={async () => {
             await fetch("/api/auth/logout", { method: "POST" });
             window.location.assign("/");

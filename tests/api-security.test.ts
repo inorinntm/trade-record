@@ -24,6 +24,21 @@ describe("API security boundary", () => {
     expect((await authorizeApiRequest(request, { AUTH_SESSION_SECRET: sessionSecret, APP_OWNER_EMAIL: "owner@example.com" })).status).toBe(403);
   });
 
+  it("isolates and rate-limits same-origin demo sign-ins", async () => {
+    const allowed = await authorizeApiRequest(new Request("https://app.example/api/auth/demo", {
+      method: "POST",
+      headers: { origin: "https://app.example", "sec-fetch-site": "same-origin", "cf-connecting-ip": "203.0.113.8" },
+    }), {});
+    expect(allowed).toMatchObject({ allowed: true, identity: "demo-auth:203.0.113.8" });
+    const rejected = await authorizeApiRequest(new Request("https://app.example/api/auth/demo", {
+      method: "POST",
+      headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+    }), {});
+    expect(rejected).toMatchObject({ allowed: false, status: 403 });
+    expect(apiRateLimitPolicy(new Request("https://app.example/api/auth/demo", { method: "POST" })))
+      .toMatchObject({ bucket: "demo-auth", limit: 6, windowMs: 3_600_000 });
+  });
+
   it("accepts the scheduler secret only on service routes", async () => {
     const headers = { authorization: "Bearer secret" };
     expect((await authorizeApiRequest(new Request("https://app.example/api/research/monitor", { method: "POST", headers }), { RESEARCH_SYNC_SECRET: "secret" })).allowed).toBe(true);

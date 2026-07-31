@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTH_SESSION_COOKIE, createSessionToken, safeReturnPath, userScopeForIdentity, verifySessionToken } from "../lib/auth-session";
+import { AUTH_SESSION_COOKIE, authenticateRequest, createSessionToken, safeReturnPath, userScopeForIdentity, verifySessionToken } from "../lib/auth-session";
 import { authorizeApiRequest } from "../lib/api-security";
 
 const secret = "test-session-secret-that-is-longer-than-thirty-two-characters";
@@ -15,6 +15,16 @@ describe("signed account sessions", () => {
   it("rejects expired sessions", async () => {
     const token = await createSessionToken(identity, secret, 1_700_000_000_000);
     expect(await verifySessionToken(token, secret, 1_800_000_000_000)).toBeNull();
+  });
+
+  it("supports a short-lived isolated demo session", async () => {
+    const issuedAt = Date.now();
+    const demo = { ...identity, subject: "demo:isolated-browser-session", email: "demo@trade-record.invalid" };
+    const token = await createSessionToken(demo, secret, issuedAt, 60 * 60 * 24);
+    expect(await verifySessionToken(token, secret, issuedAt + 60 * 60 * 24 * 1_000 - 1_000)).toMatchObject({ subject: demo.subject });
+    expect(await verifySessionToken(token, secret, issuedAt + 60 * 60 * 24 * 1_000)).toBeNull();
+    const request = new Request("https://app.example/api/state", { headers: { cookie: `${AUTH_SESSION_COOKIE}=${encodeURIComponent(token)}` } });
+    expect(await authenticateRequest(request, { AUTH_SESSION_SECRET: secret })).toMatchObject({ source: "demo" });
   });
 
   it("keeps return paths on the same origin", () => {

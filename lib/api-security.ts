@@ -32,6 +32,22 @@ function isServicePath(pathname: string): boolean {
 export async function authorizeApiRequest(request: Request, env: ApiSecurityEnv): Promise<ApiAccessDecision> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return { allowed: true };
+  if (url.pathname === "/api/auth/demo") {
+    const origin = request.headers.get("origin");
+    if (origin) {
+      try {
+        if (new URL(origin).origin !== url.origin) return { allowed: false, status: 403, message: "Cross-origin demo sign-in rejected." };
+      } catch {
+        return { allowed: false, status: 403, message: "Invalid demo sign-in origin." };
+      }
+    }
+    const fetchSite = request.headers.get("sec-fetch-site");
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      return { allowed: false, status: 403, message: "Cross-site demo sign-in rejected." };
+    }
+    const visitor = request.headers.get("cf-connecting-ip")?.trim() || "anonymous";
+    return { allowed: true, identity: `demo-auth:${visitor}` };
+  }
   if (url.pathname.startsWith(publicAuthPrefix)) return { allowed: true, identity: "authentication" };
   if (localHosts.has(url.hostname) || url.hostname === "trade-record.internal") {
     return { allowed: true, identity: "local-development", service: url.hostname === "trade-record.internal", scope: "legacy", owner: true };
@@ -84,6 +100,7 @@ export function apiAccessResponse(decision: ApiAccessDecision): Response | null 
 export function apiRateLimitPolicy(request: Request): { limit: number; windowMs: number; bucket: string } | null {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return null;
+  if (url.pathname === "/api/auth/demo") return { limit: 6, windowMs: 60 * 60_000, bucket: "demo-auth" };
   if (url.pathname === "/api/sync/ibkr/live") return { limit: 240, windowMs: 5 * 60_000, bucket: "gateway" };
   const mutation = !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());
   // Status reads for sync/AI routes are part of normal page hydration. Only

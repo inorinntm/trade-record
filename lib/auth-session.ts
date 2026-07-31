@@ -19,7 +19,7 @@ export type RequestIdentity = {
   email: string;
   displayName: string;
   picture: string | null;
-  source: "google" | "local";
+  source: "google" | "demo" | "local";
 };
 
 type IdentityEnv = {
@@ -52,8 +52,14 @@ async function hmac(value: string, secret: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(value)));
 }
 
-export async function createSessionToken(identity: Omit<RequestIdentity, "source">, secret: string, now = Date.now()): Promise<string> {
+export async function createSessionToken(
+  identity: Omit<RequestIdentity, "source">,
+  secret: string,
+  now = Date.now(),
+  ttlSeconds = 60 * 60 * 24 * 30,
+): Promise<string> {
   if (secret.trim().length < 32) throw new Error("AUTH_SESSION_SECRET must be at least 32 characters.");
+  if (!Number.isFinite(ttlSeconds) || ttlSeconds < 60) throw new Error("Session lifetime must be at least 60 seconds.");
   const payload: AuthSession = {
     version: 1,
     subject: identity.subject,
@@ -61,7 +67,7 @@ export async function createSessionToken(identity: Omit<RequestIdentity, "source
     displayName: identity.displayName.trim() || identity.email.trim().toLowerCase(),
     picture: identity.picture,
     issuedAt: Math.floor(now / 1000),
-    expiresAt: Math.floor(now / 1000) + 60 * 60 * 24 * 30,
+    expiresAt: Math.floor(now / 1000) + Math.floor(ttlSeconds),
   };
   const encoded = base64UrlEncode(encoder.encode(JSON.stringify(payload)));
   return `${encoded}.${base64UrlEncode(await hmac(encoded, secret))}`;
@@ -128,7 +134,13 @@ export async function authenticateRequest(request: Request, env: IdentityEnv): P
   }
   const session = await verifySessionToken(readCookie(request, AUTH_SESSION_COOKIE), env.AUTH_SESSION_SECRET);
   if (session) {
-    return { subject: session.subject, email: session.email, displayName: session.displayName, picture: session.picture, source: "google" };
+    return {
+      subject: session.subject,
+      email: session.email,
+      displayName: session.displayName,
+      picture: session.picture,
+      source: session.subject.startsWith("demo:") ? "demo" : "google",
+    };
   }
   return null;
 }

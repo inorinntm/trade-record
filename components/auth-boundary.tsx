@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { ArrowRight, BarChart3, BookOpen, BrainCircuit, Building2, FileText, Languages, LogOut, Search, ShieldCheck } from "lucide-react";
+import { ArrowRight, BarChart3, BookOpen, BrainCircuit, Building2, FileText, Languages, LogOut, Play, Search, ShieldCheck } from "lucide-react";
 
 type AuthState = {
   authenticated: boolean;
   googleConfigured: boolean;
+  demoAvailable?: boolean;
+  demo?: boolean;
   user?: { email: string; displayName: string; picture: string | null };
   capabilities?: { owner: boolean; researchWrite: boolean; gateway: boolean };
 };
@@ -19,6 +21,8 @@ const copy = {
     title: <>Trading Journal<br /><span>&amp; Equity Research</span></>,
     lede: "Connect plans, executions, positions and company research in one traceable workspace built for better decisions.",
     signIn: "Continue with Google",
+    demo: "Try the demo",
+    demoLoading: "Preparing demo…",
     privacy: "Private workspace for every account",
     config: "The public preview is ready. Google sign-in will be available after OAuth configuration.",
     footer: "Portfolio project · Personal financial data is never part of the public workspace.",
@@ -40,6 +44,8 @@ const copy = {
     title: <>交易日志<br /><span>与股票研究</span></>,
     lede: "把计划、成交、持仓和公司研究连接在同一个可追溯的工作台中，持续改善投资判断。",
     signIn: "使用 Google 登录",
+    demo: "进入演示工作区",
+    demoLoading: "正在准备演示…",
     privacy: "每个账号都有独立工作区",
     config: "公开预览已经就绪，完成 OAuth 配置后即可使用 Google 登录。",
     footer: "作品展示项目 · 个人财务数据不会进入公共工作区。",
@@ -89,6 +95,8 @@ function authErrorMessage(code: string | null, locale: Locale) {
 export function AuthBoundary({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState | null>(null);
   const [locale, setLocale] = useState<Locale>("en");
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -124,6 +132,19 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
       setLocale(next);
       document.documentElement.lang = next === "en" ? "en" : "zh-CN";
     };
+    const startDemo = async () => {
+      setDemoLoading(true);
+      setDemoError(null);
+      try {
+        const response = await fetch("/api/auth/demo", { method: "POST", credentials: "same-origin" });
+        const payload = await response.json().catch(() => ({})) as { error?: string };
+        if (!response.ok) throw new Error(payload.error || "Unable to create the demo workspace.");
+        window.location.assign("/");
+      } catch (demoSignInError) {
+        setDemoError(demoSignInError instanceof Error ? demoSignInError.message : "Unable to create the demo workspace.");
+        setDemoLoading(false);
+      }
+    };
 
     return (
       <main className="public-gate">
@@ -138,18 +159,29 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
             <h1>{t.title}</h1>
             <p className="public-gate-lede">{t.lede}</p>
             <div className="public-gate-actions">
-              <a
-                className={`google-signin${state.googleConfigured ? "" : " disabled"}`}
-                href={state.googleConfigured ? "/api/auth/google/start" : "#"}
-                aria-disabled={!state.googleConfigured}
-              >
-                <span className="google-g">G</span>
-                <span>{t.signIn}</span>
-                <ArrowRight size={17} />
-              </a>
+              <div className="public-auth-buttons">
+                <a
+                  className={`google-signin${state.googleConfigured ? "" : " disabled"}`}
+                  href={state.googleConfigured ? "/api/auth/google/start" : "#"}
+                  aria-disabled={!state.googleConfigured}
+                >
+                  <span className="google-g">G</span>
+                  <span>{t.signIn}</span>
+                  <ArrowRight size={17} />
+                </a>
+                <button
+                  className="demo-signin"
+                  type="button"
+                  onClick={() => void startDemo()}
+                  disabled={!state.demoAvailable || demoLoading}
+                >
+                  <Play size={15} fill="currentColor" />
+                  <span>{demoLoading ? t.demoLoading : t.demo}</span>
+                </button>
+              </div>
               <span className="public-gate-privacy"><ShieldCheck size={15} /> {t.privacy}</span>
             </div>
-            {error ? <p className="auth-error">{error}</p> : null}
+            {error || demoError ? <p className="auth-error">{error || demoError}</p> : null}
             {!state.googleConfigured ? <p className="auth-config-note">{t.config}</p> : null}
 
             <div className="public-feature-grid">
@@ -212,7 +244,7 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
         <span className="account-avatar">{user.displayName.slice(0, 1).toUpperCase()}</span>
         <span className="account-copy">
           <strong>{user.displayName}</strong>
-          <small>{state.capabilities?.owner ? "Owner workspace" : "Personal workspace"}</small>
+          <small>{state.capabilities?.owner ? "Owner workspace" : state.demo ? "Demo workspace · 24h" : "Personal workspace"}</small>
         </span>
         <button
           type="button"

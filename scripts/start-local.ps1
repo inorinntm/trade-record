@@ -21,10 +21,30 @@ $serverRunner = Join-Path $root "scripts\run-local-server.cmd"
 
 function Test-TradeRecord {
   try {
-    $response = Invoke-WebRequest -Uri "$url/api/sync/ibkr" -UseBasicParsing -TimeoutSec 3
+    $response = Invoke-WebRequest -Uri "$url/api/sync/ibkr" -UseBasicParsing -TimeoutSec 2
     return $response.StatusCode -eq 200
   } catch {
     return $false
+  }
+}
+
+function Stop-TradeRecordProcess {
+  param([System.Diagnostics.Process]$Process)
+  if (-not $Process) { return }
+  & taskkill.exe /PID $Process.Id /T /F 2>$null | Out-Null
+  Start-Sleep -Milliseconds 300
+}
+
+function Remove-IncompleteViteCache {
+  $viteCache = Join-Path $root "node_modules\.vite"
+  if (-not (Test-Path -LiteralPath $viteCache)) { return }
+
+  foreach ($name in @("deps", "deps_rsc", "deps_ssr")) {
+    $cachePath = Join-Path $viteCache $name
+    $metadataPath = Join-Path $cachePath "_metadata.json"
+    if ((Test-Path -LiteralPath $cachePath) -and -not (Test-Path -LiteralPath $metadataPath)) {
+      Remove-Item -LiteralPath $cachePath -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -52,7 +72,8 @@ function Get-TrackedProcess {
 
 function Wait-ForTradeRecord {
   param([System.Diagnostics.Process]$Process)
-  for ($attempt = 0; $attempt -lt 360; $attempt++) {
+  $deadline = [DateTime]::UtcNow.AddMinutes(3)
+  while ([DateTime]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 500
     if (Test-TradeRecord) { return $true }
     if ($Process -and $Process.HasExited) { return $false }
@@ -88,13 +109,21 @@ Remove-StaleProcessFile $pidFile
 Remove-StaleProcessFile $researchWorkerPidFile
 Remove-StaleProcessFile $ibkrWorkerPidFile
 Remove-StaleProcessFile $ibkrLivePidFile
+Remove-IncompleteViteCache
 
 if (-not (Test-TradeRecord)) {
   $server = Get-TrackedProcess
-  if (-not $server) { $server = Start-TradeRecord }
+  if ($server) {
+    # A live PID with an unresponsive HTTP endpoint is a false start. Restart
+    # its whole process tree instead of silently waiting on the wedged server.
+    Stop-TradeRecordProcess $server
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+  }
+  $server = Start-TradeRecord
   $ready = Wait-ForTradeRecord $server
   if (-not $ready) {
-    if ($server.HasExited) { Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue }
+    Stop-TradeRecordProcess $server
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
     $detail = LastLogLines
     if (-not $detail) { $detail = "The local server did not become ready within 3 minutes." }
     throw "Trade Record could not start.`n$detail"
@@ -121,4 +150,10 @@ if (-not $NoAutoSync) {
 }
 
 Write-Host "Trade Record is ready: $url" -ForegroundColor Green
-if (-not $NoBrowser) { Start-Process $url }
+if (-not $NoBrowser) {
+  try {
+    Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList $url
+  } catch {
+    Start-Process $url
+  }
+}

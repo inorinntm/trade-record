@@ -1,7 +1,9 @@
 {
   "name": "trade-record",
   "version": "0.1.0",
+  "description": "A full-stack trading journal and equity research workspace with IBKR sync and account-isolated data.",
   "private": true,
+  "license": "MIT",
   "engines": {
     "node": ">=22.13.0"
   },

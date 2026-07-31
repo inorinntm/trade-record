@@ -55,4 +55,5 @@ next-env.d.ts
 .ibkr-live-bridge*.log
 .ibkr-live.env
 .local-server*.log
+.local-prod-test*.log
 *.tsbuildinfo

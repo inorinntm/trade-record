@@ -1,10 +1,11 @@
 import { env } from "cloudflare:workers";
 import Decimal from "decimal.js";
 import { z } from "zod";
-import { ensureDatabase } from "../../../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../../../db/bootstrap";
 import { getD1 } from "../../../../../db";
 import { buildLiveAccountSnapshots, gatewayPositionOpeningBalance, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../../../../../lib/ibkr-live";
 import { scopedIbkrId } from "../../../../../lib/ibkr";
+import { userDataScope } from "../../../../../lib/user-scope";
 
 function loopbackRequest(request: Request) {
   const hostname = new URL(request.url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
@@ -25,18 +26,20 @@ const gatewayControlSchema = z.object({
   accountMode: z.enum(["live", "paper"]),
 });
 
-async function gatewaySetting() {
-  return getD1().prepare("SELECT gateway_sync_enabled,gateway_account_mode FROM trading_integrations WHERE id='default'")
+async function gatewaySetting(settingsId: string) {
+  return getD1().prepare("SELECT gateway_sync_enabled,gateway_account_mode FROM trading_integrations WHERE id=?").bind(settingsId)
     .first<{ gateway_sync_enabled: number; gateway_account_mode: "live" | "paper" }>();
 }
 
 export async function GET(request: Request) {
-  await ensureDatabase();
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
+  if (!scope.legacy) return Response.json({ provider: "IB Gateway socket", available: false, enabled: false, connected: false, accountMode: "live", connectedAccountMode: null, lastSeenAt: null, message: "Gateway is available only in the owner workspace.", recognizedPositions: [], readOnly: true }, { headers: { "Cache-Control": "no-store" } });
   const d1 = getD1();
   const [latest, setting] = await Promise.all([
-    d1.prepare("SELECT account_mode,completed_at,message FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
+    d1.prepare("SELECT account_mode,completed_at,message FROM sync_runs WHERE provider='ibkr-live' AND status='success' AND id NOT LIKE 'usr:%' ORDER BY completed_at DESC LIMIT 1")
       .first<{ account_mode: "live" | "paper"; completed_at: string | null; message: string }>(),
-    gatewaySetting(),
+    gatewaySetting(scope.settingsId),
   ]);
   const lastSeenAt = latest?.completed_at || null;
   const accountMode = setting?.gateway_account_mode === "paper" ? "paper" : "live";
@@ -45,7 +48,7 @@ export async function GET(request: Request) {
     p.price,p.source,p.marked_at AS markedAt
     FROM executions e JOIN trades t ON t.id=e.trade_id
     LEFT JOIN price_marks p ON p.ticker=t.ticker
-    WHERE t.account_mode=? AND e.account_mode=?
+    WHERE t.account_mode=? AND e.account_mode=? AND t.id NOT LIKE 'usr:%'
     GROUP BY t.ticker,p.price,p.source,p.marked_at
     HAVING ABS(SUM(CASE WHEN e.side='BUY' THEN CAST(e.quantity AS REAL) ELSE -CAST(e.quantity AS REAL) END)) > 0.00000001
     ORDER BY t.ticker`).bind(accountMode, accountMode).all<{ ticker: string; quantity: number; price: string | null; source: string | null; markedAt: string | null }>();
@@ -67,7 +70,9 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const configuredSecret = env.IBKR_LIVE_SYNC_SECRET?.trim();
   if (!secretMatches(request, configuredSecret)) return Response.json({ error: "IBKR live bridge is not authorized" }, { status: 401 });
-  await ensureDatabase();
+  const scope = userDataScope(request);
+  if (!scope.legacy) return Response.json({ error: "IB Gateway is available only in the owner workspace." }, { status: 403 });
+  await ensureUserWorkspace(scope.settingsId);
   const input = gatewayControlSchema.parse(await request.json());
   const d1 = getD1();
   const now = new Date().toISOString();
@@ -82,10 +87,12 @@ export async function PUT(request: Request) {
 export async function POST(request: Request) {
   const configuredSecret = env.IBKR_LIVE_SYNC_SECRET?.trim();
   if (!secretMatches(request, configuredSecret)) return Response.json({ error: "IBKR live bridge is not authorized" }, { status: 401 });
-  await ensureDatabase();
+  const scope = userDataScope(request);
+  if (!scope.legacy) return Response.json({ error: "IB Gateway is available only in the owner workspace." }, { status: 403 });
+  await ensureUserWorkspace(scope.settingsId);
   const input = ibkrLiveSnapshotSchema.parse(await request.json());
   const d1 = getD1();
-  const gateway = await gatewaySetting();
+  const gateway = await gatewaySetting(scope.settingsId);
   const selectedMode = gateway?.gateway_account_mode === "paper" ? "paper" : "live";
   if (!gateway?.gateway_sync_enabled) return Response.json({ error: "IB Gateway real-time sync is disabled in Settings" }, { status: 409 });
   if (input.accountMode !== selectedMode) return Response.json({ error: `IB Gateway is configured for ${selectedMode.toUpperCase()} in Settings` }, { status: 409 });
@@ -93,11 +100,11 @@ export async function POST(request: Request) {
   const provider = "ibkr-live";
   const accountMode = input.accountMode;
   const [existingExecutionRows, tradeRows, fillRows, orderRows, setting] = await Promise.all([
-    d1.prepare("SELECT id,trade_id FROM executions WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
-    d1.prepare("SELECT id,ticker,status,opened_at FROM trades WHERE account_mode=?").bind(accountMode).all<{ id: string; ticker: string; status: string; opened_at: string | null }>(),
-    d1.prepare("SELECT trade_id,side,quantity FROM executions WHERE account_mode=?").bind(accountMode).all<{ trade_id: string; side: "BUY" | "SELL"; quantity: string }>(),
-    d1.prepare("SELECT id,trade_id FROM orders WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
-    d1.prepare("SELECT base_currency,initial_cash_hkd,default_fx_rate FROM settings LIMIT 1").first<{ base_currency: string; initial_cash_hkd: string; default_fx_rate: string }>(),
+    d1.prepare("SELECT id,trade_id FROM executions WHERE account_mode=? AND id NOT LIKE 'usr:%'").bind(accountMode).all<{ id: string; trade_id: string }>(),
+    d1.prepare("SELECT id,ticker,status,opened_at FROM trades WHERE account_mode=? AND id NOT LIKE 'usr:%'").bind(accountMode).all<{ id: string; ticker: string; status: string; opened_at: string | null }>(),
+    d1.prepare("SELECT trade_id,side,quantity FROM executions WHERE account_mode=? AND trade_id NOT LIKE 'usr:%'").bind(accountMode).all<{ trade_id: string; side: "BUY" | "SELL"; quantity: string }>(),
+    d1.prepare("SELECT id,trade_id FROM orders WHERE account_mode=? AND id NOT LIKE 'usr:%'").bind(accountMode).all<{ id: string; trade_id: string }>(),
+    d1.prepare("SELECT base_currency,initial_cash_hkd,default_fx_rate FROM settings WHERE id='default'").first<{ base_currency: string; initial_cash_hkd: string; default_fx_rate: string }>(),
   ]);
 
   const accountSnapshots = buildLiveAccountSnapshots(input.accountValues);

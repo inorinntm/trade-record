@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { ensureDatabase } from "../../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { aiReviewJsonSchema, aiReviewSchema } from "../../../../lib/review";
 import { chatCompletionsUrl, resolveTradeAiConfig } from "../../../../lib/trading-integrations";
+import { requireOwnedValue, userDataScope } from "../../../../lib/user-scope";
 
 function extractOutputText(response: unknown) {
   const content = (response as { choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }> }).choices?.[0]?.message?.content;
@@ -12,16 +13,18 @@ function extractOutputText(response: unknown) {
 
 export async function POST(request: Request) {
   try {
-    await ensureDatabase();
-    const config = await resolveTradeAiConfig();
+    const scope = userDataScope(request);
+    await ensureUserWorkspace(scope.settingsId);
+    const config = await resolveTradeAiConfig(scope);
     if (!config.apiKey) return Response.json({ error: "AI 尚未配置，请前往设置填写 API Key" }, { status: 400 });
     const input = z.object({
       text: z.string().trim().min(2).max(4000),
       tradeId: z.string().trim().min(3).max(160),
       accountMode: z.enum(["live", "paper"]).default("live"),
     }).parse(await request.json());
+    const tradeId = requireOwnedValue(scope, input.tradeId);
     const trade = await getD1().prepare("SELECT id,ticker,strategy,direction,opened_at,closed_at FROM trades WHERE id=? AND account_mode=?")
-      .bind(input.tradeId, input.accountMode).first<{ id: string; ticker: string; strategy: string; direction: string; opened_at: string | null; closed_at: string | null }>();
+      .bind(tradeId, input.accountMode).first<{ id: string; ticker: string; strategy: string; direction: string; opened_at: string | null; closed_at: string | null }>();
     if (!trade) return Response.json({ error: "找不到当前账户的这笔交易" }, { status: 404 });
 
     const response = await fetch(chatCompletionsUrl(config.apiBase), {

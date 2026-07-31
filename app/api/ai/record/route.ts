@@ -1,12 +1,14 @@
 import { z } from "zod";
-import { ensureDatabase } from "../../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { aiRecordJsonSchema, aiRecordSchema } from "../../../../lib/ai-record";
 import { chatCompletionsUrl, resolveTradeAiConfig } from "../../../../lib/trading-integrations";
+import { userDataScope } from "../../../../lib/user-scope";
 
-export async function GET() {
-  await ensureDatabase();
-  const config = await resolveTradeAiConfig();
+export async function GET(request: Request) {
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
+  const config = await resolveTradeAiConfig(scope);
   return Response.json({
     configured: Boolean(config.apiKey && config.model),
     provider: config.provider,
@@ -28,8 +30,9 @@ function extractOutputText(response: unknown) {
 
 export async function POST(request: Request) {
   try {
-    await ensureDatabase();
-    const config = await resolveTradeAiConfig();
+    const scope = userDataScope(request);
+    await ensureUserWorkspace(scope.settingsId);
+    const config = await resolveTradeAiConfig(scope);
     if (!config.apiKey) {
       return Response.json({ error: "AI 尚未配置，请前往设置填写 API Key" }, { status: 400 });
     }
@@ -40,8 +43,8 @@ export async function POST(request: Request) {
     }).parse(await request.json());
     const d1 = getD1();
     const trades = await d1
-      .prepare("SELECT id,ticker,strategy,status FROM trades WHERE account_mode=? ORDER BY updated_at DESC LIMIT 80")
-      .bind(input.accountMode)
+      .prepare(`SELECT id,ticker,strategy,status FROM trades WHERE account_mode=? ${scope.legacy ? "AND id NOT LIKE 'usr:%'" : "AND id LIKE ?"} ORDER BY updated_at DESC LIMIT 80`)
+      .bind(input.accountMode, ...(!scope.legacy ? [`${scope.prefix}%`] : []))
       .all<{ id: string; ticker: string; strategy: string; status: string }>();
     const context = trades.results
       .map((trade) => `${trade.id} | ${trade.ticker} | ${trade.strategy} | ${trade.status}`)

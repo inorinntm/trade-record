@@ -20,6 +20,9 @@ declare namespace Cloudflare {
     MASSIVE_API_KEY?: string;
     SEC_USER_AGENT?: string;
     APP_OWNER_EMAIL?: string;
+    GOOGLE_CLIENT_ID?: string;
+    GOOGLE_CLIENT_SECRET?: string;
+    AUTH_SESSION_SECRET?: string;
     RESEARCH_SYNC_SECRET?: string;
     RESEARCH_AUTO_SYNC?: string;
     RESEARCH_SYNC_INTERVAL_SECONDS?: string;

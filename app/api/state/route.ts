@@ -1,6 +1,6 @@
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { ensureDatabase } from "../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../db/bootstrap";
 import { getD1, getDb, getFiles } from "../../../db";
 import { accountSnapshots, attachments, dailyAccountPerformance, executions, journals, marketBars, orders, priceMarks, reviews, settings, syncRuns, tradeEvents, trades } from "../../../db/schema";
 import { aiOperationSchema } from "../../../lib/ai-record";
@@ -8,6 +8,7 @@ import type { AccountMode } from "../../../lib/types";
 import { summarizeLifecycle } from "../../../lib/lifecycle";
 import { quickReviewSchema } from "../../../lib/review";
 import { parseTradingStateView, tradingStateSections, type TradingStateView } from "../../../lib/state-scope";
+import { displayJournalDate, displayTicker, ownsScopedValue, requireOwnedValue, scopedJournalDate, scopedTicker, scopedValue, userDataScope, type UserDataScope } from "../../../lib/user-scope";
 
 const decimal = z.union([z.string(), z.number()]).transform(String).refine((value) => /^-?\d+(\.\d+)?$/.test(value), "必须是有效数字");
 const optionalDecimal = z.union([decimal, z.literal(""), z.null()]).optional().transform((value) => value === "" || value === undefined ? null : value);
@@ -61,20 +62,22 @@ async function refreshLifecycle(d1: D1Database, tradeId: string, now: string) {
     .bind(summary.direction, summary.status, summary.openedAt, summary.closedAt, now, tradeId).run();
 }
 
-type ReadStateOptions = { view?: TradingStateView; accountMode?: AccountMode; tradeId?: string | null };
+type ReadStateOptions = { scope: UserDataScope; view?: TradingStateView; accountMode?: AccountMode; tradeId?: string | null };
 
-async function readState(options: ReadStateOptions = {}) {
-  await ensureDatabase();
+async function readState(options: ReadStateOptions) {
+  const scope = options.scope;
+  await ensureUserWorkspace(scope.settingsId);
   const db = getDb();
   const view = options.view ?? "data";
   const accountMode = options.accountMode ?? "live";
   const sections = tradingStateSections(view);
-  const [settingRows, allTradeRows] = await Promise.all([
-    db.select().from(settings).limit(1),
+  const [settingRows, unscopedTradeRows] = await Promise.all([
+    db.select().from(settings).where(eq(settings.id, scope.settingsId)).limit(1),
     view === "data"
       ? db.select().from(trades).orderBy(desc(trades.createdAt))
       : db.select().from(trades).where(eq(trades.accountMode, accountMode)).orderBy(desc(trades.createdAt)),
   ]);
+  const allTradeRows = unscopedTradeRows.filter((trade) => ownsScopedValue(scope, trade.id));
   const requestedTrade = view === "trade" && options.tradeId
     ? allTradeRows.find((trade) => trade.id === options.tradeId)
     : null;
@@ -83,20 +86,22 @@ async function readState(options: ReadStateOptions = {}) {
     : allTradeRows;
   const tradeIds = tradeRows.map((trade) => trade.id);
   const d1 = getD1();
+  const positionScopeSql = scope.legacy ? "AND trades.id NOT LIKE 'usr:%'" : "AND trades.id LIKE ?";
   const positionTickerRows = view !== "data" && (sections.has("priceMarks") || sections.has("marketBars"))
     ? await d1.prepare(`SELECT trades.ticker
         FROM trades
         JOIN executions ON executions.trade_id=trades.id AND executions.account_mode=trades.account_mode
         WHERE trades.account_mode=? AND executions.account_mode=?
+        ${positionScopeSql}
         GROUP BY trades.ticker
         HAVING ABS(SUM(CASE WHEN executions.side='BUY' THEN CAST(executions.quantity AS REAL) ELSE -CAST(executions.quantity AS REAL) END)) > 0.00000001
-        ORDER BY trades.ticker`).bind(accountMode, accountMode).all<{ ticker: string }>()
+        ORDER BY trades.ticker`).bind(accountMode, accountMode, ...(!scope.legacy ? [`${scope.prefix}%`] : [])).all<{ ticker: string }>()
     : { results: [] as Array<{ ticker: string }> };
   const activeTickers = positionTickerRows.results.map((row) => row.ticker);
   const relevantTickers = view === "trade" && options.tradeId
     ? [...new Set([...activeTickers, ...tradeRows.filter((trade) => trade.id === options.tradeId).map((trade) => trade.ticker)])]
     : activeTickers;
-  const [orderRows, executionRows, reviewRows, journalRows, priceRows, eventRows, syncRows, snapshotRows, dailyPerformanceRows, barRows] = await Promise.all([
+  const [unscopedOrderRows, unscopedExecutionRows, reviewRows, unscopedJournalRows, unscopedPriceRows, eventRows, unscopedSyncRows, unscopedSnapshotRows, unscopedDailyPerformanceRows, unscopedBarRows] = await Promise.all([
     sections.has("orders") && view === "data"
       ? db.select().from(orders).orderBy(desc(orders.createdAt))
       : sections.has("orders")
@@ -112,7 +117,7 @@ async function readState(options: ReadStateOptions = {}) {
     sections.has("priceMarks") && view === "data"
       ? db.select().from(priceMarks).orderBy(asc(priceMarks.ticker))
       : sections.has("priceMarks") && relevantTickers.length
-        ? db.select().from(priceMarks).where(inArray(priceMarks.ticker, relevantTickers)).orderBy(asc(priceMarks.ticker))
+        ? db.select().from(priceMarks).where(inArray(priceMarks.ticker, relevantTickers.map((ticker) => scopedTicker(scope, ticker)))).orderBy(asc(priceMarks.ticker))
         : Promise.resolve([]),
     sections.has("events") && tradeIds.length ? db.select().from(tradeEvents).where(inArray(tradeEvents.tradeId, tradeIds)).orderBy(desc(tradeEvents.occurredAt)) : Promise.resolve([]),
     sections.has("syncRuns") && view === "data"
@@ -136,6 +141,15 @@ async function readState(options: ReadStateOptions = {}) {
         ? db.select().from(marketBars).where(inArray(marketBars.ticker, relevantTickers)).orderBy(marketBars.ticker, marketBars.barTime)
         : Promise.resolve([]),
   ]);
+  const orderRows = unscopedOrderRows.filter((row) => ownsScopedValue(scope, row.id));
+  const executionRows = unscopedExecutionRows.filter((row) => ownsScopedValue(scope, row.id));
+  const journalRows = unscopedJournalRows.filter((row) => ownsScopedValue(scope, row.date)).map((row) => ({ ...row, date: displayJournalDate(scope, row.date) }));
+  const priceRows = unscopedPriceRows.filter((row) => ownsScopedValue(scope, row.ticker)).map((row) => ({ ...row, ticker: displayTicker(scope, row.ticker) }));
+  const syncRows = unscopedSyncRows.filter((row) => ownsScopedValue(scope, row.id));
+  const snapshotRows = unscopedSnapshotRows.filter((row) => ownsScopedValue(scope, row.id));
+  const dailyPerformanceRows = unscopedDailyPerformanceRows.filter((row) => ownsScopedValue(scope, row.id));
+  const ownedTickers = new Set(allTradeRows.map((trade) => trade.ticker));
+  const barRows = scope.legacy ? unscopedBarRows : unscopedBarRows.filter((row) => ownedTickers.has(row.ticker));
   const reviewIds = reviewRows.map((review) => review.id);
   const attachmentRows = sections.has("attachments")
     ? (await db.select().from(attachments).orderBy(desc(attachments.createdAt))).filter((item) =>
@@ -149,8 +163,9 @@ export async function GET(request: Request) {
   const view = parseTradingStateView(url.searchParams.get("view"));
   const accountMode: AccountMode = url.searchParams.get("accountMode") === "paper" ? "paper" : "live";
   const tradeId = url.searchParams.get("tradeId");
+  const scope = userDataScope(request);
   try {
-    return Response.json(await readState({ view, accountMode, tradeId }), {
+    return Response.json(await readState({ scope, view, accountMode, tradeId }), {
       headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
     });
   } catch (error) { return errorResponse(error, 500); }
@@ -158,10 +173,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    await ensureDatabase();
+    const scope = userDataScope(request);
+    await ensureUserWorkspace(scope.settingsId);
     const body = await request.json() as { action?: string; data?: unknown; accountMode?: AccountMode; view?: string; tradeId?: string };
     const accountMode: AccountMode = body.accountMode === "paper" ? "paper" : "live";
-    const responseState = () => readState({ view: parseTradingStateView(body.view), accountMode, tradeId: body.tradeId });
+    const responseState = () => readState({ scope, view: parseTradingStateView(body.view), accountMode, tradeId: body.tradeId });
     const db = getDb();
     const d1 = getD1();
     const now = new Date().toISOString();
@@ -170,91 +186,98 @@ export async function POST(request: Request) {
       const input = tradeSchema.parse(body.data);
       const date = now.slice(0, 10).replaceAll("-", "");
       const prefix = accountMode === "paper" ? "PAPER-" : "";
-      const count = await d1.prepare("SELECT COUNT(*) AS count FROM trades WHERE ticker = ? AND account_mode = ? AND id LIKE ?").bind(input.ticker, accountMode, `${prefix}${date}-${input.ticker}-%`).first<{ count: number }>();
-      const id = `${prefix}${date}-${input.ticker}-${String((count?.count ?? 0) + 1).padStart(2, "0")}`;
+      const count = await d1.prepare("SELECT COUNT(*) AS count FROM trades WHERE ticker = ? AND account_mode = ? AND id LIKE ?").bind(input.ticker, accountMode, `${scope.prefix}${prefix}${date}-${input.ticker}-%`).first<{ count: number }>();
+      const id = scopedValue(scope, `${prefix}${date}-${input.ticker}-${String((count?.count ?? 0) + 1).padStart(2, "0")}`);
       await db.insert(trades).values({ ...input, id, accountMode, status: "planned", currentStop: input.initialStop, thesisIntact: true, openedAt: null, closedAt: null, createdAt: now, updatedAt: now });
-      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: id, type: "plan_created", title: "建立交易计划", description: input.thesis, occurredAt: now, createdAt: now, updatedAt: now });
+      await db.insert(tradeEvents).values({ id: scopedValue(scope, crypto.randomUUID()), tradeId: id, type: "plan_created", title: "建立交易计划", description: input.thesis, occurredAt: now, createdAt: now, updatedAt: now });
       return Response.json({ ok: true, id, state: await responseState() }, { status: 201 });
     }
 
     if (body.action === "createExecution") {
       const input = executionSchema.parse(body.data);
-      const trade = await db.select().from(trades).where(eq(trades.id, input.tradeId)).limit(1);
+      const tradeId = requireOwnedValue(scope, input.tradeId);
+      const executionId = scopedValue(scope, input.id);
+      const orderId = scopedValue(scope, input.orderId);
+      const trade = await db.select().from(trades).where(eq(trades.id, tradeId)).limit(1);
       if (!trade[0]) throw new Error("Trade ID 不存在");
-      const existing = await d1.prepare("SELECT id FROM executions WHERE id = ?").bind(input.id).first();
+      const existing = await d1.prepare("SELECT id FROM executions WHERE id = ?").bind(executionId).first();
       if (existing) return Response.json({ error: "Execution ID 已存在，未写入" }, { status: 409 });
       const local = new Date(input.executedAtUtc).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(" ", "T") + "+09:00";
-      const hasOrder = await d1.prepare("SELECT id FROM orders WHERE id = ?").bind(input.orderId).first();
+      const hasOrder = await d1.prepare("SELECT id FROM orders WHERE id = ?").bind(orderId).first();
       const batch = [];
-      if (!hasOrder) batch.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.orderId, trade[0].accountMode, input.tradeId, input.side, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, "filled", input.executedAtUtc, now, now));
-      batch.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.id, trade[0].accountMode, input.tradeId, input.orderId, trade[0].ticker, input.executedAtUtc, local, input.side, input.quantity, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, input.bid, input.ask, input.fillPrice, input.commission, input.exchange, input.fxRate, input.notes, now, now));
-      batch.push(d1.prepare("UPDATE trades SET status = 'open', opened_at = COALESCE(opened_at, ?), updated_at = ? WHERE id = ?").bind(input.executedAtUtc, now, input.tradeId));
-      batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), input.tradeId, "execution", `${input.side} ${input.quantity} @ ${input.fillPrice}`, `Order ${input.orderId} · ${input.exchange || "交易所未填"}`, input.executedAtUtc, now, now));
+      if (!hasOrder) batch.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(orderId, trade[0].accountMode, tradeId, input.side, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, "filled", input.executedAtUtc, now, now));
+      batch.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(executionId, trade[0].accountMode, tradeId, orderId, trade[0].ticker, input.executedAtUtc, local, input.side, input.quantity, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, input.bid, input.ask, input.fillPrice, input.commission, input.exchange, input.fxRate, input.notes, now, now));
+      batch.push(d1.prepare("UPDATE trades SET status = 'open', opened_at = COALESCE(opened_at, ?), updated_at = ? WHERE id = ?").bind(input.executedAtUtc, now, tradeId));
+      batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(scopedValue(scope, crypto.randomUUID()), tradeId, "execution", `${input.side} ${input.quantity} @ ${input.fillPrice}`, `Order ${input.orderId} · ${input.exchange || "交易所未填"}`, input.executedAtUtc, now, now));
       await d1.batch(batch);
-      await refreshLifecycle(d1, input.tradeId, now);
+      await refreshLifecycle(d1, tradeId, now);
       return Response.json({ ok: true, state: await responseState() }, { status: 201 });
     }
 
     if (body.action === "updatePrice") {
       const input = z.object({ ticker: z.string().min(1).transform((v) => v.toUpperCase()), price: decimal, fxRate: decimal }).parse(body.data);
-      await db.insert(priceMarks).values({ ...input, source: "manual", markedAt: now, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: priceMarks.ticker, set: { price: input.price, fxRate: input.fxRate, source: "manual", markedAt: now, updatedAt: now } });
+      await db.insert(priceMarks).values({ ...input, ticker: scopedTicker(scope, input.ticker), source: "manual", markedAt: now, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: priceMarks.ticker, set: { price: input.price, fxRate: input.fxRate, source: "manual", markedAt: now, updatedAt: now } });
       return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "quickClassify") {
       const input = z.object({ tradeId: z.string().min(1), strategy: z.enum(["Unclassified", "Core", "Satellite", "Swing", "Moonshot"]) }).parse(body.data);
-      await db.update(trades).set({ strategy: input.strategy, updatedAt: now }).where(eq(trades.id, input.tradeId));
-      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "classification", title: `分类为 ${input.strategy}`, description: "使用快速预设更新", occurredAt: now, createdAt: now, updatedAt: now });
+      const tradeId = requireOwnedValue(scope, input.tradeId);
+      await db.update(trades).set({ strategy: input.strategy, updatedAt: now }).where(eq(trades.id, tradeId));
+      await db.insert(tradeEvents).values({ id: scopedValue(scope, crypto.randomUUID()), tradeId, type: "classification", title: `分类为 ${input.strategy}`, description: "使用快速预设更新", occurredAt: now, createdAt: now, updatedAt: now });
       return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "mergeTrades") {
       const input = z.object({ sourceTradeId: z.string().min(3), targetTradeId: z.string().min(3) }).parse(body.data);
-      if (input.sourceTradeId === input.targetTradeId) throw new Error("不能把交易合并到自身");
+      const sourceTradeId = requireOwnedValue(scope, input.sourceTradeId);
+      const targetTradeId = requireOwnedValue(scope, input.targetTradeId);
+      if (sourceTradeId === targetTradeId) throw new Error("不能把交易合并到自身");
       const rows = await d1.prepare("SELECT id,ticker,account_mode FROM trades WHERE id IN (?,?)")
-        .bind(input.sourceTradeId, input.targetTradeId).all<{ id: string; ticker: string; account_mode: AccountMode }>();
-      const source = rows.results.find((row) => row.id === input.sourceTradeId);
-      const target = rows.results.find((row) => row.id === input.targetTradeId);
+        .bind(sourceTradeId, targetTradeId).all<{ id: string; ticker: string; account_mode: AccountMode }>();
+      const source = rows.results.find((row) => row.id === sourceTradeId);
+      const target = rows.results.find((row) => row.id === targetTradeId);
       if (!source || !target) throw new Error("找不到要合并的交易");
       if (source.account_mode !== target.account_mode || source.ticker !== target.ticker) throw new Error("只能合并同一账户、同一 Ticker 的交易");
       const reviewRows = await d1.prepare("SELECT id,trade_id FROM reviews WHERE trade_id IN (?,?)")
-        .bind(input.sourceTradeId, input.targetTradeId).all<{ id: string; trade_id: string }>();
-      if (reviewRows.results.some((row) => row.trade_id === input.sourceTradeId) && reviewRows.results.some((row) => row.trade_id === input.targetTradeId)) {
+        .bind(sourceTradeId, targetTradeId).all<{ id: string; trade_id: string }>();
+      if (reviewRows.results.some((row) => row.trade_id === sourceTradeId) && reviewRows.results.some((row) => row.trade_id === targetTradeId)) {
         throw new Error("两个交易都已有复盘，请先保留其中一个复盘再合并");
       }
       const statements = [
-        d1.prepare("UPDATE executions SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
-        d1.prepare("UPDATE orders SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
-        d1.prepare("UPDATE trade_events SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
-        d1.prepare("UPDATE attachments SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
-        d1.prepare("UPDATE reviews SET trade_id=?,updated_at=? WHERE trade_id=?").bind(input.targetTradeId, now, input.sourceTradeId),
-        d1.prepare("DELETE FROM trades WHERE id=?").bind(input.sourceTradeId),
+        d1.prepare("UPDATE executions SET trade_id=?,updated_at=? WHERE trade_id=?").bind(targetTradeId, now, sourceTradeId),
+        d1.prepare("UPDATE orders SET trade_id=?,updated_at=? WHERE trade_id=?").bind(targetTradeId, now, sourceTradeId),
+        d1.prepare("UPDATE trade_events SET trade_id=?,updated_at=? WHERE trade_id=?").bind(targetTradeId, now, sourceTradeId),
+        d1.prepare("UPDATE attachments SET trade_id=?,updated_at=? WHERE trade_id=?").bind(targetTradeId, now, sourceTradeId),
+        d1.prepare("UPDATE reviews SET trade_id=?,updated_at=? WHERE trade_id=?").bind(targetTradeId, now, sourceTradeId),
+        d1.prepare("DELETE FROM trades WHERE id=?").bind(sourceTradeId),
         d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), input.targetTradeId, "lifecycle_merge", "合并完整交易", `并入 ${input.sourceTradeId}`, now, now, now),
+          .bind(scopedValue(scope, crypto.randomUUID()), targetTradeId, "lifecycle_merge", "合并完整交易", `并入 ${sourceTradeId}`, now, now, now),
       ];
       await d1.batch(statements);
-      await refreshLifecycle(d1, input.targetTradeId, now);
-      return Response.json({ ok: true, targetTradeId: input.targetTradeId, state: await responseState() });
+      await refreshLifecycle(d1, targetTradeId, now);
+      return Response.json({ ok: true, targetTradeId, state: await responseState() });
     }
 
     if (body.action === "splitTrade") {
       const input = z.object({ tradeId: z.string().min(3), executionIds: z.array(z.string().min(1)).min(1).max(500) }).parse(body.data);
-      const source = await d1.prepare("SELECT id,ticker,account_mode FROM trades WHERE id=?").bind(input.tradeId)
+      const tradeId = requireOwnedValue(scope, input.tradeId);
+      const uniqueIds = [...new Set(input.executionIds.map((id) => requireOwnedValue(scope, id)))];
+      const source = await d1.prepare("SELECT id,ticker,account_mode FROM trades WHERE id=?").bind(tradeId)
         .first<{ id: string; ticker: string; account_mode: AccountMode }>();
       if (!source) throw new Error("找不到要拆分的交易");
-      const uniqueIds = [...new Set(input.executionIds)];
       const selected = await d1.prepare(`SELECT id,order_id,executed_at_utc FROM executions WHERE trade_id=? AND id IN (${uniqueIds.map(() => "?").join(",")})`)
-        .bind(input.tradeId, ...uniqueIds).all<{ id: string; order_id: string; executed_at_utc: string }>();
+        .bind(tradeId, ...uniqueIds).all<{ id: string; order_id: string; executed_at_utc: string }>();
       if (selected.results.length !== uniqueIds.length) throw new Error("部分成交不属于当前交易");
-      const total = await d1.prepare("SELECT COUNT(*) AS count FROM executions WHERE trade_id=?").bind(input.tradeId).first<{ count: number }>();
+      const total = await d1.prepare("SELECT COUNT(*) AS count FROM executions WHERE trade_id=?").bind(tradeId).first<{ count: number }>();
       if (selected.results.length >= (total?.count ?? 0)) throw new Error("请至少保留一笔成交在原交易中");
       const firstAt = [...selected.results].sort((a, b) => a.executed_at_utc.localeCompare(b.executed_at_utc))[0].executed_at_utc;
       const date = firstAt.slice(0, 10).replaceAll("-", "");
-      const newTradeId = `${source.account_mode === "paper" ? "PAPER" : "LIVE"}-${source.ticker}-${date}-${crypto.randomUUID().slice(0, 8)}`;
+      const newTradeId = scopedValue(scope, `${source.account_mode === "paper" ? "PAPER" : "LIVE"}-${source.ticker}-${date}-${crypto.randomUUID().slice(0, 8)}`);
       const statements: D1PreparedStatement[] = [
         d1.prepare(`INSERT INTO trades (id,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,created_at,updated_at)
           SELECT ?,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,?,? FROM trades WHERE id=?`)
-          .bind(newTradeId, now, now, input.tradeId),
+          .bind(newTradeId, now, now, tradeId),
       ];
       const selectedByOrder = new Map<string, string[]>();
       for (const fill of selected.results) selectedByOrder.set(fill.order_id, [...(selectedByOrder.get(fill.order_id) || []), fill.id]);
@@ -263,7 +286,7 @@ export async function POST(request: Request) {
         if (allOrderFills.results.length === fillIds.length) {
           statements.push(d1.prepare("UPDATE orders SET trade_id=?,updated_at=? WHERE id=?").bind(newTradeId, now, orderId));
         } else {
-          const newOrderId = `SPLIT-${crypto.randomUUID()}`;
+          const newOrderId = scopedValue(scope, `SPLIT-${crypto.randomUUID()}`);
           statements.push(d1.prepare("INSERT INTO orders (id,account_mode,trade_id,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,created_at,updated_at) SELECT ?,account_mode,?,side,order_type,tif,planned_price,final_limit_price,status,submitted_at,?,? FROM orders WHERE id=?")
             .bind(newOrderId, newTradeId, now, now, orderId));
           statements.push(d1.prepare(`UPDATE executions SET order_id=?,updated_at=? WHERE id IN (${fillIds.map(() => "?").join(",")})`).bind(newOrderId, now, ...fillIds));
@@ -272,12 +295,12 @@ export async function POST(request: Request) {
       statements.push(
         d1.prepare(`UPDATE executions SET trade_id=?,updated_at=? WHERE id IN (${uniqueIds.map(() => "?").join(",")})`).bind(newTradeId, now, ...uniqueIds),
         d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), input.tradeId, "lifecycle_split", "拆分完整交易", `${uniqueIds.length} 笔成交移至 ${newTradeId}`, now, now, now),
+          .bind(scopedValue(scope, crypto.randomUUID()), tradeId, "lifecycle_split", "拆分完整交易", `${uniqueIds.length} 笔成交移至 ${newTradeId}`, now, now, now),
         d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), newTradeId, "lifecycle_split", "由原交易拆分", `来自 ${input.tradeId}`, now, now, now),
+          .bind(scopedValue(scope, crypto.randomUUID()), newTradeId, "lifecycle_split", "由原交易拆分", `来自 ${tradeId}`, now, now, now),
       );
       await d1.batch(statements);
-      await refreshLifecycle(d1, input.tradeId, now);
+      await refreshLifecycle(d1, tradeId, now);
       await refreshLifecycle(d1, newTradeId, now);
       return Response.json({ ok: true, newTradeId, state: await responseState() });
     }
@@ -289,24 +312,27 @@ export async function POST(request: Request) {
         if (operation.kind === "update_trade") {
           let tradeId = operation.tradeId;
           if (!tradeId && operation.ticker) {
-            const match = await d1.prepare("SELECT id FROM trades WHERE ticker=? AND account_mode=? ORDER BY updated_at DESC LIMIT 1").bind(operation.ticker.toUpperCase(), accountMode).first<{ id: string }>();
+            const ownershipSql = scope.legacy ? "AND id NOT LIKE 'usr:%'" : "AND id LIKE ?";
+            const match = await d1.prepare(`SELECT id FROM trades WHERE ticker=? AND account_mode=? ${ownershipSql} ORDER BY updated_at DESC LIMIT 1`)
+              .bind(operation.ticker.toUpperCase(), accountMode, ...(!scope.legacy ? [`${scope.prefix}%`] : [])).first<{ id: string }>();
             tradeId = match?.id ?? null;
           }
           if (!tradeId) throw new Error(`找不到 ${operation.ticker || "指定"} 的交易记录`);
+          tradeId = requireOwnedValue(scope, tradeId);
           batch.push(d1.prepare("UPDATE trades SET strategy=COALESCE(?,strategy),notes=CASE WHEN ?='' THEN notes WHEN notes='' THEN ? ELSE notes || char(10) || ? END,updated_at=? WHERE id=?")
             .bind(operation.strategy, operation.note, operation.note, operation.note, now, tradeId));
           batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-            .bind(crypto.randomUUID(), tradeId, "ai_note", "AI 整理记录", operation.note || `分类为 ${operation.strategy}`, now, now, now));
+            .bind(scopedValue(scope, crypto.randomUUID()), tradeId, "ai_note", "AI 整理记录", operation.note || `分类为 ${operation.strategy}`, now, now, now));
         }
         if (operation.kind === "update_price") {
           if (!operation.ticker || operation.price === null) throw new Error("价格记录缺少 Ticker 或价格");
           batch.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at")
-            .bind(operation.ticker.toUpperCase(), String(operation.price), String(operation.fxRate || 1), "ai-user-input", now, now, now));
+            .bind(scopedTicker(scope, operation.ticker), String(operation.price), String(operation.fxRate || 1), "ai-user-input", now, now, now));
         }
         if (operation.kind === "add_journal") {
-          const date = operation.journalDate || now.slice(0, 10);
+          const date = scopedJournalDate(scope, operation.journalDate || now.slice(0, 10));
           batch.push(d1.prepare("INSERT INTO journals (id,date,market_regime,spy_qqq_trend,volatility,trades_summary,emotion,fomo,rule_violation,summary,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(date) DO UPDATE SET emotion=excluded.emotion,fomo=excluded.fomo,rule_violation=excluded.rule_violation,summary=CASE WHEN journals.summary='' THEN excluded.summary ELSE journals.summary || char(10) || excluded.summary END,updated_at=excluded.updated_at")
-            .bind(crypto.randomUUID(), date, "", "", "", "", operation.emotion, operation.fomo ? 1 : 0, operation.ruleViolation ? 1 : 0, operation.journalSummary || operation.note, now, now));
+            .bind(scopedValue(scope, crypto.randomUUID()), date, "", "", "", "", operation.emotion, operation.fomo ? 1 : 0, operation.ruleViolation ? 1 : 0, operation.journalSummary || operation.note, now, now));
         }
       }
       await d1.batch(batch);
@@ -315,33 +341,37 @@ export async function POST(request: Request) {
 
     if (body.action === "saveJournal") {
       const input = journalSchema.parse(body.data);
-      await db.insert(journals).values({ id: crypto.randomUUID(), ...input, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: journals.date, set: { ...input, updatedAt: now } });
+      const storedInput = { ...input, date: scopedJournalDate(scope, input.date) };
+      await db.insert(journals).values({ id: scopedValue(scope, crypto.randomUUID()), ...storedInput, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: journals.date, set: { ...storedInput, updatedAt: now } });
       return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "saveReview") {
       const input = reviewSchema.parse(body.data);
-      const { markClosed, ...review } = input;
-      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, input.tradeId)).limit(1);
-      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, input.tradeId));
-      else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
-      if (markClosed) await db.update(trades).set({ status: "closed", closedAt: input.closeDate, updatedAt: now }).where(eq(trades.id, input.tradeId));
-      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: markClosed ? "完成平仓复盘" : "保存阶段复盘", description: `${input.exitReason} · 计划遵守 ${input.planAdherence}`, occurredAt: input.closeDate, createdAt: now, updatedAt: now });
+      const tradeId = requireOwnedValue(scope, input.tradeId);
+      const { markClosed, ...reviewInput } = input;
+      const review = { ...reviewInput, tradeId };
+      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, tradeId)).limit(1);
+      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, tradeId));
+      else await db.insert(reviews).values({ id: scopedValue(scope, crypto.randomUUID()), ...review, createdAt: now, updatedAt: now });
+      if (markClosed) await db.update(trades).set({ status: "closed", closedAt: input.closeDate, updatedAt: now }).where(eq(trades.id, tradeId));
+      await db.insert(tradeEvents).values({ id: scopedValue(scope, crypto.randomUUID()), tradeId, type: "review", title: markClosed ? "完成平仓复盘" : "保存阶段复盘", description: `${input.exitReason} · 计划遵守 ${input.planAdherence}`, occurredAt: input.closeDate, createdAt: now, updatedAt: now });
       return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "saveQuickReview") {
       const input = quickReviewSchema.parse(body.data);
+      const tradeId = requireOwnedValue(scope, input.tradeId);
       const trade = await d1.prepare("SELECT id,ticker FROM trades WHERE id=? AND account_mode=?")
-        .bind(input.tradeId, accountMode).first<{ id: string; ticker: string }>();
+        .bind(tradeId, accountMode).first<{ id: string; ticker: string }>();
       if (!trade) throw new Error("找不到当前账户的这笔交易");
       const fills = await d1.prepare("SELECT id,side,quantity,executed_at_utc FROM executions WHERE trade_id=? ORDER BY executed_at_utc,id")
-        .bind(input.tradeId).all<{ id: string; side: "BUY" | "SELL"; quantity: string; executed_at_utc: string }>();
+        .bind(tradeId).all<{ id: string; side: "BUY" | "SELL"; quantity: string; executed_at_utc: string }>();
       const lifecycle = summarizeLifecycle(fills.results.map((fill) => ({ id: fill.id, side: fill.side, quantity: fill.quantity, executedAtUtc: fill.executed_at_utc })));
       if (lifecycle.status !== "closed" || !lifecycle.closedAt) throw new Error("只有仓位已经归零的完整交易可以复盘");
       if (lifecycle.crossedZero) throw new Error("这笔反手交易需要先拆分，再分别复盘");
       const review = {
-        tradeId: input.tradeId,
+        tradeId,
         closeDate: lifecycle.closedAt,
         exitReason: input.exitReason,
         mfe: null,
@@ -363,33 +393,39 @@ export async function POST(request: Request) {
         ruleViolation: input.ruleViolation,
         summary: input.summary,
       };
-      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, input.tradeId)).limit(1);
-      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, input.tradeId));
-      else await db.insert(reviews).values({ id: crypto.randomUUID(), ...review, createdAt: now, updatedAt: now });
-      await db.insert(tradeEvents).values({ id: crypto.randomUUID(), tradeId: input.tradeId, type: "review", title: existing[0] ? "更新轻量复盘" : "完成轻量复盘", description: `${input.exitReason} · ${input.planAdherence} · 执行 ${input.quality}/5${input.ruleViolation ? " · 有违规" : ""}`, occurredAt: lifecycle.closedAt, createdAt: now, updatedAt: now });
+      const existing = await db.select().from(reviews).where(eq(reviews.tradeId, tradeId)).limit(1);
+      if (existing[0]) await db.update(reviews).set({ ...review, updatedAt: now }).where(eq(reviews.tradeId, tradeId));
+      else await db.insert(reviews).values({ id: scopedValue(scope, crypto.randomUUID()), ...review, createdAt: now, updatedAt: now });
+      await db.insert(tradeEvents).values({ id: scopedValue(scope, crypto.randomUUID()), tradeId, type: "review", title: existing[0] ? "更新轻量复盘" : "完成轻量复盘", description: `${input.exitReason} · ${input.planAdherence} · 执行 ${input.quality}/5${input.ruleViolation ? " · 有违规" : ""}`, occurredAt: lifecycle.closedAt, createdAt: now, updatedAt: now });
       return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "deleteTrade" || body.action === "deleteExecution" || body.action === "deleteOrder") {
       const input = z.object({ id: z.string().min(1) }).parse(body.data);
+      const id = requireOwnedValue(scope, input.id);
       if (body.action === "deleteTrade") {
-        const linked = await db.select({ objectKey: attachments.objectKey }).from(attachments).where(eq(attachments.tradeId, input.id));
+        const linked = await db.select({ objectKey: attachments.objectKey }).from(attachments).where(eq(attachments.tradeId, id));
         await Promise.all(linked.map((item) => getFiles().delete(item.objectKey)));
-        await db.delete(trades).where(eq(trades.id, input.id));
+        await db.delete(trades).where(eq(trades.id, id));
       }
-      if (body.action === "deleteExecution") await db.delete(executions).where(eq(executions.id, input.id));
-      if (body.action === "deleteOrder") await db.delete(orders).where(eq(orders.id, input.id));
+      if (body.action === "deleteExecution") await db.delete(executions).where(eq(executions.id, id));
+      if (body.action === "deleteOrder") await db.delete(orders).where(eq(orders.id, id));
       return Response.json({ ok: true, state: await responseState() });
     }
 
     if (body.action === "importExecutions") {
-      const rows = z.array(executionSchema).min(1).max(5000).parse(body.data);
+      const rows = z.array(executionSchema).min(1).max(5000).parse(body.data).map((row) => ({
+        ...row,
+        id: scopedValue(scope, row.id),
+        orderId: scopedValue(scope, row.orderId),
+        tradeId: requireOwnedValue(scope, row.tradeId),
+      }));
       const ids = rows.map((row) => row.id);
       if (new Set(ids).size !== ids.length) return Response.json({ error: "导入文件内存在重复 Execution ID，未写入任何数据" }, { status: 409 });
-      const knownTrades = new Map((await db.select().from(trades)).map((t) => [t.id, t]));
+      const knownTrades = new Map((await db.select().from(trades)).filter((trade) => ownsScopedValue(scope, trade.id)).map((t) => [t.id, t]));
       const existing = await d1.prepare(`SELECT id FROM executions WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all<{ id: string }>();
       if (existing.results.length) return Response.json({ error: `Execution ID 已存在：${existing.results.map((r: { id: string }) => r.id).join(", ")}。未写入任何数据` }, { status: 409 });
-      const knownOrders = new Set((await db.select({ id: orders.id }).from(orders)).map((o) => o.id));
+      const knownOrders = new Set((await db.select({ id: orders.id }).from(orders)).filter((order) => ownsScopedValue(scope, order.id)).map((o) => o.id));
       const batch = [];
       for (const input of rows) {
         const trade = knownTrades.get(input.tradeId);
@@ -407,6 +443,7 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "restoreBackup") {
+      if (!scope.legacy) throw new Error("Backup restore is currently available only in the owner workspace.");
       const backup = z.object({
         schemaVersion: z.literal(1), exportedAt: z.string(), settings: z.record(z.string(), z.unknown()),
         trades: z.array(z.record(z.string(), z.unknown())).max(10000), orders: z.array(z.record(z.string(), z.unknown())).max(30000),
@@ -434,7 +471,10 @@ export async function POST(request: Request) {
         { table: "market_bars", rows: backup.marketBars, fields: { id:"id",ticker:"ticker",interval:"interval",barTime:"bar_time",open:"open",high:"high",low:"low",close:"close",vwap:"vwap",volume:"volume",source:"source",fetchedAt:"fetched_at",createdAt:"created_at",updatedAt:"updated_at" } },
       ] as const;
       const restoreDefaults: Record<string, string | number> = { account_mode: "live", emotion_tag: "平静", mistake_tags: "[]", strength_tags: "[]", rule_violation: 0, summary: "" };
-      const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "daily_account_performance", "account_snapshots", "market_bars", "trades", "settings"].map((table) => d1.prepare(`DELETE FROM ${table}`));
+      const keyColumns: Record<string, string> = { price_marks: "ticker", journals: "date" };
+      const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "daily_account_performance", "account_snapshots", "trades"]
+        .map((table) => d1.prepare(`DELETE FROM ${table} WHERE ${keyColumns[table] || "id"} NOT LIKE 'usr:%'`));
+      batch.push(d1.prepare("DELETE FROM market_bars"), d1.prepare("DELETE FROM settings WHERE id='default'"));
       for (const spec of tableSpecs) {
         const entries = Object.entries(spec.fields);
         for (const row of spec.rows) {

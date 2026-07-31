@@ -4,6 +4,7 @@ import handler from "vinext/server/app-router-entry";
 import { runResearchMonitoringCycle } from "../lib/research/monitoring-cycle";
 import { completedAfterAutoSyncCutoff, ibkrAutoSyncWindow } from "../lib/ibkr-auto-sync";
 import { apiAccessResponse, apiRateLimitPolicy, authorizeApiRequest } from "../lib/api-security";
+import { USER_EMAIL_HEADER, USER_NAME_HEADER, USER_SCOPE_HEADER } from "../lib/user-scope";
 
 interface Env {
   ASSETS: Fetcher;
@@ -22,6 +23,9 @@ interface Env {
   RESEARCH_MARKET_SUMMARY_MINUTES?: string;
   RESEARCH_SYNC_SECRET?: string;
   APP_OWNER_EMAIL?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  AUTH_SESSION_SECRET?: string;
   IMAGES: {
     input(stream: ReadableStream): {
       transform(options: Record<string, unknown>): {
@@ -68,7 +72,7 @@ function rateLimitResponse(request: Request, identity: string): Response | null 
 async function latestFlexSyncAttempt(env: Env, mode: ScheduledAccountMode): Promise<string | null> {
   const provider = mode === "paper" ? "ibkr-paper-flex" : "ibkr-flex";
   try {
-    const row = await env.DB.prepare("SELECT COALESCE(completed_at,started_at) AS sync_at FROM sync_runs WHERE account_mode=? AND provider=? AND status IN ('running','success') ORDER BY COALESCE(completed_at,started_at) DESC LIMIT 1")
+    const row = await env.DB.prepare("SELECT COALESCE(completed_at,started_at) AS sync_at FROM sync_runs WHERE account_mode=? AND provider=? AND status IN ('running','success') AND id NOT LIKE 'usr:%' ORDER BY COALESCE(completed_at,started_at) DESC LIMIT 1")
       .bind(mode, provider).first<{ sync_at: string | null }>();
     return row?.sync_at || null;
   } catch {
@@ -111,7 +115,7 @@ const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    const access = authorizeApiRequest(request, env);
+    const access = await authorizeApiRequest(request, env);
     const denied = apiAccessResponse(access);
     if (denied) return denied;
     const limited = rateLimitResponse(request, access.identity || "anonymous");
@@ -128,7 +132,13 @@ const worker = {
       }, allowedWidths);
     }
 
-    return handler.fetch(request, env, ctx);
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.delete(USER_SCOPE_HEADER);
+    forwardedHeaders.delete(USER_EMAIL_HEADER);
+    forwardedHeaders.delete(USER_NAME_HEADER);
+    if (access.scope) forwardedHeaders.set(USER_SCOPE_HEADER, access.scope);
+    if (access.identity) forwardedHeaders.set(USER_EMAIL_HEADER, access.identity);
+    return handler.fetch(new Request(request, { headers: forwardedHeaders }), env, ctx);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {

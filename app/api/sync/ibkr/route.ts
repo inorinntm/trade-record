@@ -1,20 +1,22 @@
 import { env } from "cloudflare:workers";
-import { ensureDatabase } from "../../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { fetchFlexReport, IbkrFlexError, parseFlexReport, scopedIbkrId } from "../../../../lib/ibkr";
 import { fetchMassiveBars, minuteBenchmark } from "../../../../lib/massive";
 import type { AccountMode } from "../../../../lib/types";
 import { resolveIbkrCredentials } from "../../../../lib/trading-integrations";
 import Decimal from "decimal.js";
+import { ownsScopedValue, scopedTicker, scopedValue, userDataScope } from "../../../../lib/user-scope";
 
-export async function GET() {
-  await ensureDatabase();
-  const [live, paper] = await Promise.all([resolveIbkrCredentials("live"), resolveIbkrCredentials("paper")]);
+export async function GET(request: Request) {
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
+  const [live, paper] = await Promise.all([resolveIbkrCredentials("live", scope), resolveIbkrCredentials("paper", scope)]);
   const d1 = getD1();
   const [latestGateway, gatewaySetting] = await Promise.all([
-    d1.prepare("SELECT account_mode,completed_at FROM sync_runs WHERE provider='ibkr-live' AND status='success' ORDER BY completed_at DESC LIMIT 1")
-      .first<{ account_mode: AccountMode; completed_at: string | null }>(),
-    d1.prepare("SELECT gateway_sync_enabled,gateway_account_mode FROM trading_integrations WHERE id='default'")
+    scope.legacy ? d1.prepare("SELECT account_mode,completed_at FROM sync_runs WHERE provider='ibkr-live' AND status='success' AND id NOT LIKE 'usr:%' ORDER BY completed_at DESC LIMIT 1")
+      .first<{ account_mode: AccountMode; completed_at: string | null }>() : Promise.resolve(null),
+    d1.prepare("SELECT gateway_sync_enabled,gateway_account_mode FROM trading_integrations WHERE id=?").bind(scope.settingsId)
       .first<{ gateway_sync_enabled: number; gateway_account_mode: AccountMode }>(),
   ]);
   const gatewayLastSeenAt = latestGateway?.completed_at || null;
@@ -44,20 +46,21 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  await ensureDatabase();
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
   let accountMode: AccountMode = "live";
   try {
     const body = await request.json() as { accountMode?: AccountMode };
     if (body.accountMode === "paper") accountMode = "paper";
   } catch { /* Backward-compatible empty request body. */ }
-  const config = await resolveIbkrCredentials(accountMode);
+  const config = await resolveIbkrCredentials(accountMode, scope);
   if (!config.token || !config.queryId) {
     const label = accountMode === "paper" ? "Paper Trading" : "LIVE";
     return Response.json({ error: `${label} Flex 尚未配置，请填写独立的 Token 和 Query ID` }, { status: 400 });
   }
 
   const d1 = getD1();
-  const id = crypto.randomUUID();
+  const id = scopedValue(scope, crypto.randomUUID());
   const provider = accountMode === "paper" ? "ibkr-paper-flex" : "ibkr-flex";
   const startedAt = new Date().toISOString();
   await d1.prepare("INSERT INTO sync_runs (id,account_mode,provider,status,imported_executions,updated_prices,skipped_duplicates,message,started_at,completed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
@@ -72,8 +75,13 @@ export async function POST(request: Request) {
       d1.prepare("SELECT id,trade_id FROM orders WHERE account_mode=?").bind(accountMode).all<{ id: string; trade_id: string }>(),
       d1.prepare("SELECT trade_id,side,quantity FROM executions WHERE account_mode=?").bind(accountMode).all<{ trade_id: string; side: "BUY" | "SELL"; quantity: string }>(),
       d1.prepare("SELECT id FROM executions WHERE account_mode=? AND benchmark_price IS NOT NULL").bind(accountMode).all<{ id: string }>(),
-      d1.prepare("SELECT base_currency, initial_cash_hkd, default_fx_rate FROM settings LIMIT 1").first<{ base_currency: string; initial_cash_hkd: string; default_fx_rate: string }>(),
+      d1.prepare("SELECT base_currency, initial_cash_hkd, default_fx_rate FROM settings WHERE id=?").bind(scope.settingsId).first<{ base_currency: string; initial_cash_hkd: string; default_fx_rate: string }>(),
     ]);
+    existingExecutions.results = existingExecutions.results.filter((row) => ownsScopedValue(scope, row.id));
+    existingTrades.results = existingTrades.results.filter((row) => ownsScopedValue(scope, row.id));
+    existingOrders.results = existingOrders.results.filter((row) => ownsScopedValue(scope, row.id));
+    existingLifecycleFills.results = existingLifecycleFills.results.filter((row) => ownsScopedValue(scope, row.trade_id));
+    existingBenchmarks.results = existingBenchmarks.results.filter((row) => ownsScopedValue(scope, row.id));
     const detectedCurrency = (
       parsed.accountSummary?.currency
       || parsed.dailyPerformance[0]?.currency
@@ -100,13 +108,13 @@ export async function POST(request: Request) {
     let skipped = 0;
     const now = new Date().toISOString();
     if (accountMode === "live" && /^[A-Z]{3}$/.test(detectedCurrency)) {
-      statements.push(d1.prepare("UPDATE settings SET base_currency=?,default_fx_rate=?,updated_at=? WHERE id='default'")
-        .bind(detectedCurrency, fallbackFxRate, now));
+      statements.push(d1.prepare("UPDATE settings SET base_currency=?,default_fx_rate=?,updated_at=? WHERE id=?")
+        .bind(detectedCurrency, fallbackFxRate, now, scope.settingsId));
     }
 
     for (const item of [...parsed.trades].sort((a, b) => a.executedAtUtc.localeCompare(b.executedAtUtc) || a.executionId.localeCompare(b.executionId))) {
-      const executionId = scopedIbkrId(accountMode, item.executionId);
-      const baseOrderId = scopedIbkrId(accountMode, item.orderId);
+      const executionId = scopedValue(scope, scopedIbkrId(accountMode, item.executionId));
+      const baseOrderId = scopedValue(scope, scopedIbkrId(accountMode, item.orderId));
       const local = new Date(item.executedAtUtc).toLocaleString("sv-SE", { timeZone: "Asia/Tokyo" }).replace(" ", "T") + "+09:00";
       const existingTradeId = executionTrade.get(executionId);
       if (existingTradeId) {
@@ -120,11 +128,11 @@ export async function POST(request: Request) {
       let lifecycle = openByTicker.get(item.ticker);
       if (!lifecycle) {
         const date = item.executedAtUtc.slice(0, 10).replaceAll("-", "");
-        const tradeId = `${accountMode === "paper" ? "PAPER" : "LIVE"}-${item.ticker}-${date}-${crypto.randomUUID().slice(0, 8)}`;
+        const tradeId = scopedValue(scope, `${accountMode === "paper" ? "PAPER" : "LIVE"}-${item.ticker}-${date}-${crypto.randomUUID().slice(0, 8)}`);
         statements.push(d1.prepare(`INSERT INTO trades (id,account_mode,ticker,name,strategy,direction,status,setup,thesis,catalyst,holding_period,planned_entry,initial_stop,current_stop,target_1,target_2,account_equity_hkd,risk_percent,position_cap_hkd,fx_rate,invalidation,exit_rules,pre_trade_emotion,confidence,notes,thesis_intact,opened_at,closed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .bind(tradeId, accountMode, item.ticker, item.name, accountMode === "paper" ? "Swing" : "Unclassified", item.side === "SELL" ? "Short" : "Long", "open", "IBKR 自动同步", "", "", "", null, null, null, null, null, setting?.initial_cash_hkd || "0", "0", "0", item.fxRate || fallbackFxRate, "", "", "", 3, `${accountMode === "paper" ? "Paper" : "LIVE"} · IBKR ${item.accountId.slice(-4)}`, 1, item.executedAtUtc, null, now, now));
         statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), tradeId, "lifecycle_open", `开始 ${item.side === "SELL" ? "Short" : "Long"} 完整交易`, "首次开仓成交由 IBKR Flex 自动导入", item.executedAtUtc, now, now));
+          .bind(scopedValue(scope, crypto.randomUUID()), tradeId, "lifecycle_open", `开始 ${item.side === "SELL" ? "Short" : "Long"} 完整交易`, "首次开仓成交由 IBKR Flex 自动导入", item.executedAtUtc, now, now));
         tradeIds.add(tradeId);
         lifecycle = { id: tradeId, quantity: new Decimal(0), openedAt: item.executedAtUtc };
       }
@@ -146,12 +154,12 @@ export async function POST(request: Request) {
       const crossedZero = !previousQuantity.isZero() && !nextQuantity.isZero() && previousQuantity.isPositive() !== nextQuantity.isPositive();
       if (crossedZero) {
         statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), tradeId, "lifecycle_reversal", "检测到反手成交", "单笔成交跨越零仓位，请在交易详情中手工拆分", item.executedAtUtc, now, now));
+          .bind(scopedValue(scope, crypto.randomUUID()), tradeId, "lifecycle_reversal", "检测到反手成交", "单笔成交跨越零仓位，请在交易详情中手工拆分", item.executedAtUtc, now, now));
       }
       if (nextQuantity.isZero()) {
         statements.push(d1.prepare("UPDATE trades SET status='closed',closed_at=?,updated_at=? WHERE id=?").bind(item.executedAtUtc, now, tradeId));
         statements.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(), tradeId, "lifecycle_close", "完整交易结束", "仓位已归零", item.executedAtUtc, now, now));
+          .bind(scopedValue(scope, crypto.randomUUID()), tradeId, "lifecycle_close", "完整交易结束", "仓位已归零", item.executedAtUtc, now, now));
         openByTicker.delete(item.ticker);
       } else {
         lifecycle.quantity = nextQuantity;
@@ -164,16 +172,16 @@ export async function POST(request: Request) {
 
     for (const price of parsed.prices) {
       statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
-        .bind(price.ticker, price.price, price.fxRate, price.source, price.markedAt, now, now));
+        .bind(scopedTicker(scope, price.ticker), price.price, price.fxRate, price.source, price.markedAt, now, now));
     }
     for (const summary of parsed.accountSummaries) {
       statements.push(d1.prepare("INSERT INTO account_snapshots (id,account_mode,provider,currency,net_liquidation,cash,stock,report_date,synced_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,currency=excluded.currency,net_liquidation=excluded.net_liquidation,cash=excluded.cash,stock=excluded.stock,synced_at=excluded.synced_at,updated_at=excluded.updated_at")
-        .bind(`${accountMode}-ibkr-flex-${summary.reportDate}`, accountMode, provider, summary.currency, summary.netLiquidation, summary.cash, summary.stock, summary.reportDate, now, now, now));
+        .bind(scopedValue(scope, `${accountMode}-ibkr-flex-${summary.reportDate}`), accountMode, provider, summary.currency, summary.netLiquidation, summary.cash, summary.stock, summary.reportDate, now, now, now));
     }
     const dailyPerformance = parsed.dailyPerformance.filter((row) => row.fromDate === row.toDate);
     for (const row of dailyPerformance) {
       statements.push(d1.prepare("INSERT INTO daily_account_performance (id,account_mode,provider,currency,report_date,from_date,to_date,starting_nav,ending_nav,external_flows,daily_pnl,mtm,realized,change_in_unrealized,commissions,dividends,interest,fees,fx_translation,other,twr,synced_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account_mode=excluded.account_mode,provider=excluded.provider,currency=excluded.currency,report_date=excluded.report_date,from_date=excluded.from_date,to_date=excluded.to_date,starting_nav=excluded.starting_nav,ending_nav=excluded.ending_nav,external_flows=excluded.external_flows,daily_pnl=excluded.daily_pnl,mtm=excluded.mtm,realized=excluded.realized,change_in_unrealized=excluded.change_in_unrealized,commissions=excluded.commissions,dividends=excluded.dividends,interest=excluded.interest,fees=excluded.fees,fx_translation=excluded.fx_translation,other=excluded.other,twr=excluded.twr,synced_at=excluded.synced_at,updated_at=excluded.updated_at")
-        .bind(`${accountMode}-ibkr-change-nav-${row.reportDate}`, accountMode, provider, row.currency, row.reportDate, row.fromDate, row.toDate, row.startingNav, row.endingNav, row.externalFlows, row.dailyPnl, row.mtm, row.realized, row.changeInUnrealized, row.commissions, row.dividends, row.interest, row.fees, row.fxTranslation, row.other, row.twr, now, now, now));
+        .bind(scopedValue(scope, `${accountMode}-ibkr-change-nav-${row.reportDate}`), accountMode, provider, row.currency, row.reportDate, row.fromDate, row.toDate, row.startingNav, row.endingNav, row.externalFlows, row.dailyPnl, row.mtm, row.realized, row.changeInUnrealized, row.commissions, row.dividends, row.interest, row.fees, row.fxTranslation, row.other, row.twr, now, now, now));
     }
 
     let benchmarked = 0;
@@ -184,7 +192,7 @@ export async function POST(request: Request) {
       for (const trade of parsed.trades) byTicker.set(trade.ticker, [...(byTicker.get(trade.ticker) || []), trade]);
       const fxByTicker = new Map(parsed.prices.map((price) => [price.ticker, price.fxRate]));
       for (const [ticker, tickerTrades] of byTicker) {
-        const pendingTrades = tickerTrades.filter((trade) => !benchmarkedExecutionIds.has(scopedIbkrId(accountMode, trade.executionId)));
+        const pendingTrades = tickerTrades.filter((trade) => !benchmarkedExecutionIds.has(scopedValue(scope, scopedIbkrId(accountMode, trade.executionId))));
         // Daily prices are refreshed separately. Do not spend a Massive call
         // when every fill for this ticker already has its one-minute VWAP.
         if (!pendingTrades.length) continue;
@@ -199,9 +207,9 @@ export async function POST(request: Request) {
             const benchmark = minuteBenchmark(chartData.bars, trade.executedAtUtc);
             if (!benchmark) continue;
             statements.push(d1.prepare("UPDATE executions SET benchmark_price=?,benchmark_source=?,benchmark_at=?,updated_at=? WHERE id=? AND account_mode=?")
-              .bind(benchmark.price, benchmark.source, benchmark.benchmarkAt, now, scopedIbkrId(accountMode, trade.executionId), accountMode));
+              .bind(benchmark.price, benchmark.source, benchmark.benchmarkAt, now, scopedValue(scope, scopedIbkrId(accountMode, trade.executionId)), accountMode));
             benchmarked++;
-            benchmarkedExecutionIds.add(scopedIbkrId(accountMode, trade.executionId));
+            benchmarkedExecutionIds.add(scopedValue(scope, scopedIbkrId(accountMode, trade.executionId)));
           }
           const chartBars = chartData.bars.slice(-120);
           // Preserve daily history if a later daily request is rate-limited.
@@ -214,7 +222,7 @@ export async function POST(request: Request) {
           storedBars += chartBars.length;
           const latest = chartBars.at(-1);
           if (latest) statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
-            .bind(ticker, String(latest.c), fxByTicker.get(ticker) || tickerTrades[0]?.fxRate || setting?.default_fx_rate || "1", `massive-1m-${chartData.status.toLowerCase()}`, new Date(latest.t).toISOString(), now, now));
+            .bind(scopedTicker(scope, ticker), String(latest.c), fxByTicker.get(ticker) || tickerTrades[0]?.fxRate || setting?.default_fx_rate || "1", `massive-1m-${chartData.status.toLowerCase()}`, new Date(latest.t).toISOString(), now, now));
         } catch (error) {
           marketErrors.push(`${ticker}: ${error instanceof Error ? error.message : "行情读取失败"}`);
         }

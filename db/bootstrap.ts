@@ -1,6 +1,7 @@
 import { getD1 } from ".";
 
 const schemaStatements = [
+  `CREATE TABLE IF NOT EXISTS app_users (id TEXT PRIMARY KEY NOT NULL, provider_subject TEXT NOT NULL UNIQUE, email TEXT NOT NULL, display_name TEXT NOT NULL, avatar_url TEXT, created_at TEXT NOT NULL, last_login_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS settings (id TEXT PRIMARY KEY NOT NULL, base_currency TEXT NOT NULL DEFAULT 'HKD', timezone TEXT NOT NULL DEFAULT 'Asia/Tokyo', initial_cash_hkd TEXT NOT NULL, default_fx_rate TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS trading_integrations (id TEXT PRIMARY KEY NOT NULL, ibkr_live_flex_token TEXT, ibkr_live_flex_query_id TEXT, ibkr_paper_flex_token TEXT, ibkr_paper_flex_query_id TEXT, ibkr_flex_timezone TEXT NOT NULL DEFAULT 'America/New_York', gateway_sync_enabled INTEGER NOT NULL DEFAULT 0, gateway_account_mode TEXT NOT NULL DEFAULT 'live', trade_ai_provider TEXT NOT NULL DEFAULT 'OpenRouter', trade_ai_api_base TEXT NOT NULL DEFAULT 'https://openrouter.ai/api/v1', trade_ai_api_key TEXT, trade_ai_model TEXT NOT NULL DEFAULT 'openai/gpt-5.6-luna-pro', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS trades (id TEXT PRIMARY KEY NOT NULL, ticker TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', strategy TEXT NOT NULL, direction TEXT NOT NULL, status TEXT NOT NULL, setup TEXT NOT NULL DEFAULT '', thesis TEXT NOT NULL DEFAULT '', catalyst TEXT NOT NULL DEFAULT '', holding_period TEXT NOT NULL DEFAULT '', planned_entry TEXT, initial_stop TEXT, current_stop TEXT, target_1 TEXT, target_2 TEXT, account_equity_hkd TEXT NOT NULL, risk_percent TEXT NOT NULL, position_cap_hkd TEXT NOT NULL, fx_rate TEXT NOT NULL, invalidation TEXT NOT NULL DEFAULT '', exit_rules TEXT NOT NULL DEFAULT '', pre_trade_emotion TEXT NOT NULL DEFAULT '平静', confidence INTEGER NOT NULL DEFAULT 3, notes TEXT NOT NULL DEFAULT '', thesis_intact INTEGER NOT NULL DEFAULT 1, opened_at TEXT, closed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
@@ -16,6 +17,7 @@ const schemaStatements = [
   `CREATE TABLE IF NOT EXISTS daily_account_performance (id TEXT PRIMARY KEY NOT NULL, account_mode TEXT NOT NULL DEFAULT 'live', provider TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'HKD', report_date TEXT NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL, starting_nav TEXT NOT NULL, ending_nav TEXT NOT NULL, external_flows TEXT NOT NULL DEFAULT '0', daily_pnl TEXT NOT NULL, mtm TEXT NOT NULL DEFAULT '0', realized TEXT NOT NULL DEFAULT '0', change_in_unrealized TEXT NOT NULL DEFAULT '0', commissions TEXT NOT NULL DEFAULT '0', dividends TEXT NOT NULL DEFAULT '0', interest TEXT NOT NULL DEFAULT '0', fees TEXT NOT NULL DEFAULT '0', fx_translation TEXT NOT NULL DEFAULT '0', other TEXT NOT NULL DEFAULT '0', twr TEXT, synced_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS market_bars (id TEXT PRIMARY KEY NOT NULL, ticker TEXT NOT NULL, interval TEXT NOT NULL, bar_time TEXT NOT NULL, open TEXT NOT NULL, high TEXT NOT NULL, low TEXT NOT NULL, close TEXT NOT NULL, vwap TEXT, volume TEXT NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS trades_ticker_idx ON trades(ticker)`,
+  `CREATE INDEX IF NOT EXISTS app_users_email_idx ON app_users(email)`,
   `CREATE INDEX IF NOT EXISTS executions_trade_idx ON executions(trade_id)`,
   `CREATE INDEX IF NOT EXISTS events_trade_idx ON trade_events(trade_id)`,
   `CREATE INDEX IF NOT EXISTS daily_performance_mode_date_idx ON daily_account_performance(account_mode, report_date)`,
@@ -61,5 +63,20 @@ export async function ensureDatabase() {
       trade_ai_model, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?)`)
       .bind("default", "America/New_York", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-5.6-luna-pro", now, now),
+  ]);
+}
+
+export async function ensureUserWorkspace(settingsId: string) {
+  await ensureDatabase();
+  if (settingsId === "default") return;
+  const d1 = getD1();
+  const now = new Date().toISOString();
+  await d1.batch([
+    d1.prepare(`INSERT INTO settings (id,base_currency,timezone,initial_cash_hkd,default_fx_rate,created_at,updated_at)
+      VALUES (?, 'USD', 'UTC', '0', '1', ?, ?) ON CONFLICT(id) DO NOTHING`).bind(settingsId, now, now),
+    d1.prepare(`INSERT INTO trading_integrations (
+      id,ibkr_flex_timezone,trade_ai_provider,trade_ai_api_base,trade_ai_model,created_at,updated_at
+    ) VALUES (?, 'America/New_York', 'OpenRouter', 'https://openrouter.ai/api/v1', 'openai/gpt-5.6-luna-pro', ?, ?)
+      ON CONFLICT(id) DO NOTHING`).bind(settingsId, now, now),
   ]);
 }

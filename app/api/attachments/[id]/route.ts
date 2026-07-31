@@ -1,11 +1,13 @@
 import { eq } from "drizzle-orm";
-import { ensureDatabase } from "../../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../../db/bootstrap";
 import { getDb, getFiles } from "../../../../db";
 import { attachments } from "../../../../db/schema";
+import { requireOwnedValue, userDataScope } from "../../../../lib/user-scope";
 
-export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
-  await ensureDatabase();
-  const { id } = await context.params;
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
+  const id = requireOwnedValue(scope, (await context.params).id);
   const db = getDb();
   const rows = await db.select().from(attachments).where(eq(attachments.id, id)).limit(1);
   const metadata = rows[0];
@@ -15,9 +17,10 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   return new Response(object.body, { headers: { "content-type": metadata.contentType, "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(metadata.filename)}`, "cache-control": "private, max-age=3600" } });
 }
 
-export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
-  await ensureDatabase();
-  const { id } = await context.params;
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
+  const id = requireOwnedValue(scope, (await context.params).id);
   const db = getDb();
   const rows = await db.select().from(attachments).where(eq(attachments.id, id)).limit(1);
   const metadata = rows[0];

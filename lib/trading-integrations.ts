@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { getD1 } from "../db";
 import type { AccountMode } from "./types";
 import { isProtectedCredential, protectCredential, revealCredential } from "./credential-protection";
+import type { UserDataScope } from "./user-scope";
 
 export const DEFAULT_TRADE_AI_BASE = "https://openrouter.ai/api/v1";
 export const DEFAULT_TRADE_AI_MODEL = "openai/gpt-5.6-luna-pro";
@@ -47,19 +48,19 @@ export function maskCredential(input: string | null | undefined) {
   return `${normalized.slice(0, 4)}••••${normalized.slice(-4)}`;
 }
 
-async function integrationRow() {
+async function integrationRow(scope: UserDataScope) {
   return getD1().prepare(`SELECT
     ibkr_live_flex_token, ibkr_live_flex_query_id,
     ibkr_paper_flex_token, ibkr_paper_flex_query_id,
     ibkr_flex_timezone, gateway_sync_enabled, gateway_account_mode, trade_ai_provider, trade_ai_api_base,
     trade_ai_api_key, trade_ai_model
-    FROM trading_integrations WHERE id='default'`).first<IntegrationRow>();
+    FROM trading_integrations WHERE id=?`).bind(scope.settingsId).first<IntegrationRow>();
 }
 
-export async function migrateLegacyIntegrationCredentials(): Promise<boolean> {
+export async function migrateLegacyIntegrationCredentials(scope: UserDataScope): Promise<boolean> {
   const encryptionKey = value(env.TRADING_CREDENTIALS_ENCRYPTION_KEY);
   if (!encryptionKey) return false;
-  const row = await integrationRow();
+  const row = await integrationRow(scope);
   if (!row) return false;
   const fields = [
     ["ibkr_live_flex_token", row.ibkr_live_flex_token],
@@ -76,18 +77,18 @@ export async function migrateLegacyIntegrationCredentials(): Promise<boolean> {
     assignments.push(`${column}=?`);
     bindings.push(await protectCredential(String(credential), encryptionKey));
   }
-  await getD1().prepare(`UPDATE trading_integrations SET ${assignments.join(",")},updated_at=? WHERE id='default'`)
-    .bind(...bindings, new Date().toISOString()).run();
+  await getD1().prepare(`UPDATE trading_integrations SET ${assignments.join(",")},updated_at=? WHERE id=?`)
+    .bind(...bindings, new Date().toISOString(), scope.settingsId).run();
   return true;
 }
 
-export async function resolveIbkrCredentials(accountMode: AccountMode): Promise<ResolvedIbkrCredentials> {
-  const row = await integrationRow();
+export async function resolveIbkrCredentials(accountMode: AccountMode, scope: UserDataScope): Promise<ResolvedIbkrCredentials> {
+  const row = await integrationRow(scope);
   const encryptionKey = value(env.TRADING_CREDENTIALS_ENCRYPTION_KEY);
   const rowToken = await revealCredential(accountMode === "paper" ? row?.ibkr_paper_flex_token : row?.ibkr_live_flex_token, encryptionKey);
   const rowQueryId = await revealCredential(accountMode === "paper" ? row?.ibkr_paper_flex_query_id : row?.ibkr_live_flex_query_id, encryptionKey);
-  const envToken = value(accountMode === "paper" ? env.IBKR_PAPER_FLEX_TOKEN : env.IBKR_FLEX_TOKEN);
-  const envQueryId = value(accountMode === "paper" ? env.IBKR_PAPER_FLEX_QUERY_ID : env.IBKR_FLEX_QUERY_ID);
+  const envToken = scope.legacy ? value(accountMode === "paper" ? env.IBKR_PAPER_FLEX_TOKEN : env.IBKR_FLEX_TOKEN) : undefined;
+  const envQueryId = scope.legacy ? value(accountMode === "paper" ? env.IBKR_PAPER_FLEX_QUERY_ID : env.IBKR_FLEX_QUERY_ID) : undefined;
   const timezone = value(row?.ibkr_flex_timezone)
     || value(accountMode === "paper" ? env.IBKR_PAPER_FLEX_TIMEZONE : env.IBKR_FLEX_TIMEZONE)
     || value(env.IBKR_FLEX_TIMEZONE)
@@ -102,11 +103,11 @@ export async function resolveIbkrCredentials(accountMode: AccountMode): Promise<
   };
 }
 
-export async function resolveTradeAiConfig(): Promise<ResolvedTradeAiConfig> {
-  const row = await integrationRow();
+export async function resolveTradeAiConfig(scope: UserDataScope): Promise<ResolvedTradeAiConfig> {
+  const row = await integrationRow(scope);
   const rowKey = await revealCredential(row?.trade_ai_api_key, value(env.TRADING_CREDENTIALS_ENCRYPTION_KEY));
-  const openRouterKey = value(env.OPENROUTER_API_KEY);
-  const zenKey = value(env.OPENCODE_ZEN_API_KEY);
+  const openRouterKey = scope.legacy ? value(env.OPENROUTER_API_KEY) : undefined;
+  const zenKey = scope.legacy ? value(env.OPENCODE_ZEN_API_KEY) : undefined;
   const apiKey = openRouterKey || zenKey || rowKey;
   const environmentProvider = openRouterKey ? "OpenRouter" : zenKey ? "OpenCode Zen" : "OpenRouter";
   return {
@@ -124,12 +125,12 @@ export function chatCompletionsUrl(apiBase: string) {
   return normalized.endsWith("/chat/completions") ? normalized : `${normalized}/chat/completions`;
 }
 
-export async function sanitizedIntegrationSettings() {
-  const row = await integrationRow();
+export async function sanitizedIntegrationSettings(scope: UserDataScope) {
+  const row = await integrationRow(scope);
   const [live, paper, ai] = await Promise.all([
-    resolveIbkrCredentials("live"),
-    resolveIbkrCredentials("paper"),
-    resolveTradeAiConfig(),
+    resolveIbkrCredentials("live", scope),
+    resolveIbkrCredentials("paper", scope),
+    resolveTradeAiConfig(scope),
   ]);
   return {
     ibkr: {

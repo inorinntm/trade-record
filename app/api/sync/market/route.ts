@@ -1,11 +1,13 @@
 import { env } from "cloudflare:workers";
-import { ensureDatabase } from "../../../../db/bootstrap";
+import { ensureUserWorkspace } from "../../../../db/bootstrap";
 import { getD1 } from "../../../../db";
 import { fetchMassiveBars } from "../../../../lib/massive";
 import type { AccountMode } from "../../../../lib/types";
+import { scopedTicker, userDataScope } from "../../../../lib/user-scope";
 
 export async function POST(request: Request) {
-  await ensureDatabase();
+  const scope = userDataScope(request);
+  await ensureUserWorkspace(scope.settingsId);
   if (!env.MASSIVE_API_KEY) return Response.json({ error: "Massive 行情尚未配置" }, { status: 400 });
 
   let accountMode: AccountMode = "live";
@@ -21,8 +23,8 @@ export async function POST(request: Request) {
         SUM(CASE WHEN executions.side='BUY' THEN CAST(executions.quantity AS REAL) ELSE -CAST(executions.quantity AS REAL) END) AS net_quantity
       FROM trades
       JOIN executions ON executions.trade_id=trades.id AND executions.account_mode=trades.account_mode
-      LEFT JOIN price_marks ON price_marks.ticker=trades.ticker
-      WHERE trades.account_mode=?
+      LEFT JOIN price_marks ON price_marks.ticker=? || trades.ticker
+      WHERE trades.account_mode=? ${scope.legacy ? "AND trades.id NOT LIKE 'usr:%'" : "AND trades.id LIKE ?"}
       GROUP BY trades.ticker
       HAVING ABS(SUM(CASE WHEN executions.side='BUY' THEN CAST(executions.quantity AS REAL) ELSE -CAST(executions.quantity AS REAL) END)) > 0.00000001
     )
@@ -30,7 +32,7 @@ export async function POST(request: Request) {
     FROM current_positions
     LEFT JOIN (SELECT ticker,MAX(bar_time) AS last_bar FROM market_bars WHERE interval='1d' GROUP BY ticker) history ON history.ticker=current_positions.ticker
     ORDER BY COALESCE(history.last_bar,''),current_positions.ticker`)
-    .bind(accountMode).all<{ ticker: string; fx_rate: string }>();
+    .bind(scope.prefix, accountMode, ...(!scope.legacy ? [`${scope.prefix}%`] : [])).all<{ ticker: string; fx_rate: string }>();
   const now = new Date().toISOString();
   const to = now.slice(0, 10);
   const fromDate = new Date();
@@ -61,7 +63,7 @@ export async function POST(request: Request) {
       if (latest) {
         const markedAt = new Date(latest.t).toISOString();
         statements.push(d1.prepare("INSERT INTO price_marks (ticker,price,fx_rate,source,marked_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticker) DO UPDATE SET price=excluded.price,fx_rate=excluded.fx_rate,source=excluded.source,marked_at=excluded.marked_at,updated_at=excluded.updated_at WHERE excluded.marked_at >= price_marks.marked_at")
-          .bind(trade.ticker, String(latest.c), trade.fx_rate || "1", `massive-1d-${result.status.toLowerCase()}`, markedAt, now, now));
+          .bind(scopedTicker(scope, trade.ticker), String(latest.c), trade.fx_rate || "1", `massive-1d-${result.status.toLowerCase()}`, markedAt, now, now));
       }
       storedBars += bars.length;
     } catch (error) {

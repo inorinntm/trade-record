@@ -5,6 +5,18 @@ const timestamps = {
   updatedAt: text("updated_at").notNull(),
 };
 
+export const appUsers = sqliteTable("app_users", {
+  id: text("id").primaryKey(),
+  providerSubject: text("provider_subject").notNull().unique(),
+  email: text("email").notNull(),
+  displayName: text("display_name").notNull(),
+  avatarUrl: text("avatar_url"),
+  createdAt: text("created_at").notNull(),
+  lastLoginAt: text("last_login_at").notNull(),
+}, (table) => [
+  index("app_users_email_idx").on(table.email),
+]);
+
 export const settings = sqliteTable("settings", {
   id: text("id").primaryKey(),
   baseCurrency: text("base_currency").notNull().default("HKD"),

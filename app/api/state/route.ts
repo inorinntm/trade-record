@@ -138,7 +138,10 @@ async function readState(options: ReadStateOptions) {
     sections.has("marketBars") && view === "data"
       ? db.select().from(marketBars).orderBy(marketBars.ticker, marketBars.barTime)
       : sections.has("marketBars") && relevantTickers.length
-        ? db.select().from(marketBars).where(inArray(marketBars.ticker, relevantTickers)).orderBy(marketBars.ticker, marketBars.barTime)
+        ? db.select().from(marketBars).where(inArray(marketBars.ticker, scope.legacy
+          ? relevantTickers
+          : [...relevantTickers, ...relevantTickers.map((ticker) => scopedTicker(scope, ticker))]))
+          .orderBy(marketBars.ticker, marketBars.barTime)
         : Promise.resolve([]),
   ]);
   const orderRows = unscopedOrderRows.filter((row) => ownsScopedValue(scope, row.id));
@@ -149,7 +152,13 @@ async function readState(options: ReadStateOptions) {
   const snapshotRows = unscopedSnapshotRows.filter((row) => ownsScopedValue(scope, row.id));
   const dailyPerformanceRows = unscopedDailyPerformanceRows.filter((row) => ownsScopedValue(scope, row.id));
   const ownedTickers = new Set(allTradeRows.map((trade) => trade.ticker));
-  const barRows = scope.legacy ? unscopedBarRows : unscopedBarRows.filter((row) => ownedTickers.has(row.ticker));
+  const barRows = scope.legacy
+    ? unscopedBarRows.filter((row) => !row.ticker.startsWith("usr:"))
+    : (() => {
+      const isolated = unscopedBarRows.filter((row) => row.ticker.startsWith(scope.prefix));
+      const selected = isolated.length ? isolated : unscopedBarRows.filter((row) => ownedTickers.has(row.ticker));
+      return selected.map((row) => ({ ...row, ticker: displayTicker(scope, row.ticker) }));
+    })();
   const reviewIds = reviewRows.map((review) => review.id);
   const attachmentRows = sections.has("attachments")
     ? (await db.select().from(attachments).orderBy(desc(attachments.createdAt))).filter((item) =>

@@ -89,6 +89,33 @@ export function buildDemoWorkspaceBlueprint(scopeKey: string, nowInput: Date | s
     ["NVDA", "137.85"], ["MSFT", "519.40"], ["GOOGL", "198.25"], ["PLTR", "131.00"],
   ].map(([ticker, price]) => ({ ticker: scoped(ticker), price, fx_rate: "1", source: "demo-snapshot", marked_at: current, created_at: current, updated_at: current }));
 
+  const marketProfiles = [
+    { ticker: "NVDA", start: 119.2, end: 137.85, wave: 2.8 },
+    { ticker: "MSFT", start: 493.6, end: 519.4, wave: 4.2 },
+    { ticker: "GOOGL", start: 204.8, end: 198.25, wave: 3.1 },
+  ];
+  const marketBars: DemoRow[] = marketProfiles.flatMap((profile) => {
+    let previousClose = profile.start;
+    return Array.from({ length: 20 }, (_, index) => {
+      const days = 19 - index;
+      const progress = index / 19;
+      const close = index === 19
+        ? profile.end
+        : profile.start + (profile.end - profile.start) * progress + Math.sin(index * 1.7) * profile.wave;
+      const open = previousClose + Math.cos(index * 1.3) * profile.wave * 0.35;
+      const high = Math.max(open, close) + profile.wave * (0.45 + (index % 3) * 0.08);
+      const low = Math.min(open, close) - profile.wave * (0.38 + (index % 2) * 0.09);
+      previousClose = close;
+      const barTime = dateBefore(now, days);
+      return {
+        id: scoped(`demo-bar-${profile.ticker}-${barTime.slice(0, 10)}`), ticker: scoped(profile.ticker), interval: "1d",
+        bar_time: barTime, open: open.toFixed(4), high: high.toFixed(4), low: low.toFixed(4), close: close.toFixed(4),
+        vwap: ((open + high + low + close) / 4).toFixed(4), volume: String(18_000_000 + index * 725_000),
+        source: "demo-isolated", fetched_at: current, created_at: current, updated_at: current,
+      };
+    });
+  });
+
   const tradeEvents: DemoRow[] = [
     ...tradeConfigs.map((trade) => ({
       id: scoped(`demo-event-${trade.key}-plan`), trade_id: scoped(trade.key), type: "plan_created", title: "Trade plan created",
@@ -153,7 +180,7 @@ export function buildDemoWorkspaceBlueprint(scopeKey: string, nowInput: Date | s
 
   return {
     scopeKey, settingsId: `${scopeKey}default`, trades, orders, executions, reviews, journals, priceMarks, tradeEvents,
-    snapshots, dailyPerformance,
+    snapshots, dailyPerformance, marketBars,
   };
 }
 
@@ -176,6 +203,7 @@ export async function seedDemoWorkspace(scopeKey: string, now: Date | string = n
     ...fixture.tradeEvents.map((row) => insertOrIgnore(d1, "trade_events", row)),
     ...fixture.snapshots.map((row) => insertOrIgnore(d1, "account_snapshots", row)),
     ...fixture.dailyPerformance.map((row) => insertOrIgnore(d1, "daily_account_performance", row)),
+    ...fixture.marketBars.map((row) => insertOrIgnore(d1, "market_bars", row)),
   ]);
   return { seeded: true, trades: fixture.trades.length, snapshots: fixture.snapshots.length };
 }

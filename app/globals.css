@@ -730,6 +730,17 @@ html[data-theme="dark"] .app-shell{
 .app-shell .topbar h1{font-size:19px;font-weight:720;letter-spacing:-.035em}
 .app-shell .sidebar{background:#f8faf9;border-right:1px solid #dfe5e2;box-shadow:5px 0 26px rgba(29,46,38,.035)}
 .app-shell .brand-mark{background:#1b765c;color:#fff;box-shadow:0 7px 18px rgba(25,118,91,.16)}
+.app-shell .brand{overflow:visible}
+.app-shell .brand-research-switch{position:relative;display:block;width:38px;height:43px;flex:none;border-radius:0;background:transparent;color:inherit;box-shadow:none;isolation:isolate}
+.app-shell .brand-research-switch:before{position:absolute;z-index:-1;inset:9px -7px -7px 2px;border-radius:16px;background:radial-gradient(ellipse at 50% 78%,rgba(26,119,89,.28),rgba(54,145,115,.1) 48%,transparent 74%);filter:blur(6px);content:"";transition:opacity .2s ease,transform .2s ease}
+.app-shell .brand-trade-layer,.app-shell .brand-research-layer{position:absolute;display:grid;place-items:center;width:32px;height:32px;border-radius:9px;transition:transform .2s ease,opacity .2s ease,box-shadow .2s ease}
+.app-shell .brand-trade-layer{z-index:2;top:0;left:0;background:linear-gradient(145deg,#23856a,#14684f);color:#fff;box-shadow:0 7px 15px rgba(24,105,79,.2)}
+.app-shell .brand-research-layer{z-index:1;top:13px;left:6px;border:1px solid rgba(38,129,99,.15);background:linear-gradient(145deg,rgba(74,161,132,.38),rgba(26,119,89,.13));color:rgba(18,102,76,.58);box-shadow:0 8px 16px rgba(28,106,82,.08);opacity:.82;transform:rotate(4deg)}
+.app-shell .brand-research-switch:hover{filter:none;transform:none}
+.app-shell .brand-research-switch:hover:before,.app-shell .brand-research-switch:focus-visible:before{opacity:1;transform:translateY(2px) scale(1.08)}
+.app-shell .brand-research-switch:hover .brand-trade-layer,.app-shell .brand-research-switch:focus-visible .brand-trade-layer{transform:translateY(-2px);box-shadow:0 10px 20px rgba(24,105,79,.25)}
+.app-shell .brand-research-switch:hover .brand-research-layer,.app-shell .brand-research-switch:focus-visible .brand-research-layer{opacity:1;transform:translate(1px,4px) rotate(1deg)}
+.app-shell .brand-research-switch:focus-visible{outline:2px solid rgba(25,118,91,.42);outline-offset:5px}
 .app-shell .brand strong{color:#1f2924}
 .app-shell .brand small{color:#7a8580}
 .app-shell .sidebar nav a{color:#69756f}

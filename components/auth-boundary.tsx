@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, ArrowRight, CandlestickChart, LogOut, Newspaper, ShieldCheck } from "lucide-react";
+import { ArrowRight, LogOut, ShieldCheck } from "lucide-react";
 
 type AuthState = {
   authenticated: boolean;
@@ -76,13 +76,14 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
             </div>
             {error ? <p className="auth-error">{error}</p> : null}
             {!state.googleConfigured ? <p className="auth-config-note">公开预览已经就绪，Google OAuth 配置完成后即可登录。</p> : null}
+            <div className="public-gate-proof" aria-label="Product capabilities">
+              <span>Trading journal</span>
+              <span>Position intelligence</span>
+              <span>Equity research</span>
+            </div>
           </div>
-          <div className="public-gate-panel" aria-label="Product capabilities">
-            <div className="public-gate-panel-head"><span>Workspace</span><span className="panel-live"><i /> LIVE</span></div>
-            <article><CandlestickChart /><div><strong>Trade intelligence</strong><span>Plans, executions, positions and candlestick history</span></div></article>
-            <article><Activity /><div><strong>Performance review</strong><span>Interval NAV change, attribution and behavior review</span></div></article>
-            <article><Newspaper /><div><strong>Research flow</strong><span>Company filings, claims and event-driven monitoring</span></div></article>
-            <div className="public-gate-metric"><span>Designed for traceability</span><strong>Plan → Execute → Review</strong></div>
+          <div className="public-gate-art" role="img" aria-label="Trade Record trading journal and equity research workspace preview">
+            <span>Plan → Execute → Review</span>
           </div>
         </section>
         <footer className="public-gate-footer">Portfolio project · Personal financial data is never part of the public workspace.</footer>
@@ -99,21 +100,17 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
           <strong>{user.displayName}</strong>
           <small>{state.capabilities?.owner ? "Owner workspace" : "Personal workspace"}</small>
         </span>
-        {state.canLogout ? (
-          <button
-            type="button"
-            title="退出登录"
-            aria-label="退出登录"
-            onClick={async () => {
-              await fetch("/api/auth/logout", { method: "POST" });
-              window.location.assign("/");
-            }}
-          >
-            <LogOut size={16} />
-          </button>
-        ) : (
-          <span className="auth-account-role">Owner</span>
-        )}
+        <button
+          type="button"
+          title="退出登录"
+          aria-label="退出登录"
+          onClick={async () => {
+            await fetch("/api/auth/logout", { method: "POST" });
+            window.location.assign("/");
+          }}
+        >
+          <LogOut size={16} />
+        </button>
       </div>
       {children}
     </>

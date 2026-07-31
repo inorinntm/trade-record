@@ -19,12 +19,11 @@ export type RequestIdentity = {
   email: string;
   displayName: string;
   picture: string | null;
-  source: "google" | "sites" | "local";
+  source: "google" | "local";
 };
 
 type IdentityEnv = {
   AUTH_SESSION_SECRET?: string;
-  APP_OWNER_EMAIL?: string;
 };
 
 const encoder = new TextEncoder();
@@ -131,17 +130,12 @@ export async function authenticateRequest(request: Request, env: IdentityEnv): P
   if (session) {
     return { subject: session.subject, email: session.email, displayName: session.displayName, picture: session.picture, source: "google" };
   }
-  const sitesEmail = request.headers.get("oai-authenticated-user-email")?.trim().toLowerCase();
-  const ownerEmail = env.APP_OWNER_EMAIL?.trim().toLowerCase();
-  if (sitesEmail && (!ownerEmail || sitesEmail === ownerEmail)) {
-    return { subject: `sites:${sitesEmail}`, email: sitesEmail, displayName: sitesEmail, picture: null, source: "sites" };
-  }
   return null;
 }
 
 export async function userScopeForIdentity(identity: RequestIdentity, ownerEmail?: string): Promise<string> {
   const owner = ownerEmail?.trim().toLowerCase();
-  if (identity.source === "local" || identity.source === "sites" || (owner && identity.email === owner)) return "legacy";
+  if (identity.source === "local" || (owner && identity.email === owner)) return "legacy";
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(identity.subject)));
   return `usr:${base64UrlEncode(digest).slice(0, 18)}:`;
 }

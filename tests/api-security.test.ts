@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { apiRateLimitPolicy, authorizeApiRequest } from "../lib/api-security";
+import { AUTH_SESSION_COOKIE, createSessionToken } from "../lib/auth-session";
+
+const sessionSecret = "test-session-secret-that-is-longer-than-thirty-two-characters";
 
 describe("API security boundary", () => {
   it("allows local development without weakening hosted requests", async () => {
@@ -7,17 +10,18 @@ describe("API security boundary", () => {
     expect((await authorizeApiRequest(new Request("https://app.example/api/state"), {})).status).toBe(401);
   });
 
-  it("routes non-owner Sites identities through Google sign-in", async () => {
+  it("does not accept Sites identity headers as application login", async () => {
     const request = new Request("https://app.example/api/state", { headers: { "oai-authenticated-user-email": "other@example.com" } });
-    expect((await authorizeApiRequest(request, { APP_OWNER_EMAIL: "owner@example.com" })).status).toBe(403);
+    expect((await authorizeApiRequest(request, { APP_OWNER_EMAIL: "owner@example.com" })).status).toBe(401);
   });
 
   it("rejects cross-origin browser mutations", async () => {
+    const token = await createSessionToken({ subject: "google:owner", email: "owner@example.com", displayName: "Owner", picture: null }, sessionSecret);
     const request = new Request("https://app.example/api/research", {
       method: "POST",
-      headers: { "oai-authenticated-user-email": "owner@example.com", origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      headers: { cookie: `${AUTH_SESSION_COOKIE}=${encodeURIComponent(token)}`, origin: "https://evil.example", "sec-fetch-site": "cross-site" },
     });
-    expect((await authorizeApiRequest(request, { APP_OWNER_EMAIL: "owner@example.com" })).status).toBe(403);
+    expect((await authorizeApiRequest(request, { AUTH_SESSION_SECRET: sessionSecret, APP_OWNER_EMAIL: "owner@example.com" })).status).toBe(403);
   });
 
   it("accepts the scheduler secret only on service routes", async () => {

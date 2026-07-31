@@ -1,4 +1,4 @@
-import { authenticateRequest, readCookie, userScopeForIdentity, verifySessionToken, AUTH_SESSION_COOKIE } from "./auth-session";
+import { authenticateRequest, userScopeForIdentity } from "./auth-session";
 
 export type ApiSecurityEnv = {
   APP_OWNER_EMAIL?: string;
@@ -47,10 +47,6 @@ export async function authorizeApiRequest(request: Request, env: ApiSecurityEnv)
     return { allowed: true, identity: "scheduled-service", service: true, scope: "legacy", owner: true };
   }
 
-  const session = await verifySessionToken(readCookie(request, AUTH_SESSION_COOKIE), env.AUTH_SESSION_SECRET);
-  const owner = env.APP_OWNER_EMAIL?.trim().toLowerCase();
-  const sitesEmail = request.headers.get("oai-authenticated-user-email")?.trim().toLowerCase();
-  if (!session && sitesEmail && owner && sitesEmail !== owner) return { allowed: false, status: 403, message: "Use Google sign-in to open a personal workspace." };
   const identity = await authenticateRequest(request, env);
   if (!identity) return { allowed: false, status: 401, message: "Google sign-in required." };
   const scope = await userScopeForIdentity(identity, env.APP_OWNER_EMAIL);

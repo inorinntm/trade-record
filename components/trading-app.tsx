@@ -404,7 +404,17 @@ export function TradingApp({ view, tradeId }: { view: View; tradeId?: string }) 
         {activeView === "data" && <DataSettings
           state={visibleState} allState={state!} ibkr={{ ...ibkr, configured }} ai={ai} mutate={mutate}
           accountMode={accountMode} locale={locale} onLocaleChange={changeLocale}
-          onIntegrationsChanged={async () => { await loadIntegrations(); }}/>
+          onIntegrationsChanged={async (gateway) => {
+            if (gateway) {
+              setIbkr((current) => ({
+                ...current,
+                gatewayEnabled: gateway.enabled,
+                gatewaySelectedMode: gateway.accountMode,
+                gatewayConnected: gateway.enabled ? current.gatewayConnected : false,
+              }));
+            }
+            await loadIntegrations();
+          }}/>
         }
         {activeView === "trade" && <TradeDetail state={visibleState} tradeId={activeTradeId || ""} mutate={mutate}/>}
       </>}
@@ -1045,7 +1055,7 @@ function DataSettings({ state, allState, ibkr, mutate, accountMode, locale, onLo
   accountMode: AccountMode;
   locale: Locale;
   onLocaleChange: (locale: Locale) => void;
-  onIntegrationsChanged: () => Promise<void>;
+  onIntegrationsChanged: (gateway?: { enabled: boolean; accountMode: AccountMode }) => Promise<void>;
 }) {
   const [configuration, setConfiguration] = useState<IntegrationConfiguration | null>(null);
   const [saving, setSaving] = useState<"gateway" | "ibkr" | "ai" | null>(null);
@@ -1067,15 +1077,23 @@ function DataSettings({ state, allState, ibkr, mutate, accountMode, locale, onLo
     void loadConfiguration();
   }, []);
 
-  const saveGateway = async () => {
-    setSaving("gateway"); setFeedback(null);
+  const saveGateway = async (nextGateway = gatewayForm, rollbackGateway?: typeof gatewayForm) => {
+    setGatewayForm(nextGateway); setSaving("gateway"); setFeedback(null);
     try {
-      const next = await api("/api/settings/integrations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ section: "gateway", ...gatewayForm }) }) as unknown as IntegrationConfiguration;
+      const next = await api("/api/settings/integrations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ section: "gateway", ...nextGateway }) }) as unknown as IntegrationConfiguration;
       setConfiguration(next);
-      await onIntegrationsChanged();
-      setFeedback({ type: "success", message: copy(locale, gatewayForm.enabled ? "IB Gateway 实时同步已启用" : "IB Gateway 实时同步已关闭", gatewayForm.enabled ? "IB Gateway real-time sync enabled" : "IB Gateway real-time sync disabled") });
-    } catch (error) { setFeedback({ type: "error", message: error instanceof Error ? error.message : copy(locale, "保存失败", "Save failed") }); }
+      await onIntegrationsChanged(nextGateway);
+      setFeedback({ type: "success", message: copy(locale, nextGateway.enabled ? "IB Gateway 实时同步已启用" : "IB Gateway 实时同步已关闭", nextGateway.enabled ? "IB Gateway real-time sync enabled" : "IB Gateway real-time sync disabled") });
+    } catch (error) {
+      if (rollbackGateway) setGatewayForm(rollbackGateway);
+      setFeedback({ type: "error", message: error instanceof Error ? error.message : copy(locale, "保存失败", "Save failed") });
+    }
     finally { setSaving(null); }
+  };
+  const toggleGateway = () => {
+    if (saving === "gateway") return;
+    const previous = gatewayForm;
+    void saveGateway({ ...previous, enabled: !previous.enabled }, previous);
   };
 
   const saveIbkr = async (clear?: AccountMode) => {
@@ -1105,7 +1123,7 @@ function DataSettings({ state, allState, ibkr, mutate, accountMode, locale, onLo
   const exportCsv = () => { const fields = ["id","tradeId","orderId","ticker","executedAtUtc","side","quantity","fillPrice","benchmarkPrice","benchmarkSource","commission","exchange","fxRate","notes"]; const lines = [fields.join(","), ...state.executions.map((row) => fields.map((field) => csvEscape((row as unknown as Record<string, unknown>)[field])).join(","))]; download(`ibkr-${accountMode}-trades-${new Date().toISOString().slice(0,10)}.csv`, lines.join("\n"), "text/csv"); };
   const restore = async (file: File) => { if (!confirm(copy(locale, "恢复会替换当前业务数据，确认继续？", "Restore will replace current data. Continue?"))) return; await mutate("restoreBackup", JSON.parse(await file.text()), copy(locale, "备份已恢复", "Backup restored")); };
   const configuredText = (ok: boolean) => copy(locale, ok ? "已连接" : "未配置", ok ? "Connected" : "Not configured");
-  const gatewayConnectedForSelection = Boolean(ibkr.gatewayConnected && ibkr.gatewayAccountMode === gatewayForm.accountMode);
+  const gatewayConnectedForSelection = Boolean(gatewayForm.enabled && ibkr.gatewayConnected && ibkr.gatewayAccountMode === gatewayForm.accountMode);
   const gatewayStatusText = !gatewayForm.enabled
     ? copy(locale, "已关闭", "Off")
     : gatewayConnectedForSelection
@@ -1121,7 +1139,7 @@ function DataSettings({ state, allState, ibkr, mutate, accountMode, locale, onLo
     {configuration?.security?.legacyPlaintextStored && <div className="notice inline error"><span>{copy(locale, "检测到旧版明文凭据。请先配置服务器密钥或平台 Secret，再重新保存并清除旧值。", "Legacy plaintext credentials detected. Configure the server encryption key or platform secrets, then save again and clear the old values.")}</span></div>}
     <section className="integration-settings-stack">
       <section className={`gateway-sync-setting ${gatewayForm.enabled ? "enabled" : "disabled"} ${gatewayConnectedForSelection ? "connected" : ""}`}>
-        <header><div className="integration-drawer-title"><span className="integration-icon"><Activity size={19}/></span><span><b>{copy(locale, "IB Gateway 实时同步", "IB Gateway real-time sync")}</b><small>{copy(locale, "Gateway 识别当前持仓；Flex 补齐真实成交历史", "Gateway detects current positions; Flex completes execution history")}</small></span></div><button type="button" className={`gateway-toggle ${gatewayForm.enabled ? "active" : ""}`} role="switch" aria-checked={gatewayForm.enabled} onClick={() => setGatewayForm((current) => ({ ...current, enabled: !current.enabled }))}><span/>{gatewayForm.enabled ? copy(locale, "已启用", "Enabled") : copy(locale, "已关闭", "Disabled")}</button></header>
+        <header><div className="integration-drawer-title"><span className="integration-icon"><Activity size={19}/></span><span><b>{copy(locale, "IB Gateway 实时同步", "IB Gateway real-time sync")}</b><small>{copy(locale, "Gateway 识别当前持仓；Flex 补齐真实成交历史", "Gateway detects current positions; Flex completes execution history")}</small></span></div><button type="button" className={`gateway-toggle ${gatewayForm.enabled ? "active" : ""}`} role="switch" aria-checked={gatewayForm.enabled} disabled={saving === "gateway"} onClick={toggleGateway}><span/>{saving === "gateway" ? copy(locale, "保存中", "Saving") : gatewayForm.enabled ? copy(locale, "已启用", "Enabled") : copy(locale, "已关闭", "Disabled")}</button></header>
         <div className="gateway-sync-body"><div><span>{copy(locale, "同步账户", "Account")}</span><div className={`account-switch ${gatewayForm.accountMode}`} role="group" aria-label={copy(locale, "Gateway 同步账户", "Gateway account")}><button type="button" className={gatewayForm.accountMode === "live" ? "active" : ""} onClick={() => setGatewayForm((current) => ({ ...current, accountMode: "live" }))}>LIVE</button><button type="button" className={gatewayForm.accountMode === "paper" ? "active" : ""} onClick={() => setGatewayForm((current) => ({ ...current, accountMode: "paper" }))}>PAPER</button></div><small>{gatewayForm.accountMode === "live" ? "IB Gateway API · 4001" : "IB Gateway API · 4002"}</small></div><div className="gateway-connection-state"><span className={`connection-orb ${gatewayConnectedForSelection ? "ok" : gatewayForm.enabled ? "pending" : ""}`}/><div><b>{gatewayStatusText}</b><small>{gatewayConnectedForSelection ? `${copy(locale, "最近心跳", "Last heartbeat")} ${dateText(ibkr.gatewayLastSeenAt)}` : gatewayForm.enabled ? copy(locale, "保持 IB Gateway 与本机 Trade Record 桥接进程开启", "Keep IB Gateway and the local Trade Record bridge running") : copy(locale, "关闭后服务端拒绝新的实时快照", "The server rejects new real-time snapshots while off")}</small></div></div></div>
         <footer><span><ShieldCheck size={15}/>{copy(locale, "只读 API；不会下单、改单或撤单", "Read-only API; cannot place, modify or cancel orders")}</span><button type="button" className="primary-button" disabled={saving === "gateway"} onClick={() => void saveGateway()}>{saving === "gateway" ? <RefreshCcw className="spin" size={16}/> : <Save size={16}/>} {copy(locale, "保存实时同步", "Save real-time sync")}</button></footer>
       </section>

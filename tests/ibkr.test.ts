@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fetchFlexReport, IbkrFlexError, parseFlexDate, parseFlexReport, scopedIbkrId } from "../lib/ibkr";
+import { accountScopedIbkrId, fetchFlexReport, flexInstrumentKey, IbkrAccountCurrencyError, IbkrFlexError, IbkrInstrumentCurrencyError, ibkrPositionKey, parseFlexDate, parseFlexReport, requireCompatibleIbkrCurrency, resolveIbkrFxRate, scopedIbkrId } from "../lib/ibkr";
 
 const report = `<?xml version="1.0"?>
 <FlexQueryResponse queryName="Trade Record">
@@ -33,9 +33,50 @@ describe("IBKR Flex parser", () => {
     expect(parsed.trades[0].tradeId).toBe("IBKR-U9999999-DEMO-20260115");
     expect(parsed.prices[0]).toMatchObject({ ticker: "DEMO", price: "51", source: "ibkr-flex-mark" });
     expect(parsed.ignoredAutoFx).toBe(2);
-    expect(parsed.accountSummary).toEqual({ currency: "USD", netLiquidation: "50250", cash: "45000", stock: "5250", reportDate: "20260116" });
+    expect(parsed.accountSummary).toEqual({ accountId: "DU9999999", currency: "USD", netLiquidation: "50250", cash: "45000", stock: "5250", reportDate: "20260116" });
     expect(parsed.accountSummaries).toHaveLength(1);
     expect(parsed.dailyPerformance[0]).toMatchObject({ currency: "USD", reportDate: "20260116", startingNav: "50000", endingNav: "50250", externalFlows: "200", dailyPnl: "50", mtm: "60", commissions: "-10" });
+  });
+
+  it("keeps broker accounts and derivative contracts in distinct identity keys", () => {
+    expect(accountScopedIbkrId("live", "U123", "EXEC-1")).toBe("LIVE-U123-EXEC-1");
+    expect(accountScopedIbkrId("paper", "DU123", "EXEC-1")).toBe("PAPER-DU123-EXEC-1");
+    expect(ibkrPositionKey("U1", "AAPL")).not.toBe(ibkrPositionKey("U2", "AAPL"));
+    expect(flexInstrumentKey({ assetCategory: "OPT", symbol: "AAPL", underlyingSymbol: "AAPL", expiry: "20260821", putCall: "C", strike: "200", conid: "123" }))
+      .toBe("AAPL OPT 20260821 C 200 CONID-123");
+  });
+
+  it("retains account provenance for multi-account NAV rows", () => {
+    const xml = `<FlexQueryResponse><FlexStatements>
+      <FlexStatement accountId="U1"><AccountInformation accountId="U1" currency="USD"/>
+        <EquitySummaryByReportDateInBase accountId="U1" currency="USD" reportDate="20260815" cash="40" stock="60" total="100"/>
+        <ChangeInNAV accountId="U1" currency="USD" fromDate="20260815" toDate="20260815" startingValue="90" endingValue="100"/>
+      </FlexStatement>
+      <FlexStatement accountId="U2"><AccountInformation accountId="U2" currency="USD"/>
+        <EquitySummaryByReportDateInBase accountId="U2" currency="USD" reportDate="20260815" cash="50" stock="200" total="250"/>
+        <ChangeInNAV accountId="U2" currency="USD" fromDate="20260815" toDate="20260815" startingValue="245" endingValue="250"/>
+      </FlexStatement>
+    </FlexStatements></FlexQueryResponse>`;
+    const parsed = parseFlexReport(xml);
+    expect(parsed.accountSummaries.map((row) => row.accountId)).toEqual(["U1", "U2"]);
+    expect(parsed.dailyPerformance.map((row) => row.accountId)).toEqual(["U1", "U2"]);
+  });
+
+  it("refuses to merge broker accounts with different base currencies", () => {
+    expect(requireCompatibleIbkrCurrency(["USD", "USD"])).toBe("USD");
+    expect(() => requireCompatibleIbkrCurrency(["USD", "HKD"])).toThrow(IbkrAccountCurrencyError);
+    expect(() => requireCompatibleIbkrCurrency(["EUR"])).toThrow(IbkrInstrumentCurrencyError);
+  });
+
+  it("never silently substitutes an FX rate of one for a foreign instrument", () => {
+    expect(resolveIbkrFxRate({ instrumentCurrency: "USD", accountCurrency: "USD" })).toBe("1");
+    expect(resolveIbkrFxRate({ instrumentCurrency: "HKD", accountCurrency: "HKD" })).toBe("1");
+    expect(resolveIbkrFxRate({ instrumentCurrency: "USD", accountCurrency: "HKD", reportedRate: "7.82" })).toBe("7.82");
+    expect(resolveIbkrFxRate({ instrumentCurrency: "USD", accountCurrency: "HKD", configuredUsdHkdRate: "7.8" })).toBe("7.8");
+    expect(resolveIbkrFxRate({ instrumentCurrency: "HKD", accountCurrency: "USD", configuredUsdHkdRate: "7.8" })).toBe("0.12820512820512820513");
+    expect(resolveIbkrFxRate({ instrumentCurrency: "EUR", accountCurrency: "USD", reportedRate: "1.1" })).toBe("1.1");
+    expect(() => resolveIbkrFxRate({ instrumentCurrency: "EUR", accountCurrency: "USD" })).toThrow(IbkrInstrumentCurrencyError);
+    expect(() => resolveIbkrFxRate({ instrumentCurrency: "USD", accountCurrency: "HKD" })).toThrow(/缺少/);
   });
 
   it("removes deposits and transfers from daily account pnl", () => {

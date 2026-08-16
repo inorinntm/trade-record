@@ -4,6 +4,7 @@ import handler from "vinext/server/app-router-entry";
 import { runResearchMonitoringCycle } from "../lib/research/monitoring-cycle";
 import { completedAfterAutoSyncCutoff, ibkrAutoSyncWindow } from "../lib/ibkr-auto-sync";
 import { apiAccessResponse, apiRateLimitPolicy, authorizeApiRequest } from "../lib/api-security";
+import { withSecurityHeaders } from "../lib/http-security";
 import { USER_EMAIL_HEADER, USER_NAME_HEADER, USER_SCOPE_HEADER } from "../lib/user-scope";
 
 interface Env {
@@ -114,22 +115,23 @@ async function runDueIbkrSync(env: Env, ctx: ExecutionContext, now = new Date())
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const secure = (response: Response) => withSecurityHeaders(response, url);
 
     const access = await authorizeApiRequest(request, env);
     const denied = apiAccessResponse(access);
-    if (denied) return denied;
+    if (denied) return secure(denied);
     const limited = rateLimitResponse(request, access.identity || "anonymous");
-    if (limited) return limited;
+    if (limited) return secure(limited);
 
     if (url.pathname === "/_vinext/image") {
       const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];
-      return handleImageOptimization(request, {
+      return secure(await handleImageOptimization(request, {
         fetchAsset: (path) => env.ASSETS.fetch(new Request(new URL(path, request.url))),
         transformImage: async (body, { width, format, quality }) => {
           const result = await env.IMAGES.input(body).transform(width > 0 ? { width } : {}).output({ format, quality });
           return result.response();
         },
-      }, allowedWidths);
+      }, allowedWidths));
     }
 
     const forwardedHeaders = new Headers(request.headers);
@@ -138,7 +140,7 @@ const worker = {
     forwardedHeaders.delete(USER_NAME_HEADER);
     if (access.scope) forwardedHeaders.set(USER_SCOPE_HEADER, access.scope);
     if (access.identity) forwardedHeaders.set(USER_EMAIL_HEADER, access.identity);
-    return handler.fetch(new Request(request, { headers: forwardedHeaders }), env, ctx);
+    return secure(await handler.fetch(new Request(request, { headers: forwardedHeaders }), env, ctx));
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {

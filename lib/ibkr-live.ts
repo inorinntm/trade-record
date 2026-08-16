@@ -19,6 +19,7 @@ export const ibkrLiveExecutionSchema = z.object({
   accountId: z.string().trim().min(1).max(64),
   ticker: z.string().trim().min(1).max(64).transform((value) => value.toUpperCase()),
   localSymbol: z.string().trim().max(64).optional(),
+  conId: z.union([z.string(), z.number()]).transform(String).optional(),
   name: z.string().trim().max(160).default(""),
   securityType: z.string().trim().max(20).default("STK"),
   currency: z.string().trim().length(3).transform((value) => value.toUpperCase()).default("USD"),
@@ -37,6 +38,7 @@ export const ibkrLivePositionSchema = z.object({
   accountId: z.string().trim().min(1).max(64),
   ticker: z.string().trim().min(1).max(64).transform((value) => value.toUpperCase()),
   localSymbol: z.string().trim().max(64).optional(),
+  conId: z.union([z.string(), z.number()]).transform(String).optional(),
   name: z.string().trim().max(160).default(""),
   securityType: z.string().trim().max(20).default("STK"),
   currency: z.string().trim().length(3).transform((value) => value.toUpperCase()).default("USD"),
@@ -148,7 +150,9 @@ export function buildLiveAccountSnapshots(values: IbkrLiveSnapshot["accountValue
   return result;
 }
 
-export function liveInstrumentKey(input: { ticker: string; localSymbol?: string; securityType?: string }) {
-  const symbol = (input.localSymbol || input.ticker).trim().toUpperCase();
-  return input.securityType && input.securityType !== "STK" ? symbol.replace(/\s+/g, " ") : input.ticker.trim().toUpperCase();
+export function liveInstrumentKey(input: { ticker: string; localSymbol?: string; securityType?: string; conId?: string }) {
+  const ticker = input.ticker.trim().toUpperCase();
+  if (!input.securityType || input.securityType === "STK") return ticker;
+  const symbol = (input.localSymbol || `${ticker} ${input.securityType}${input.conId ? ` CONID-${input.conId}` : ""}`).trim().toUpperCase();
+  return symbol.replace(/\s+/g, " ");
 }

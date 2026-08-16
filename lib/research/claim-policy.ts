@@ -25,7 +25,7 @@ export function isEquityResearchRelevantClaim(input: ResearchClaimRelevanceInput
   return hasImpactSignal;
 }
 
-export function shouldAutoConfirmOfficialFact(input: {
+export function canVerifyOfficialFactEvidence(input: {
   claimType: string | null | undefined;
   evidenceQuote: string | null | undefined;
   rawText: string;

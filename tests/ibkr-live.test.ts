@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildLiveAccountSnapshots, gatewayPositionOpeningBalance, ibkrLiveSnapshotSchema, liveInstrumentKey, parseIbkrExecutionTime } from "../lib/ibkr-live";
+import { accountScopedIbkrId, ibkrPositionKey } from "../lib/ibkr";
 
 describe("IBKR live bridge normalization", () => {
   it("parses Gateway execution timestamps in New York time", () => {
@@ -28,6 +29,12 @@ describe("IBKR live bridge normalization", () => {
 
   it("keeps option local symbols distinct", () => {
     expect(liveInstrumentKey({ ticker: "AAPL", localSymbol: "AAPL  260821C00200000", securityType: "OPT" })).toBe("AAPL 260821C00200000");
+    expect(liveInstrumentKey({ ticker: "ES", securityType: "FUT", conId: "12345" })).toBe("ES FUT CONID-12345");
+  });
+
+  it("namespaces Gateway records and position lifecycles by broker account", () => {
+    expect(accountScopedIbkrId("live", "U123", "0001.01")).toBe("LIVE-U123-0001.01");
+    expect(ibkrPositionKey("U123", "NVDA")).not.toBe(ibkrPositionKey("U456", "NVDA"));
   });
 
   it("creates a clearly scoped opening balance for a position without recent executions", () => {

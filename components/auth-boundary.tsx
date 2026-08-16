@@ -14,6 +14,12 @@ type AuthState = {
 
 type Locale = "en" | "zh";
 
+async function loadAuthState(): Promise<AuthState> {
+  const response = await fetch("/api/auth/session", { cache: "no-store", credentials: "same-origin" });
+  if (!response.ok) throw new Error("Unable to load the authentication session.");
+  return response.json() as Promise<AuthState>;
+}
+
 const copy = {
   en: {
     status: "Live workspace",
@@ -100,8 +106,7 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/auth/session", { cache: "no-store", credentials: "same-origin" })
-      .then(async (response) => response.json() as Promise<AuthState>)
+    loadAuthState()
       .then((next) => {
         if (active) setState(next);
       })
@@ -139,7 +144,8 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
         const response = await fetch("/api/auth/demo", { method: "POST", credentials: "same-origin" });
         const payload = await response.json().catch(() => ({})) as { error?: string };
         if (!response.ok) throw new Error(payload.error || "Unable to create the demo workspace.");
-        window.location.assign("/");
+        setState(await loadAuthState());
+        setDemoLoading(false);
       } catch (demoSignInError) {
         setDemoError(demoSignInError instanceof Error ? demoSignInError.message : "Unable to create the demo workspace.");
         setDemoLoading(false);
@@ -252,7 +258,7 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
           aria-label="Log out"
           onClick={async () => {
             await fetch("/api/auth/logout", { method: "POST" });
-            window.location.assign("/");
+            setState(await loadAuthState());
           }}
         >
           <LogOut size={16} />

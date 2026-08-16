@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isEquityResearchRelevantClaim, isFormalResearchClaim, shouldAutoConfirmOfficialFact } from "../lib/research/claim-policy";
+import { canVerifyOfficialFactEvidence, isEquityResearchRelevantClaim, isFormalResearchClaim } from "../lib/research/claim-policy";
 
 describe("research Claim review policy", () => {
   const evidence = "Revenue was $10.0 billion for the quarter.";
@@ -11,12 +11,12 @@ describe("research Claim review policy", () => {
     isPrimarySource: true,
   };
 
-  it("auto-confirms official facts using source identity and verbatim evidence, not an AI confidence score", () => {
-    expect(shouldAutoConfirmOfficialFact(officialFact)).toBe(true);
-    expect(shouldAutoConfirmOfficialFact({ ...officialFact, claimType: "INFERENCE" })).toBe(false);
-    expect(shouldAutoConfirmOfficialFact({ ...officialFact, sourceLevel: "B" })).toBe(false);
-    expect(shouldAutoConfirmOfficialFact({ ...officialFact, isPrimarySource: false })).toBe(false);
-    expect(shouldAutoConfirmOfficialFact({ ...officialFact, evidenceQuote: "Not in the source." })).toBe(false);
+  it("verifies official-fact evidence without treating verification as human confirmation", () => {
+    expect(canVerifyOfficialFactEvidence(officialFact)).toBe(true);
+    expect(canVerifyOfficialFactEvidence({ ...officialFact, claimType: "INFERENCE" })).toBe(false);
+    expect(canVerifyOfficialFactEvidence({ ...officialFact, sourceLevel: "B" })).toBe(false);
+    expect(canVerifyOfficialFactEvidence({ ...officialFact, isPrimarySource: false })).toBe(false);
+    expect(canVerifyOfficialFactEvidence({ ...officialFact, evidenceQuote: "Not in the source." })).toBe(false);
   });
 
   it("keeps pending and rejected Claims out of formal research views", () => {

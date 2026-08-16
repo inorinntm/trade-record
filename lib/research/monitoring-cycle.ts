@@ -77,7 +77,7 @@ async function executeResearchMonitoringCycle(options: ResearchMonitoringCycleOp
   }
   const aiPublishing = await publishPendingAiResearch(d1).catch((error: unknown) => {
     maintenanceErrors.push(`AI_PUBLISH: ${error instanceof Error ? error.message : String(error)}`);
-    return { tasksChanged: 0, factsAutoConfirmed: 0 };
+    return { tasksChanged: 0, factsEvidenceVerified: 0 };
   });
   await refreshResearchInbox(d1, asOf).catch((error: unknown) => {
     maintenanceErrors.push(`INBOX: ${error instanceof Error ? error.message : String(error)}`);

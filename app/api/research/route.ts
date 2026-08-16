@@ -595,6 +595,10 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
     }>(d1, `SELECT id,company_id AS companyId,document_id AS documentId,claim_id AS claimId,
       task_type AS taskType,suggestion,status FROM research_review_tasks WHERE id=? AND deleted_at IS NULL`, input.id);
     if (!old) throw new Error("Review task not found.");
+    if ((old.taskType === "SUMMARY_REVIEW" || old.taskType === "CLAIM_REVIEW")
+      && !["PENDING", "IN_PROGRESS", "SNOOZED", "CONFIRMED", "REJECTED"].includes(input.status)) {
+      throw new Error("AI review tasks must be explicitly confirmed or rejected.");
+    }
     const resolvedAt = finalTaskStatuses.has(input.status) ? now : null;
     const statements: D1PreparedStatement[] = [
       d1.prepare("UPDATE research_review_tasks SET status=?,snoozed_until=?,resolved_at=?,updated_at=? WHERE id=?")
@@ -630,6 +634,13 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
         auditStatement(d1, "Document", old.documentId, "SUMMARY_ACCEPTED", null, { summary: acceptedSummary, reviewTaskId: old.id }),
       );
       appliedItems = acceptedSummary ? 1 : 0;
+    }
+    if (old.documentId && old.taskType === "SUMMARY_REVIEW" && input.status === "REJECTED") {
+      statements.push(
+        d1.prepare("UPDATE research_documents SET processing_status='COMPLETED',review_status='REJECTED',updated_at=? WHERE id=? AND deleted_at IS NULL")
+          .bind(now, old.documentId),
+        auditStatement(d1, "Document", old.documentId, "SUMMARY_REJECTED", null, { reviewTaskId: old.id }),
+      );
     }
 
     if (old.documentId && old.taskType === "CLAIM_REVIEW" && !old.claimId && input.status === "CONFIRMED" && old.suggestion) {
@@ -679,10 +690,24 @@ async function handleSecondaryAction(body: ResearchAction, d1: D1Database, now: 
       statements.push(d1.prepare("UPDATE research_documents SET processing_status='COMPLETED',updated_at=? WHERE id=?").bind(now, old.documentId));
     }
 
-    if (old.documentId && old.suggestion && finalTaskStatuses.has(input.status)) {
-      statements.push(d1.prepare(`UPDATE research_ai_processing_records SET status=?,reviewed_at=?,reviewed_by_user=1
-        WHERE document_id=? AND parsed_output=? AND status='REVIEW_REQUIRED'`)
-        .bind(input.status === "REJECTED" ? "REJECTED" : "SUCCEEDED", now, old.documentId, old.suggestion));
+    if (old.documentId && finalTaskStatuses.has(input.status)) {
+      if (old.taskType === "SUMMARY_REVIEW") {
+        statements.push(d1.prepare(`UPDATE research_ai_processing_records SET status=?,reviewed_at=?,reviewed_by_user=1
+          WHERE document_id=? AND task_type='summarizeDocument' AND status='REVIEW_REQUIRED'`)
+          .bind(input.status === "REJECTED" ? "REJECTED" : "SUCCEEDED", now, old.documentId));
+      } else if (old.taskType === "CLAIM_REVIEW") {
+        statements.push(d1.prepare(`UPDATE research_ai_processing_records SET status='SUCCEEDED',reviewed_at=?,reviewed_by_user=1
+          WHERE document_id=? AND task_type='extractClaims' AND status='REVIEW_REQUIRED'
+            AND NOT EXISTS (SELECT 1 FROM research_review_tasks
+              WHERE document_id=? AND task_type='CLAIM_REVIEW' AND status IN ('PENDING','IN_PROGRESS','SNOOZED')
+                AND id<>? AND deleted_at IS NULL)`)
+          .bind(now, old.documentId, old.documentId, old.id));
+      }
+      statements.push(d1.prepare(`UPDATE research_documents SET processing_status=CASE WHEN EXISTS (
+          SELECT 1 FROM research_review_tasks WHERE document_id=? AND status IN ('PENDING','IN_PROGRESS','SNOOZED')
+            AND id<>? AND deleted_at IS NULL
+        ) THEN 'REVIEW_REQUIRED' ELSE 'COMPLETED' END,updated_at=? WHERE id=? AND deleted_at IS NULL`)
+        .bind(old.documentId, old.id, now, old.documentId));
     }
     await d1.batch(statements);
     return ok({ id: input.id, status: input.status, appliedItems });

@@ -8,6 +8,7 @@ import {
   type ResearchAiOperationOutputs,
 } from "../lib/research/ai/schemas";
 import { buildMaterialDocumentExcerpt } from "../lib/research/ai/prompt-context";
+import { aiResultNeedsHumanReview, aiResultStatus, reviewStatusForAiClaim } from "../lib/research/ai/review-policy";
 
 const baseClaim: ResearchAiOperationOutputs["extractClaims"]["claims"][number] = {
   claimId: null,
@@ -106,6 +107,7 @@ describe("Research AI optional provider", () => {
       expect(body.response_format).toEqual({ type: "json_object" });
       expect(body.max_tokens).toBe(1_400);
       expect(body.messages[1]?.content).toContain("Required output JSON Schema (research_summary)");
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
       return new Response(JSON.stringify({
         id: "generation-1",
         model: "test/model:2026-07-14",
@@ -129,6 +131,26 @@ describe("Research AI optional provider", () => {
     expect(result.modelVersion).toBe("test/model:2026-07-14");
     expect(provider.name).toBe("OpenCode Zen");
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Research AI human-review policy", () => {
+  it("stages new claims as pending and preserves explicit prior decisions", () => {
+    expect(reviewStatusForAiClaim(undefined)).toBe("PENDING");
+    expect(reviewStatusForAiClaim("unexpected-db-value")).toBe("PENDING");
+    expect(reviewStatusForAiClaim("CONFIRMED")).toBe("CONFIRMED");
+    expect(reviewStatusForAiClaim("EDITED")).toBe("EDITED");
+    expect(reviewStatusForAiClaim("REJECTED")).toBe("REJECTED");
+  });
+
+  it("requires review only when a reviewable operation produced pending items", () => {
+    expect(aiResultNeedsHumanReview("summarizeDocument")).toBe(true);
+    expect(aiResultNeedsHumanReview("extractClaims")).toBe(true);
+    expect(aiResultNeedsHumanReview("generateDailyBrief")).toBe(false);
+    expect(aiResultStatus("extractClaims", 1)).toBe("REVIEW_REQUIRED");
+    expect(aiResultStatus("extractClaims", 0)).toBe("SUCCEEDED");
+    expect(aiResultStatus("summarizeDocument", 1)).toBe("REVIEW_REQUIRED");
+    expect(aiResultStatus("generateDailyBrief", 4)).toBe("SUCCEEDED");
   });
 });
 

@@ -48,6 +48,7 @@ export const tradingIntegrations = sqliteTable("trading_integrations", {
 export const trades = sqliteTable("trades", {
   id: text("id").primaryKey(),
   accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
+  brokerAccountId: text("broker_account_id").notNull().default(""),
   ticker: text("ticker").notNull(),
   name: text("name").notNull().default(""),
   strategy: text("strategy", { enum: ["Unclassified", "Core", "Satellite", "Swing", "Moonshot"] }).notNull(),
@@ -80,6 +81,7 @@ export const trades = sqliteTable("trades", {
 export const orders = sqliteTable("orders", {
   id: text("id").primaryKey(),
   accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
+  brokerAccountId: text("broker_account_id").notNull().default(""),
   tradeId: text("trade_id").notNull().references(() => trades.id, { onDelete: "cascade" }),
   side: text("side", { enum: ["BUY", "SELL"] }).notNull(),
   orderType: text("order_type").notNull().default("LMT"),
@@ -94,6 +96,7 @@ export const orders = sqliteTable("orders", {
 export const executions = sqliteTable("executions", {
   id: text("id").primaryKey(),
   accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
+  brokerAccountId: text("broker_account_id").notNull().default(""),
   tradeId: text("trade_id").notNull().references(() => trades.id, { onDelete: "cascade" }),
   orderId: text("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
   ticker: text("ticker").notNull(),
@@ -205,6 +208,7 @@ export const syncRuns = sqliteTable("sync_runs", {
 export const accountSnapshots = sqliteTable("account_snapshots", {
   id: text("id").primaryKey(),
   accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
+  brokerAccountId: text("broker_account_id").notNull().default(""),
   provider: text("provider").notNull(),
   currency: text("currency").notNull().default("HKD"),
   netLiquidation: text("net_liquidation").notNull(),
@@ -218,6 +222,7 @@ export const accountSnapshots = sqliteTable("account_snapshots", {
 export const dailyAccountPerformance = sqliteTable("daily_account_performance", {
   id: text("id").primaryKey(),
   accountMode: text("account_mode", { enum: ["live", "paper"] }).notNull().default("live"),
+  brokerAccountId: text("broker_account_id").notNull().default(""),
   provider: text("provider").notNull(),
   currency: text("currency").notNull().default("HKD"),
   reportDate: text("report_date").notNull(),

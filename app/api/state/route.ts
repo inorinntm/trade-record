@@ -4,10 +4,13 @@ import { ensureUserWorkspace } from "../../../db/bootstrap";
 import { getD1, getDb, getFiles } from "../../../db";
 import { accountSnapshots, attachments, dailyAccountPerformance, executions, journals, marketBars, orders, priceMarks, reviews, settings, syncRuns, tradeEvents, trades } from "../../../db/schema";
 import { aiOperationSchema } from "../../../lib/ai-record";
+import { rollupAccountSnapshots, rollupDailyAccountPerformance } from "../../../lib/account-rollup";
+import { assertOwnerBackupIsolation } from "../../../lib/backup-restore";
 import type { AccountMode } from "../../../lib/types";
 import { summarizeLifecycle } from "../../../lib/lifecycle";
 import { quickReviewSchema } from "../../../lib/review";
 import { parseTradingStateView, tradingStateSections, type TradingStateView } from "../../../lib/state-scope";
+import { refreshTradeLifecycle } from "../../../lib/trade-lifecycle-store";
 import { displayJournalDate, displayTicker, ownsScopedValue, requireOwnedValue, scopedJournalDate, scopedTicker, scopedValue, userDataScope, type UserDataScope } from "../../../lib/user-scope";
 
 const decimal = z.union([z.string(), z.number()]).transform(String).refine((value) => /^-?\d+(\.\d+)?$/.test(value), "必须是有效数字");
@@ -51,15 +54,6 @@ function errorResponse(error: unknown, status = 400) {
   const message = error instanceof Error ? error.message : "未知错误";
   const conflict = /UNIQUE constraint|duplicate/i.test(message);
   return Response.json({ error: conflict ? "检测到重复 ID，未写入任何数据" : message }, { status: conflict ? 409 : status });
-}
-
-async function refreshLifecycle(d1: D1Database, tradeId: string, now: string) {
-  const fills = await d1.prepare("SELECT id,side,quantity,executed_at_utc FROM executions WHERE trade_id=? ORDER BY executed_at_utc,id")
-    .bind(tradeId).all<{ id: string; side: "BUY" | "SELL"; quantity: string; executed_at_utc: string }>();
-  if (!fills.results.length) return;
-  const summary = summarizeLifecycle(fills.results.map((fill) => ({ id: fill.id, side: fill.side, quantity: fill.quantity, executedAtUtc: fill.executed_at_utc })));
-  await d1.prepare("UPDATE trades SET direction=?,status=?,opened_at=?,closed_at=?,updated_at=? WHERE id=?")
-    .bind(summary.direction, summary.status, summary.openedAt, summary.closedAt, now, tradeId).run();
 }
 
 type ReadStateOptions = { scope: UserDataScope; view?: TradingStateView; accountMode?: AccountMode; tradeId?: string | null };
@@ -149,8 +143,10 @@ async function readState(options: ReadStateOptions) {
   const journalRows = unscopedJournalRows.filter((row) => ownsScopedValue(scope, row.date)).map((row) => ({ ...row, date: displayJournalDate(scope, row.date) }));
   const priceRows = unscopedPriceRows.filter((row) => ownsScopedValue(scope, row.ticker)).map((row) => ({ ...row, ticker: displayTicker(scope, row.ticker) }));
   const syncRows = unscopedSyncRows.filter((row) => ownsScopedValue(scope, row.id));
-  const snapshotRows = unscopedSnapshotRows.filter((row) => ownsScopedValue(scope, row.id));
-  const dailyPerformanceRows = unscopedDailyPerformanceRows.filter((row) => ownsScopedValue(scope, row.id));
+  const ownedSnapshotRows = unscopedSnapshotRows.filter((row) => ownsScopedValue(scope, row.id));
+  const ownedDailyPerformanceRows = unscopedDailyPerformanceRows.filter((row) => ownsScopedValue(scope, row.id));
+  const snapshotRows = view === "data" ? ownedSnapshotRows : rollupAccountSnapshots(ownedSnapshotRows);
+  const dailyPerformanceRows = view === "data" ? ownedDailyPerformanceRows : rollupDailyAccountPerformance(ownedDailyPerformanceRows);
   const ownedTickers = new Set(allTradeRows.map((trade) => trade.ticker));
   const barRows = scope.legacy
     ? unscopedBarRows.filter((row) => !row.ticker.startsWith("usr:"))
@@ -219,7 +215,7 @@ export async function POST(request: Request) {
       batch.push(d1.prepare("UPDATE trades SET status = 'open', opened_at = COALESCE(opened_at, ?), updated_at = ? WHERE id = ?").bind(input.executedAtUtc, now, tradeId));
       batch.push(d1.prepare("INSERT INTO trade_events (id,trade_id,type,title,description,occurred_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)").bind(scopedValue(scope, crypto.randomUUID()), tradeId, "execution", `${input.side} ${input.quantity} @ ${input.fillPrice}`, `Order ${input.orderId} · ${input.exchange || "交易所未填"}`, input.executedAtUtc, now, now));
       await d1.batch(batch);
-      await refreshLifecycle(d1, tradeId, now);
+      await refreshTradeLifecycle(d1, tradeId, now);
       return Response.json({ ok: true, state: await responseState() }, { status: 201 });
     }
 
@@ -264,7 +260,7 @@ export async function POST(request: Request) {
           .bind(scopedValue(scope, crypto.randomUUID()), targetTradeId, "lifecycle_merge", "合并完整交易", `并入 ${sourceTradeId}`, now, now, now),
       ];
       await d1.batch(statements);
-      await refreshLifecycle(d1, targetTradeId, now);
+      await refreshTradeLifecycle(d1, targetTradeId, now);
       return Response.json({ ok: true, targetTradeId, state: await responseState() });
     }
 
@@ -309,8 +305,8 @@ export async function POST(request: Request) {
           .bind(scopedValue(scope, crypto.randomUUID()), newTradeId, "lifecycle_split", "由原交易拆分", `来自 ${tradeId}`, now, now, now),
       );
       await d1.batch(statements);
-      await refreshLifecycle(d1, tradeId, now);
-      await refreshLifecycle(d1, newTradeId, now);
+      await refreshTradeLifecycle(d1, tradeId, now);
+      await refreshTradeLifecycle(d1, newTradeId, now);
       return Response.json({ ok: true, newTradeId, state: await responseState() });
     }
 
@@ -417,8 +413,16 @@ export async function POST(request: Request) {
         await Promise.all(linked.map((item) => getFiles().delete(item.objectKey)));
         await db.delete(trades).where(eq(trades.id, id));
       }
-      if (body.action === "deleteExecution") await db.delete(executions).where(eq(executions.id, id));
-      if (body.action === "deleteOrder") await db.delete(orders).where(eq(orders.id, id));
+      if (body.action === "deleteExecution") {
+        const linked = await d1.prepare("SELECT trade_id FROM executions WHERE id=?").bind(id).first<{ trade_id: string }>();
+        await db.delete(executions).where(eq(executions.id, id));
+        if (linked) await refreshTradeLifecycle(d1, linked.trade_id, now);
+      }
+      if (body.action === "deleteOrder") {
+        const linked = await d1.prepare("SELECT trade_id FROM orders WHERE id=?").bind(id).first<{ trade_id: string }>();
+        await db.delete(orders).where(eq(orders.id, id));
+        if (linked) await refreshTradeLifecycle(d1, linked.trade_id, now);
+      }
       return Response.json({ ok: true, state: await responseState() });
     }
 
@@ -447,7 +451,7 @@ export async function POST(request: Request) {
         batch.push(d1.prepare("INSERT INTO executions (id,account_mode,trade_id,order_id,ticker,executed_at_utc,executed_at_local,side,quantity,order_type,tif,planned_price,final_limit_price,bid,ask,fill_price,commission,exchange,fx_rate,notes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(input.id, trade.accountMode, input.tradeId, input.orderId, trade.ticker, input.executedAtUtc, local, input.side, input.quantity, input.orderType, input.tif, input.plannedPrice, input.finalLimitPrice, input.bid, input.ask, input.fillPrice, input.commission, input.exchange, input.fxRate, input.notes, now, now));
       }
       await d1.batch(batch);
-      for (const tradeId of new Set(rows.map((row) => row.tradeId))) await refreshLifecycle(d1, tradeId, now);
+      for (const tradeId of new Set(rows.map((row) => row.tradeId))) await refreshTradeLifecycle(d1, tradeId, now);
       return Response.json({ ok: true, imported: rows.length, state: await responseState() }, { status: 201 });
     }
 
@@ -464,26 +468,26 @@ export async function POST(request: Request) {
         dailyAccountPerformance: z.array(z.record(z.string(), z.unknown())).max(10000).optional().default([]),
         marketBars: z.array(z.record(z.string(), z.unknown())).max(100000).optional().default([]),
       }).strict().parse(body.data);
+      assertOwnerBackupIsolation(backup);
       const tableSpecs = [
         { table: "settings", rows: [backup.settings], fields: { id: "id", baseCurrency: "base_currency", timezone: "timezone", initialCashHkd: "initial_cash_hkd", defaultFxRate: "default_fx_rate", createdAt: "created_at", updatedAt: "updated_at" } },
-        { table: "trades", rows: backup.trades, fields: { id:"id",accountMode:"account_mode",ticker:"ticker",name:"name",strategy:"strategy",direction:"direction",status:"status",setup:"setup",thesis:"thesis",catalyst:"catalyst",holdingPeriod:"holding_period",plannedEntry:"planned_entry",initialStop:"initial_stop",currentStop:"current_stop",target1:"target_1",target2:"target_2",accountEquityHkd:"account_equity_hkd",riskPercent:"risk_percent",positionCapHkd:"position_cap_hkd",fxRate:"fx_rate",invalidation:"invalidation",exitRules:"exit_rules",preTradeEmotion:"pre_trade_emotion",confidence:"confidence",notes:"notes",thesisIntact:"thesis_intact",openedAt:"opened_at",closedAt:"closed_at",createdAt:"created_at",updatedAt:"updated_at" } },
-        { table: "orders", rows: backup.orders, fields: { id:"id",accountMode:"account_mode",tradeId:"trade_id",side:"side",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",status:"status",submittedAt:"submitted_at",createdAt:"created_at",updatedAt:"updated_at" } },
-        { table: "executions", rows: backup.executions, fields: { id:"id",accountMode:"account_mode",tradeId:"trade_id",orderId:"order_id",ticker:"ticker",executedAtUtc:"executed_at_utc",executedAtLocal:"executed_at_local",side:"side",quantity:"quantity",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",bid:"bid",ask:"ask",benchmarkPrice:"benchmark_price",benchmarkSource:"benchmark_source",benchmarkAt:"benchmark_at",fillPrice:"fill_price",commission:"commission",exchange:"exchange",fxRate:"fx_rate",notes:"notes",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "trades", rows: backup.trades, fields: { id:"id",accountMode:"account_mode",brokerAccountId:"broker_account_id",ticker:"ticker",name:"name",strategy:"strategy",direction:"direction",status:"status",setup:"setup",thesis:"thesis",catalyst:"catalyst",holdingPeriod:"holding_period",plannedEntry:"planned_entry",initialStop:"initial_stop",currentStop:"current_stop",target1:"target_1",target2:"target_2",accountEquityHkd:"account_equity_hkd",riskPercent:"risk_percent",positionCapHkd:"position_cap_hkd",fxRate:"fx_rate",invalidation:"invalidation",exitRules:"exit_rules",preTradeEmotion:"pre_trade_emotion",confidence:"confidence",notes:"notes",thesisIntact:"thesis_intact",openedAt:"opened_at",closedAt:"closed_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "orders", rows: backup.orders, fields: { id:"id",accountMode:"account_mode",brokerAccountId:"broker_account_id",tradeId:"trade_id",side:"side",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",status:"status",submittedAt:"submitted_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "executions", rows: backup.executions, fields: { id:"id",accountMode:"account_mode",brokerAccountId:"broker_account_id",tradeId:"trade_id",orderId:"order_id",ticker:"ticker",executedAtUtc:"executed_at_utc",executedAtLocal:"executed_at_local",side:"side",quantity:"quantity",orderType:"order_type",tif:"tif",plannedPrice:"planned_price",finalLimitPrice:"final_limit_price",bid:"bid",ask:"ask",benchmarkPrice:"benchmark_price",benchmarkSource:"benchmark_source",benchmarkAt:"benchmark_at",fillPrice:"fill_price",commission:"commission",exchange:"exchange",fxRate:"fx_rate",notes:"notes",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "reviews", rows: backup.reviews, fields: { id:"id",tradeId:"trade_id",closeDate:"close_date",exitReason:"exit_reason",mfe:"mfe",mae:"mae",planAdherence:"plan_adherence",setupQuality:"setup_quality",entryQuality:"entry_quality",riskDiscipline:"risk_discipline",exitQuality:"exit_quality",emotionControl:"emotion_control",bestDecision:"best_decision",biggestMistake:"biggest_mistake",marketReality:"market_reality",coreLearning:"core_learning",ruleChange:"rule_change",emotionTag:"emotion_tag",mistakeTags:"mistake_tags",strengthTags:"strength_tags",ruleViolation:"rule_violation",summary:"summary",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "journals", rows: backup.journals, fields: { id:"id",date:"date",marketRegime:"market_regime",spyQqqTrend:"spy_qqq_trend",volatility:"volatility",tradesSummary:"trades_summary",emotion:"emotion",fomo:"fomo",ruleViolation:"rule_violation",summary:"summary",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "price_marks", rows: backup.priceMarks, fields: { ticker:"ticker",price:"price",fxRate:"fx_rate",source:"source",markedAt:"marked_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "trade_events", rows: backup.events, fields: { id:"id",tradeId:"trade_id",type:"type",title:"title",description:"description",occurredAt:"occurred_at",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "attachments", rows: backup.attachments, fields: { id:"id",tradeId:"trade_id",reviewId:"review_id",filename:"filename",contentType:"content_type",size:"size",objectKey:"object_key",createdAt:"created_at",updatedAt:"updated_at" } },
         { table: "sync_runs", rows: backup.syncRuns, fields: { id:"id",accountMode:"account_mode",provider:"provider",status:"status",importedExecutions:"imported_executions",updatedPrices:"updated_prices",skippedDuplicates:"skipped_duplicates",message:"message",startedAt:"started_at",completedAt:"completed_at",createdAt:"created_at",updatedAt:"updated_at" } },
-        { table: "account_snapshots", rows: backup.accountSnapshots, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",netLiquidation:"net_liquidation",cash:"cash",stock:"stock",reportDate:"report_date",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
-        { table: "daily_account_performance", rows: backup.dailyAccountPerformance, fields: { id:"id",accountMode:"account_mode",provider:"provider",currency:"currency",reportDate:"report_date",fromDate:"from_date",toDate:"to_date",startingNav:"starting_nav",endingNav:"ending_nav",externalFlows:"external_flows",dailyPnl:"daily_pnl",mtm:"mtm",realized:"realized",changeInUnrealized:"change_in_unrealized",commissions:"commissions",dividends:"dividends",interest:"interest",fees:"fees",fxTranslation:"fx_translation",other:"other",twr:"twr",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
-        { table: "market_bars", rows: backup.marketBars, fields: { id:"id",ticker:"ticker",interval:"interval",barTime:"bar_time",open:"open",high:"high",low:"low",close:"close",vwap:"vwap",volume:"volume",source:"source",fetchedAt:"fetched_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "account_snapshots", rows: backup.accountSnapshots, fields: { id:"id",accountMode:"account_mode",brokerAccountId:"broker_account_id",provider:"provider",currency:"currency",netLiquidation:"net_liquidation",cash:"cash",stock:"stock",reportDate:"report_date",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
+        { table: "daily_account_performance", rows: backup.dailyAccountPerformance, fields: { id:"id",accountMode:"account_mode",brokerAccountId:"broker_account_id",provider:"provider",currency:"currency",reportDate:"report_date",fromDate:"from_date",toDate:"to_date",startingNav:"starting_nav",endingNav:"ending_nav",externalFlows:"external_flows",dailyPnl:"daily_pnl",mtm:"mtm",realized:"realized",changeInUnrealized:"change_in_unrealized",commissions:"commissions",dividends:"dividends",interest:"interest",fees:"fees",fxTranslation:"fx_translation",other:"other",twr:"twr",syncedAt:"synced_at",createdAt:"created_at",updatedAt:"updated_at" } },
       ] as const;
-      const restoreDefaults: Record<string, string | number> = { account_mode: "live", emotion_tag: "平静", mistake_tags: "[]", strength_tags: "[]", rule_violation: 0, summary: "" };
+      const restoreDefaults: Record<string, string | number> = { account_mode: "live", broker_account_id: "", emotion_tag: "平静", mistake_tags: "[]", strength_tags: "[]", rule_violation: 0, summary: "" };
       const keyColumns: Record<string, string> = { price_marks: "ticker", journals: "date" };
       const batch = ["attachments", "trade_events", "reviews", "executions", "orders", "price_marks", "journals", "sync_runs", "daily_account_performance", "account_snapshots", "trades"]
         .map((table) => d1.prepare(`DELETE FROM ${table} WHERE ${keyColumns[table] || "id"} NOT LIKE 'usr:%'`));
-      batch.push(d1.prepare("DELETE FROM market_bars"), d1.prepare("DELETE FROM settings WHERE id='default'"));
+      batch.push(d1.prepare("DELETE FROM settings WHERE id='default'"));
       for (const spec of tableSpecs) {
         const entries = Object.entries(spec.fields);
         for (const row of spec.rows) {

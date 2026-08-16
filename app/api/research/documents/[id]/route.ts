@@ -18,7 +18,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     WHERE d.id=? AND d.deleted_at IS NULL LIMIT 1`).bind(id).first<Record<string, unknown>>();
   if (!document) return Response.json({ error: "Research document not found." }, { status: 404 });
 
-  const [claims, notes, engagement, translations, aiRecords] = await Promise.all([
+  const [claims, notes, engagement, translations, aiRecords, reviewTasks] = await Promise.all([
     d1.prepare(`SELECT id,claim_text AS claimText,claim_type AS claimType,topic,confidence,materiality,
       verification_status AS verificationStatus,review_status AS reviewStatus,evidence_quote AS evidenceQuote,
       evidence_location AS evidenceLocation,canonical_claim_id AS canonicalClaimId,created_at AS createdAt,updated_at AS updatedAt
@@ -35,6 +35,11 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     d1.prepare(`SELECT id,task_type AS taskType,provider,model,parsed_output AS parsedOutput,status,error_message AS errorMessage,
       generated_at AS generatedAt,created_at AS createdAt FROM research_ai_processing_records
       WHERE document_id=? ORDER BY created_at DESC LIMIT 20`).bind(id).all<Record<string, unknown>>(),
+    d1.prepare(`SELECT id,company_id AS companyId,document_id AS documentId,claim_id AS claimId,task_type AS taskType,
+      title,suggestion AS aiSuggestion,evidence_snapshot AS evidence,source_level_snapshot AS sourceLevel,materiality,
+      priority,priority_score AS priorityScore,status,snoozed_until AS snoozedUntil,created_at AS createdAt,updated_at AS updatedAt
+      FROM research_review_tasks WHERE document_id=? AND status IN ('PENDING','IN_PROGRESS','SNOOZED')
+        AND deleted_at IS NULL ORDER BY priority_score DESC,created_at`).bind(id).all<Record<string, unknown>>(),
   ]);
   const documentView = {
     id: document.id,
@@ -82,6 +87,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
       translatedClaims: parseJson((translation as { translatedClaims?: string | null }).translatedClaims ?? null),
     })),
     aiRecords: aiRecords.results.map((record) => ({ ...record, parsedOutput: parseJson(record.parsedOutput as string | null) })),
+    reviewTasks: reviewTasks.results.map((task) => ({ ...task, aiSuggestion: parseJson(task.aiSuggestion as string | null) })),
     fileUrl: document.raw_object_key ? `/api/research/documents/${encodeURIComponent(id)}/file` : null,
   });
 }

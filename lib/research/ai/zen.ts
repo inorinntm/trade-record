@@ -51,6 +51,7 @@ export class OpenCodeZenResearchAiProvider implements ResearchAiProvider {
         "content-type": "application/json",
         authorization: `Bearer ${this.config.apiKey}`,
       },
+      signal: AbortSignal.timeout(60_000),
       body: JSON.stringify({
         model: this.model,
         stream: false,

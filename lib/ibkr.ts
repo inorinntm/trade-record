@@ -10,6 +10,7 @@ export type FlexTrade = {
   tradeId: string;
   orderId: string;
   accountId: string;
+  assetCategory: string;
   ticker: string;
   name: string;
   side: "BUY" | "SELL";
@@ -27,6 +28,7 @@ export type FlexTrade = {
 
 export type FlexPrice = {
   ticker: string;
+  currency: string;
   price: string;
   fxRate: string;
   markedAt: string;
@@ -34,6 +36,7 @@ export type FlexPrice = {
 };
 
 export type FlexAccountSummary = {
+  accountId: string;
   currency: string;
   netLiquidation: string;
   cash: string;
@@ -42,6 +45,7 @@ export type FlexAccountSummary = {
 };
 
 export type FlexDailyPerformance = {
+  accountId: string;
   currency: string;
   reportDate: string;
   fromDate: string;
@@ -92,8 +96,79 @@ function tag(xml: string, name: string) {
   return match?.[1]?.trim() ?? null;
 }
 
-function cleanId(value: string) {
+export function cleanIbkrId(value: string) {
   return value.replace(/[^A-Za-z0-9._-]/g, "-").replace(/-+/g, "-").slice(0, 96);
+}
+
+export function ibkrAccountKey(accountId: string | null | undefined) {
+  return cleanIbkrId(accountId?.trim().toUpperCase() || "ACCOUNT") || "ACCOUNT";
+}
+
+export function accountScopedIbkrId(accountMode: AccountMode, accountId: string, id: string) {
+  return `${accountMode === "paper" ? "PAPER" : "LIVE"}-${ibkrAccountKey(accountId)}-${cleanIbkrId(id)}`;
+}
+
+export function ibkrPositionKey(accountId: string, instrumentKey: string) {
+  return `${ibkrAccountKey(accountId)}\u0000${instrumentKey.trim().toUpperCase()}`;
+}
+
+export class IbkrDataCompatibilityError extends Error {
+  readonly httpStatus = 422;
+}
+
+export class IbkrAccountCurrencyError extends IbkrDataCompatibilityError {
+
+  constructor(readonly currencies: string[]) {
+    super(`IBKR 同步包含多个账户基础币种（${currencies.join(", ")}），当前 workspace 无法安全合并。请为不同基础币种使用独立 Flex Query 或 workspace。`);
+    this.name = "IbkrAccountCurrencyError";
+  }
+}
+
+export class IbkrInstrumentCurrencyError extends IbkrDataCompatibilityError {
+  constructor(message: string) {
+    super(message);
+    this.name = "IbkrInstrumentCurrencyError";
+  }
+}
+
+export function requireCompatibleIbkrCurrency(values: Array<string | null | undefined>, fallback = "USD") {
+  const currencies = [...new Set(values.map((value) => value?.trim().toUpperCase() || "").filter((value) => /^[A-Z]{3}$/.test(value)))];
+  if (currencies.length > 1) throw new IbkrAccountCurrencyError(currencies);
+  const currency = currencies[0] || fallback.trim().toUpperCase() || "USD";
+  if (currency !== "USD" && currency !== "HKD") {
+    throw new IbkrInstrumentCurrencyError(`IBKR 账户基础币种 ${currency} 尚不受当前绩效模型支持；请使用 USD 或 HKD 基础币种的独立 workspace。`);
+  }
+  return currency;
+}
+
+export function resolveIbkrFxRate(input: {
+  instrumentCurrency: string;
+  accountCurrency: string;
+  reportedRate?: string | null;
+  configuredUsdHkdRate?: string | null;
+}) {
+  const instrument = input.instrumentCurrency.trim().toUpperCase();
+  const account = input.accountCurrency.trim().toUpperCase();
+  if (instrument === account) return "1";
+  const reported = Number(input.reportedRate);
+  if (Number.isFinite(reported) && reported > 0) return String(reported);
+  const configured = Number(input.configuredUsdHkdRate);
+  if (Number.isFinite(configured) && configured >= 6 && configured <= 10) {
+    if (account === "HKD" && instrument === "USD") return String(configured);
+    if (account === "USD" && instrument === "HKD") return new Decimal(1).div(configured).toString();
+  }
+  throw new IbkrInstrumentCurrencyError(`缺少 ${instrument}/${account} 的有效 IBKR 汇率；同步已停止，未写入近似值。`);
+}
+
+export function flexInstrumentKey(item: Record<string, string>) {
+  const assetCategory = (item.assetCategory || (item.expiry || item.putCall || item.strike ? "OPT" : "STK")).trim().toUpperCase();
+  const symbol = (item.localSymbol || item.symbol || item.underlyingSymbol || item.description || "UNKNOWN").trim().toUpperCase();
+  const underlying = (item.underlyingSymbol || item.symbol || "").trim().toUpperCase();
+  if (assetCategory === "STK" || assetCategory === "CASH") return symbol;
+  if (symbol && symbol !== underlying) return symbol.replace(/\s+/g, " ");
+  const contract = [underlying || symbol, assetCategory, item.expiry, item.putCall, item.strike, item.multiplier, item.conid ? `CONID-${item.conid}` : ""]
+    .map((value) => value?.trim().toUpperCase()).filter(Boolean).join(" ");
+  return contract || symbol;
 }
 
 function compactHash(value: string) {
@@ -132,13 +207,17 @@ const numeric = (value: string | undefined) => Number.isFinite(Number(value)) ? 
 const sumFields = (item: Record<string, string>, fields: string[]) => fields.reduce((total, field) => total.plus(numeric(item[field])), new Decimal(0));
 
 export function parseFlexReport(xml: string, timezone = "UTC") {
+  const accountInformation = elements(xml, "AccountInformation");
+  const defaultAccountId = accountInformation[0]?.accountId || elements(xml, "FlexStatement")[0]?.accountId || "ACCOUNT";
+  const defaultAccountCurrency = accountInformation[0]?.currency || "HKD";
+  const accountCurrency = new Map(accountInformation.map((item) => [item.accountId || defaultAccountId, item.currency || defaultAccountCurrency]));
   const trades: FlexTrade[] = [];
   let ignoredAutoFx = 0;
   for (const item of elements(xml, "Trade")) {
-    const ticker = (item.symbol || item.underlyingSymbol || item.description || "UNKNOWN").toUpperCase();
-    const assetCategory = (item.assetCategory || "").toUpperCase();
+    const ticker = flexInstrumentKey(item);
+    const assetCategory = (item.assetCategory || (item.expiry || item.putCall || item.strike ? "OPT" : "STK")).toUpperCase();
     const noteCodes = (item.notes || "").split(";").map((value) => value.trim().toUpperCase());
-    const isCurrencyPair = /^[A-Z]{3}\.[A-Z]{3}$/.test(ticker);
+    const isCurrencyPair = /^[A-Z]{3}\.[A-Z]{3}$/.test((item.symbol || item.underlyingSymbol || "").toUpperCase());
     const isAutoFx = assetCategory === "CASH" && (noteCodes.includes("AFX") || (isCurrencyPair && Math.abs(Number(item.quantity || 0)) < 1));
     if (isAutoFx) { ignoredAutoFx++; continue; }
     const rawDate = item.dateTime || `${item.tradeDate || item.reportDate || ""}${item.tradeTime || ""}`;
@@ -148,15 +227,17 @@ export function parseFlexReport(xml: string, timezone = "UTC") {
     const fillPrice = item.tradePrice || item.price || "0";
     if (!quantity || Number(quantity) <= 0 || Number(fillPrice) <= 0) continue;
     const fallback = `${item.accountId}|${ticker}|${rawDate}|${side}|${quantity}|${fillPrice}|${item.exchange || ""}`;
-    const executionId = cleanId(item.ibExecID || item.tradeID || item.transactionID || item.extExecID || `IBKR-${compactHash(fallback)}`);
-    const orderId = cleanId(item.ibOrderID || item.brokerageOrderID || item.orderID || `ORDER-${executionId}`);
+    const executionId = cleanIbkrId(item.ibExecID || item.tradeID || item.transactionID || item.extExecID || `IBKR-${compactHash(fallback)}`);
+    const orderId = cleanIbkrId(item.ibOrderID || item.brokerageOrderID || item.orderID || `ORDER-${executionId}`);
     const lifecycle = (item.openDateTime || item.tradeDate || rawDate).replace(/[^0-9]/g, "").slice(0, 8) || executedAtUtc.slice(0, 10).replaceAll("-", "");
-    const account = cleanId(item.accountId || "ACCOUNT").slice(-8);
+    const brokerAccountId = item.accountId || defaultAccountId;
+    const account = ibkrAccountKey(brokerAccountId).slice(-8);
     trades.push({
       executionId,
-      tradeId: `IBKR-${account}-${cleanId(ticker)}-${lifecycle}`,
+      tradeId: `IBKR-${account}-${cleanIbkrId(ticker)}-${lifecycle}`,
       orderId,
-      accountId: item.accountId || "",
+      accountId: brokerAccountId,
+      assetCategory,
       ticker,
       name: item.description || ticker,
       side,
@@ -164,7 +245,7 @@ export function parseFlexReport(xml: string, timezone = "UTC") {
       fillPrice,
       commission: String(Math.abs(Number(item.ibCommission || item.commission || 0))),
       currency: item.currency || item.ibCommissionCurrency || "USD",
-      fxRate: item.fxRateToBase || "1",
+      fxRate: item.fxRateToBase || "",
       exchange: item.exchange || item.listingExchange || "",
       executedAtUtc,
       orderType: item.orderType || "IBKR",
@@ -175,24 +256,25 @@ export function parseFlexReport(xml: string, timezone = "UTC") {
 
   const prices: FlexPrice[] = [];
   for (const item of elements(xml, "OpenPosition")) {
-    const ticker = (item.symbol || item.underlyingSymbol || "").toUpperCase();
+    const ticker = flexInstrumentKey(item);
     const price = item.markPrice || item.closePrice;
     if (!ticker || !price || Number(price) <= 0) continue;
     prices.push({
       ticker,
+      currency: item.currency || defaultAccountCurrency,
       price,
-      fxRate: item.fxRateToBase || "1",
+      fxRate: item.fxRateToBase || "",
       markedAt: parseFlexDate(item.reportDate || item.dateTime || new Date().toISOString(), timezone),
       source: item.markPrice ? "ibkr-flex-mark" : "ibkr-flex-close",
     });
   }
 
-  const accountCurrency = elements(xml, "AccountInformation")[0]?.currency || "HKD";
   const summaries = elements(xml, "EquitySummaryByReportDateInBase")
     .filter((item) => Number.isFinite(Number(item.total)) && Number.isFinite(Number(item.cash)))
     .sort((a, b) => (b.reportDate || "").localeCompare(a.reportDate || ""));
   const accountSummaries: FlexAccountSummary[] = summaries.map((summary) => ({
-    currency: summary.currency || accountCurrency,
+    accountId: summary.accountId || defaultAccountId,
+    currency: summary.currency || accountCurrency.get(summary.accountId || defaultAccountId) || defaultAccountCurrency,
     netLiquidation: summary.total,
     cash: summary.cash,
     stock: summary.stock || numeric(summary.total).minus(numeric(summary.cash)).toString(),
@@ -209,7 +291,8 @@ export function parseFlexReport(xml: string, timezone = "UTC") {
     const endingNav = numeric(item.endingValue);
     const externalFlows = sumFields(item, externalFlowFields);
     return {
-      currency: item.currency || accountCurrency,
+      accountId: item.accountId || defaultAccountId,
+      currency: item.currency || accountCurrency.get(item.accountId || defaultAccountId) || defaultAccountCurrency,
       reportDate: item.toDate || item.fromDate || new Date().toISOString().slice(0, 10).replaceAll("-", ""),
       fromDate: item.fromDate || item.toDate || "",
       toDate: item.toDate || item.fromDate || "",
